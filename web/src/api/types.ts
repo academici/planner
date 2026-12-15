@@ -1473,8 +1473,7 @@ export interface DocumentExecutionEstimateContextTokensEntryVariant2 {
   readonly "$unset": true;
 }
 
-export interface DocumentExecutionEvidence {
-}
+export type DocumentExecutionEvidence = Record<string, never>;
 
 export interface DocumentExecutionGates {
   readonly "phase_review"?: "off" | "on_risk" | "always";
@@ -3280,8 +3279,7 @@ export interface ListMemoryScope {
   readonly "namespace"?: string;
 }
 
-export interface ListProfiles {
-}
+export type ListProfiles = Record<string, never>;
 
 export interface ListRuntimesResult {
   readonly "items": RuntimesView;

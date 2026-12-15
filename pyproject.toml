@@ -47,13 +47,19 @@ exclude = ["**/tests", "**/__pycache__", "**/*.pyc"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/planner"]
+only-include = ["src/planner", "deploy/compose.local.yaml", "web/dist"]
 artifacts = [
   "src/planner/resources/**",
   "src/planner/modules/policy/profiles/*.toml",
   "src/planner/entrypoints/api/openapi.json",
-  "deploy/compose.local.yaml",
   "/web/dist/**",
 ]
+dev-mode-dirs = ["src"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src" = ""
+"deploy" = "planner/_deploy"
+"web/dist" = "planner/_web"
 
 [tool.hatch.build.targets.sdist]
 include = ["src/planner/**", "deploy/compose.local.yaml", "pyproject.toml", "README.md", "LICENSE"]

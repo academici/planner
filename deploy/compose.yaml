@@ -79,9 +79,9 @@ services:
         replacement.chmod(0o600)
         replacement.replace(profile)
         PY
-        planner config set --scope instance --yes --reason "Compose API settings" \
+        planner --yes config set --scope instance --reason "Compose API settings" \
           api.allowed_hosts "$$PLANNER_API_ALLOWED_HOSTS"
-        planner config set --scope instance --yes --reason "Compose API settings" \
+        planner --yes config set --scope instance --reason "Compose API settings" \
           api.cors.origins "$$PLANNER_API_CORS_ORIGINS"
     environment:
       PLANNER_DATABASE_URL: "postgresql://planner_app_login:${PLANNER_PG_APP_PASSWORD:-}@postgres/planner_projects"
