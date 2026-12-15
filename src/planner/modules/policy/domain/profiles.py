@@ -171,7 +171,7 @@ _ASCII_WHITESPACE = frozenset(" \t\n\r\v\f")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _ASCII_GROUP_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _MAX_QUANTIFIER_BOUND = 1_000
-_MAX_NESTING_DEPTH = 128
+_MAX_AST_DEPTH = 250
 _MAX_EXPANSION_COST = 16_000
 
 _CLASS_OPS = frozenset({"--", "&&", "~~", "||"})
@@ -198,9 +198,37 @@ class _RegexFrame:
     alt_cost: int = 0
     branch_cost: int = 0
     last_atom_cost: int = 0
+    alt_depth: int = 0
+    has_alternation: bool = False
+    branch_items: int = 0
+    branch_depth: int = 0
+    last_atom_depth: int = 0
 
     def total_cost(self) -> int:
         return self.alt_cost + self.branch_cost
+
+    def current_branch_depth(self) -> int:
+        if self.branch_items == 0:
+            return 0
+        if self.branch_items == 1:
+            return self.branch_depth
+        return 1 + self.branch_depth
+
+    def current_depth(self) -> int:
+        branch_depth = self.current_branch_depth()
+        if self.has_alternation:
+            return 1 + max(self.alt_depth, branch_depth)
+        return branch_depth
+
+    def push_alternation(self) -> None:
+        self.alt_cost += self.branch_cost + 1
+        self.branch_cost = 0
+        self.last_atom_cost = 0
+        self.alt_depth = max(self.alt_depth, self.current_branch_depth())
+        self.has_alternation = True
+        self.branch_items = 0
+        self.branch_depth = 0
+        self.last_atom_depth = 0
 
 
 def _is_ascii_digit(ch: str) -> bool:
@@ -280,38 +308,61 @@ def _scan_escape(pattern: str, i: int, *, in_class: bool) -> tuple[int, int, boo
     return i, 0, False, reason
 
 
-def _scan_char_class(pattern: str, start: int, *, extended: bool) -> tuple[int, int, str | None]:
-    """Scan a ``[...]`` character class from ``start`` (after ``[``) to its closing ``]``."""
+def _scan_char_class(pattern: str, start: int, *, extended: bool) -> tuple[int, int, int, str | None]:
+    """Scan ``[...]`` from ``start`` (after ``[``); return ``(next_i, cost, ast_depth, err)``."""
     n = len(pattern)
     i = start
     class_pos = 0
     cost = 10
+    item_count = 0
+    last_was_single_char = False
+    range_pending = False
     while i < n:
         ch = pattern[i]
         if ch == "\\":
+            esc_kind = pattern[i + 1] if i + 1 < n else ""
             next_i, esc_cost, _, err = _scan_escape(pattern, i, in_class=True)
             if err is not None:
-                return next_i, 0, err
+                return next_i, 0, 0, err
             cost += esc_cost
+            is_single = esc_kind not in _PERL_CLASS_ESCAPES
+            if range_pending and is_single:
+                range_pending = False
+                last_was_single_char = False
+            else:
+                range_pending = False
+                item_count += 1
+                last_was_single_char = is_single
             i = next_i
             class_pos = 2
             continue
         if ch == "]" and class_pos >= 2:
-            return i + 1, cost, None
+            return i + 1, cost, (2 if item_count >= 2 else 1), None
         if extended and (ch.isspace() or ch == "#"):
-            return i, 0, "unescaped whitespace or '#' inside [...] under (?x) diverges in Rust regex"
+            return i, 0, 0, "unescaped whitespace or '#' inside [...] under (?x) diverges in Rust regex"
         if ch == "[":
-            return i, 0, "unescaped '[' inside character class is not portable to Rust regex"
+            return i, 0, 0, "unescaped '[' inside character class is not portable to Rust regex"
         if i + 1 < n and pattern[i : i + 2] in _CLASS_OPS:
-            return i, 0, f"character class operator {pattern[i : i + 2]!r} diverges in Rust regex"
+            return i, 0, 0, f"character class operator {pattern[i : i + 2]!r} diverges in Rust regex"
         if class_pos == 0 and ch == "^":
             class_pos = 1
             cost += 20
+        elif ch == "-" and last_was_single_char and i + 1 < n and pattern[i + 1] != "]":
+            class_pos = 2
+            cost += 2
+            range_pending = True
+            last_was_single_char = False
         else:
             class_pos = 2
             cost += 2
+            if range_pending:
+                range_pending = False
+                last_was_single_char = False
+            else:
+                item_count += 1
+                last_was_single_char = True
         i += 1
-    return n, 0, "unterminated character class"
+    return n, 0, 0, "unterminated character class"
 
 
 def _parse_flag_tokens(pattern: str, start: int, base_ext: bool) -> tuple[int, bool, bool, str | None]:
@@ -364,6 +415,13 @@ def _parse_flag_tokens(pattern: str, start: int, base_ext: bool) -> tuple[int, b
     return j, new_ext, seen_dash, None
 
 
+def _push_group_frame(frames: list[_RegexFrame], *, extended: bool) -> str | None:
+    if len(frames) > _MAX_AST_DEPTH:
+        return f"regex AST depth exceeds {_MAX_AST_DEPTH}"
+    frames.append(_RegexFrame(extended=extended))
+    return None
+
+
 def _scan_inline_flags(pattern: str, start: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
     """Scan ``(?flags)`` or ``(?flags:...)`` starting at the first flag char."""
     j, new_ext, seen_dash, err = _parse_flag_tokens(pattern, start, frames[-1].extended)
@@ -373,13 +431,9 @@ def _scan_inline_flags(pattern: str, start: int, frames: list[_RegexFrame]) -> t
         if seen_dash:
             return j, "negated global inline flags are not portable between Python re and Rust regex"
         frames[-1].extended = new_ext
-        frames[-1].branch_cost += 1
-        frames[-1].last_atom_cost = 0
-    else:
-        if len(frames) >= _MAX_NESTING_DEPTH:
-            return j, f"regex group nesting depth exceeds {_MAX_NESTING_DEPTH}"
-        frames.append(_RegexFrame(extended=new_ext))
-    return j + 1, None
+        return j + 1, _record_atom(frames, 1, depth=0, quantifiable=False)
+    err = _push_group_frame(frames, extended=new_ext)
+    return (j, err) if err is not None else (j + 1, None)
 
 
 def _scan_named_group(pattern: str, start: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
@@ -396,10 +450,8 @@ def _scan_named_group(pattern: str, start: int, frames: list[_RegexFrame]) -> tu
     group_name = pattern[start + 1 : end_name]
     if _ASCII_GROUP_NAME_RE.fullmatch(group_name) is None:
         return start, "named group identifier must be an ASCII identifier for Rust regex parity"
-    if len(frames) >= _MAX_NESTING_DEPTH:
-        return start, f"regex group nesting depth exceeds {_MAX_NESTING_DEPTH}"
-    frames.append(_RegexFrame(extended=frames[-1].extended))
-    return end_name + 1, None
+    err = _push_group_frame(frames, extended=frames[-1].extended)
+    return (start, err) if err is not None else (end_name + 1, None)
 
 
 def _scan_group_ext(pattern: str, start: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
@@ -415,14 +467,22 @@ def _scan_group_ext(pattern: str, start: int, frames: list[_RegexFrame]) -> tupl
     if ext == "P":
         return _scan_named_group(pattern, start + 1, frames)
     if ext == ":":
-        if len(frames) >= _MAX_NESTING_DEPTH:
-            return start, f"regex group nesting depth exceeds {_MAX_NESTING_DEPTH}"
-        frames.append(_RegexFrame(extended=frames[-1].extended))
-        return start + 1, None
+        err = _push_group_frame(frames, extended=frames[-1].extended)
+        return (start, err) if err is not None else (start + 1, None)
     return _scan_inline_flags(pattern, start, frames)
 
 
-def _scan_quantifier(pattern: str, i: int, frame: _RegexFrame) -> tuple[int, str | None]:
+def _check_frame_limits(frames: list[_RegexFrame]) -> str | None:
+    frame = frames[-1]
+    if frame.total_cost() > _MAX_EXPANSION_COST:
+        return f"regex complexity exceeds {_MAX_EXPANSION_COST}"
+    if (len(frames) - 1) + frame.current_depth() > _MAX_AST_DEPTH:
+        return f"regex AST depth exceeds {_MAX_AST_DEPTH}"
+    return None
+
+
+def _scan_quantifier(pattern: str, i: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
+    frame = frames[-1]
     if frame.last_atom_cost == 0:
         return i, "quantifier has no quantifiable expression"
     n = len(pattern)
@@ -443,18 +503,26 @@ def _scan_quantifier(pattern: str, i: int, frame: _RegexFrame) -> tuple[int, str
         if after < n and pattern[after] == "?":
             after += 1
         frame.branch_cost += 2
+    frame.branch_depth = max(frame.branch_depth, 1 + frame.last_atom_depth)
     frame.last_atom_cost = 0
-    if frame.total_cost() > _MAX_EXPANSION_COST:
-        return after, f"regex complexity exceeds {_MAX_EXPANSION_COST}"
-    return after, None
+    frame.last_atom_depth = 0
+    return after, _check_frame_limits(frames)
 
 
-def _record_atom_cost(frame: _RegexFrame, cost: int, *, quantifiable: bool) -> str | None:
+def _record_atom(
+    frames: list[_RegexFrame],
+    cost: int,
+    *,
+    depth: int,
+    quantifiable: bool,
+) -> str | None:
+    frame = frames[-1]
     frame.branch_cost += cost
     frame.last_atom_cost = cost if quantifiable else 0
-    if frame.total_cost() > _MAX_EXPANSION_COST:
-        return f"regex complexity exceeds {_MAX_EXPANSION_COST}"
-    return None
+    frame.branch_items += 1
+    frame.branch_depth = max(frame.branch_depth, depth)
+    frame.last_atom_depth = depth if quantifiable else 0
+    return _check_frame_limits(frames)
 
 
 def _scan_extended_trivia(pattern: str, i: int) -> tuple[int, str | None] | None:
@@ -474,14 +542,17 @@ def _scan_group_delim(pattern: str, i: int, frames: list[_RegexFrame]) -> tuple[
     if ch == "(":
         if i + 1 < len(pattern) and pattern[i + 1] == "?":
             return _scan_group_ext(pattern, i + 2, frames)
-        if len(frames) >= _MAX_NESTING_DEPTH:
-            return i, f"regex group nesting depth exceeds {_MAX_NESTING_DEPTH}"
-        frames.append(_RegexFrame(extended=frames[-1].extended))
-        return i + 1, None
+        err = _push_group_frame(frames, extended=frames[-1].extended)
+        return (i, err) if err is not None else (i + 1, None)
     if len(frames) <= 1:
         return i, "unbalanced closing ')'"
     closed = frames.pop()
-    return i + 1, _record_atom_cost(frames[-1], max(1, closed.total_cost()), quantifiable=True)
+    return i + 1, _record_atom(
+        frames,
+        max(1, closed.total_cost()),
+        depth=1 + closed.current_depth(),
+        quantifiable=True,
+    )
 
 
 def _scan_atom(pattern: str, i: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
@@ -493,27 +564,20 @@ def _scan_atom(pattern: str, i: int, frames: list[_RegexFrame]) -> tuple[int, st
     ch = pattern[i]
     if ch == "\\":
         next_i, cost, quantifiable, err = _scan_escape(pattern, i, in_class=False)
-        return next_i, (err or _record_atom_cost(frame, cost, quantifiable=quantifiable))
+        return next_i, (err or _record_atom(frames, cost, depth=0, quantifiable=quantifiable))
     if ch == "[":
-        next_i, cost, err = _scan_char_class(pattern, i + 1, extended=frame.extended)
-        return next_i, (err or _record_atom_cost(frame, cost, quantifiable=True))
+        next_i, cost, class_depth, err = _scan_char_class(pattern, i + 1, extended=frame.extended)
+        return next_i, (err or _record_atom(frames, cost, depth=class_depth, quantifiable=True))
     if ch in {"(", ")"}:
         return _scan_group_delim(pattern, i, frames)
     if ch == "|":
-        frame.alt_cost += frame.branch_cost + 1
-        frame.branch_cost = 0
-        frame.last_atom_cost = 0
-        err = (
-            f"regex complexity exceeds {_MAX_EXPANSION_COST}"
-            if frame.total_cost() > _MAX_EXPANSION_COST
-            else None
-        )
-        return i + 1, err
+        frame.push_alternation()
+        return i + 1, _check_frame_limits(frames)
     if ch in {"*", "+", "?", "{"}:
-        return _scan_quantifier(pattern, i, frame)
+        return _scan_quantifier(pattern, i, frames)
     quantifiable = ch not in {"^", "$"}
     cost = 1 if not quantifiable else (10 if ch == "." else 2)
-    return i + 1, _record_atom_cost(frame, cost, quantifiable=quantifiable)
+    return i + 1, _record_atom(frames, cost, depth=0, quantifiable=quantifiable)
 
 
 def _rust_regex_incompatibility(pattern: str) -> str | None:
@@ -527,6 +591,8 @@ def _rust_regex_incompatibility(pattern: str) -> str | None:
             return err
     if len(frames) != 1:
         return "unclosed group '('"
+    if frames[0].current_depth() > _MAX_AST_DEPTH:
+        return f"regex AST depth exceeds {_MAX_AST_DEPTH}"
     return None
 
 

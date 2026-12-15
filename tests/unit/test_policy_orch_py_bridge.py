@@ -2528,8 +2528,9 @@ def _assert_m4_pattern_pair(
     ok_prof_doc["commands"]["deny_patterns"] = [control_pat] if field_name == "deny_patterns" else []
     ok_prof_doc["commands"]["ask_patterns"] = [control_pat] if field_name == "ask_patterns" else []
     ok_prof = parse_profile(ok_prof_doc)
+    roundtripped_ok_perms = permission_set_from_document(view_document(ok_prof.permissions))
     d_prof = policy_public.check_tool_call(
-        ok_prof.permissions,
+        roundtripped_ok_perms,
         RunCommand("echo hello", "/repo"),
         roots=roots,
         facts=facts,
@@ -2641,6 +2642,11 @@ def test_m4_regex_dialect_validation_for_profiles_and_layers() -> None:
         r"\w{500}",
         r"(a{1000}){1000}",
         "(" * 260 + "a" + ")" * 260,
+        "(" * 251 + "a" + ")" * 251,
+        "(" * 125 + "^echo hello$" + "){1}" * 125,
+        "a*(" * 125 + "echo hello" + ")" * 125,
+        "(?:z|a*" * 84 + "echo hello" + ")" * 84,
+        "(" * 249 + "[ex]" + ")" * 249,
     )
     for bad_pat in unsupported_patterns:
         for field_name in ("deny_patterns", "ask_patterns"):
@@ -2654,7 +2660,8 @@ def test_m4_regex_dialect_validation_for_profiles_and_layers() -> None:
         )
     )
 
-    # Verify both R2 M4 counterexample pairs (plus R1 lookahead and (?x) variants) across
+    # Verify both R2 M4 counterexample pairs, R3 AST depth boundary pairs (124 vs 125 and
+    # related concat/alternation/class boundaries), plus R1 lookahead and (?x) variants across
     # parse_profile, task parse_layer, permission_set_from_document, and direct wire serialization.
     rejected_and_controls: tuple[tuple[str, str], ...] = (
         (r"^echo(?=\s)", r"^echo(?:\s)"),
@@ -2662,6 +2669,10 @@ def test_m4_regex_dialect_validation_for_profiles_and_layers() -> None:
         (r"(?x)^echo[ ]hello$", r"(?x)^echo\x20hello$"),
         (r"(?x)^echo[a b]hello$", r"(?x)^echo[\ ]hello$"),
         (r"(?x:^echo[ ]hello$)", r"(?x)^echo(?-x:[ ])hello$"),
+        ("(" * 125 + "^echo hello$" + "){1}" * 125, "(" * 124 + "^echo hello$" + "){1}" * 124),
+        ("a*(" * 125 + "echo hello" + ")" * 125, "a*(" * 124 + "echo hello" + ")" * 124),
+        ("(?:z|a*" * 84 + "echo hello" + ")" * 84, "(?:z|a*" * 83 + "echo hello" + ")" * 83),
+        ("(" * 249 + "[ex]" + ")" * 249, "(" * 248 + "[ex]" + ")" * 248),
     )
     for bad_pat, control_pat in rejected_and_controls:
         for field_name in ("deny_patterns", "ask_patterns"):
