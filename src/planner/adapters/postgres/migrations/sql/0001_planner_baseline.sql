@@ -3692,6 +3692,637 @@ GRANT USAGE ON SCHEMA planner_context TO planner_app;
 GRANT SELECT,INSERT,UPDATE ON TABLE planner_context.context_manifests TO planner_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA planner_context GRANT SELECT,INSERT ON TABLES TO planner_app;
 
+-- Optional modules: knowledge, learning, exports
+CREATE SCHEMA planner_exports;
+
+CREATE SCHEMA planner_knowledge;
+
+CREATE SCHEMA planner_learning;
+
+CREATE TABLE planner_exports.vault_note_writes (
+    note_id uuid NOT NULL,
+    vault_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    host_id uuid NOT NULL,
+    relative_path text NOT NULL,
+    expected_digest text NOT NULL,
+    observed_digest text NOT NULL,
+    outcome text NOT NULL,
+    written_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_vault_note_writes__expected_digest CHECK ((expected_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_vault_note_writes__generation CHECK ((generation > 0)),
+    CONSTRAINT ck_vault_note_writes__observed_digest CHECK ((observed_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_vault_note_writes__outcome CHECK ((outcome = ANY (ARRAY['created'::text, 'verified_existing'::text, 'modified_existing'::text]))),
+    CONSTRAINT ck_vault_note_writes__outcome_digest CHECK ((((outcome = ANY (ARRAY['created'::text, 'verified_existing'::text])) AND (observed_digest = expected_digest)) OR ((outcome = 'modified_existing'::text) AND (observed_digest <> expected_digest)))),
+    CONSTRAINT ck_vault_note_writes__relative_path CHECK ((((char_length(relative_path) >= 1) AND (char_length(relative_path) <= 1024)) AND (relative_path !~ '(^/|(^|/)\.\.(/|$))'::text)))
+);
+
+CREATE TABLE planner_exports.vault_notes (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    kind text NOT NULL,
+    event_id uuid NOT NULL,
+    source_id uuid NOT NULL,
+    name text NOT NULL,
+    subfolder text NOT NULL,
+    body text NOT NULL,
+    body_digest text NOT NULL,
+    generation bigint DEFAULT 1 NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    requeued_at timestamp with time zone,
+    CONSTRAINT ck_vault_notes__body CHECK ((octet_length(body) <= 262144)),
+    CONSTRAINT ck_vault_notes__body_digest CHECK ((body_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_vault_notes__generation CHECK ((generation > 0)),
+    CONSTRAINT ck_vault_notes__kind CHECK ((kind = ANY (ARRAY['plan_archived'::text, 'run_finished'::text]))),
+    CONSTRAINT ck_vault_notes__name CHECK ((((octet_length(name) >= 4) AND (octet_length(name) <= 240)) AND (name ~~ '%.md'::text) AND (POSITION(('/'::text) IN (name)) = 0))),
+    CONSTRAINT ck_vault_notes__state CHECK ((state = ANY (ARRAY['pending'::text, 'cancelled'::text, 'expired'::text]))),
+    CONSTRAINT ck_vault_notes__subfolder CHECK ((subfolder = ANY (ARRAY['plans'::text, 'runs'::text])))
+);
+
+CREATE TABLE planner_knowledge.graph_edges (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    src_node_id uuid NOT NULL,
+    dst_node_id uuid NOT NULL,
+    type text NOT NULL,
+    attrs jsonb DEFAULT '{}'::jsonb NOT NULL,
+    source text NOT NULL,
+    source_key text DEFAULT ''::text NOT NULL,
+    repository_id uuid,
+    basis text,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_graph_edges__attrs CHECK (((jsonb_typeof(attrs) = 'object'::text) AND (octet_length((attrs)::text) < 8192))),
+    CONSTRAINT ck_graph_edges__basis CHECK (((basis IS NULL) OR (basis = ANY (ARRAY['declared'::text, 'lsp'::text, 'ast'::text, 'text'::text, 'heuristic'::text])))),
+    CONSTRAINT ck_graph_edges__source CHECK ((source ~ '^[a-z][a-z0-9-]{1,40}$'::text)),
+    CONSTRAINT ck_graph_edges__source_key CHECK ((char_length(source_key) <= 300)),
+    CONSTRAINT ck_graph_edges__type CHECK ((type = ANY (ARRAY['uses'::text, 'knows'::text, 'relates_to'::text, 'belongs_to'::text, 'depends_on'::text, 'provided_by'::text, 'requires'::text, 'references'::text])))
+);
+
+CREATE TABLE planner_knowledge.graph_indexes (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid,
+    repository_id uuid,
+    source text NOT NULL,
+    generation integer NOT NULL,
+    revision text,
+    dirty boolean DEFAULT false NOT NULL,
+    languages text[] DEFAULT '{}'::text[] NOT NULL,
+    basis_default text NOT NULL,
+    tool_name text NOT NULL,
+    tool_version text NOT NULL,
+    indexed_at timestamp with time zone NOT NULL,
+    completeness text NOT NULL,
+    limitations jsonb DEFAULT '[]'::jsonb NOT NULL,
+    files_indexed integer DEFAULT 0 NOT NULL,
+    files_skipped integer DEFAULT 0 NOT NULL,
+    nodes integer DEFAULT 0 NOT NULL,
+    edges integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_graph_indexes__basis_default CHECK ((basis_default = ANY (ARRAY['declared'::text, 'lsp'::text, 'ast'::text, 'text'::text, 'heuristic'::text]))),
+    CONSTRAINT ck_graph_indexes__completeness CHECK ((completeness = ANY (ARRAY['complete'::text, 'partial'::text, 'unknown'::text]))),
+    CONSTRAINT ck_graph_indexes__counts CHECK (((files_indexed >= 0) AND (files_skipped >= 0) AND (nodes >= 0) AND (edges >= 0))),
+    CONSTRAINT ck_graph_indexes__generation CHECK ((generation >= 1)),
+    CONSTRAINT ck_graph_indexes__limitations CHECK ((jsonb_typeof(limitations) = 'array'::text)),
+    CONSTRAINT ck_graph_indexes__revision CHECK (((revision IS NULL) OR (revision ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'::text))),
+    CONSTRAINT ck_graph_indexes__source CHECK ((source ~ '^[a-z][a-z0-9-]{1,40}$'::text))
+);
+
+CREATE TABLE planner_knowledge.graph_nodes (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid,
+    repository_id uuid,
+    node_key text NOT NULL,
+    type text NOT NULL,
+    attrs jsonb DEFAULT '{}'::jsonb NOT NULL,
+    source text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_graph_nodes__attrs CHECK (((jsonb_typeof(attrs) = 'object'::text) AND (octet_length((attrs)::text) < 16384))),
+    CONSTRAINT ck_graph_nodes__node_key CHECK ((((char_length(node_key) >= 3) AND (char_length(node_key) <= 340)) AND (node_key ~~ (type || ':%'::text)))),
+    CONSTRAINT ck_graph_nodes__source CHECK ((source ~ '^[a-z][a-z0-9-]{1,40}$'::text)),
+    CONSTRAINT ck_graph_nodes__type CHECK ((type = ANY (ARRAY['project'::text, 'agent'::text, 'memory'::text, 'skill'::text, 'entity'::text, 'tool'::text, 'package'::text, 'doc'::text, 'symbol'::text])))
+);
+
+CREATE TABLE planner_knowledge.lessons (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    kind text NOT NULL,
+    trigger text NOT NULL,
+    action text NOT NULL,
+    evidence jsonb DEFAULT '[]'::jsonb NOT NULL,
+    confidence double precision NOT NULL,
+    confidence_tier text NOT NULL,
+    state text DEFAULT 'curated'::text NOT NULL,
+    candidate_id uuid NOT NULL,
+    promoted_by uuid NOT NULL,
+    promoted_at timestamp with time zone NOT NULL,
+    deprecated_by uuid,
+    deprecated_at timestamp with time zone,
+    deprecation_reason text,
+    supersedes_id uuid,
+    review_flag text DEFAULT 'none'::text NOT NULL,
+    applicability jsonb DEFAULT '{}'::jsonb NOT NULL,
+    row_version bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_lessons__action CHECK (((char_length(action) >= 1) AND (char_length(action) <= 1000))),
+    CONSTRAINT ck_lessons__applicability CHECK (((jsonb_typeof(applicability) = 'object'::text) AND (octet_length((applicability)::text) <= 16384))),
+    CONSTRAINT ck_lessons__confidence CHECK (((confidence >= (0)::double precision) AND (confidence < (1)::double precision))),
+    CONSTRAINT ck_lessons__confidence_tier CHECK ((confidence_tier = ANY (ARRAY['none'::text, 'tentative'::text, 'moderate'::text, 'strong'::text, 'core'::text]))),
+    CONSTRAINT ck_lessons__deprecation CHECK ((((state = 'curated'::text) AND (deprecated_at IS NULL) AND (deprecated_by IS NULL) AND (deprecation_reason IS NULL)) OR ((state = 'deprecated'::text) AND (deprecated_at IS NOT NULL) AND (deprecated_by IS NOT NULL) AND ((char_length(deprecation_reason) >= 1) AND (char_length(deprecation_reason) <= 500))))),
+    CONSTRAINT ck_lessons__evidence CHECK (((jsonb_typeof(evidence) = 'array'::text) AND (jsonb_array_length(evidence) <= 50))),
+    CONSTRAINT ck_lessons__kind CHECK ((kind = ANY (ARRAY['heuristic'::text, 'procedure'::text, 'gotcha'::text]))),
+    CONSTRAINT ck_lessons__review_flag CHECK ((review_flag = ANY (ARRAY['none'::text, 'decay'::text]))),
+    CONSTRAINT ck_lessons__state CHECK ((state = ANY (ARRAY['curated'::text, 'deprecated'::text]))),
+    CONSTRAINT ck_lessons__trigger CHECK (((char_length(trigger) >= 1) AND (char_length(trigger) <= 500)))
+);
+
+CREATE TABLE planner_knowledge.memory_entries (
+    id uuid NOT NULL,
+    scope_kind text NOT NULL,
+    scope_id uuid,
+    namespace text,
+    workspace_id uuid,
+    kind text NOT NULL,
+    body text NOT NULL,
+    state text DEFAULT 'live'::text NOT NULL,
+    writer text NOT NULL,
+    source text NOT NULL,
+    created_by uuid NOT NULL,
+    supersedes_id uuid,
+    created_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    state_changed_at timestamp with time zone,
+    row_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT ck_memory_entries__body CHECK ((((char_length(body) >= 1) AND (char_length(body) <= 2000)) AND (body = btrim(body)))),
+    CONSTRAINT ck_memory_entries__kind CHECK ((kind = ANY (ARRAY['context'::text, 'fact'::text, 'blocker'::text, 'coordination'::text, 'active_handoff'::text, 'health_probe'::text]))),
+    CONSTRAINT ck_memory_entries__namespace CHECK (((namespace IS NULL) OR (namespace ~ '^[a-z][a-z0-9-]{1,40}$'::text))),
+    CONSTRAINT ck_memory_entries__scope_kind CHECK ((scope_kind = ANY (ARRAY['project'::text, 'namespace'::text, 'global'::text]))),
+    CONSTRAINT ck_memory_entries__scope_shape CHECK ((((scope_kind = 'project'::text) AND (scope_id IS NOT NULL) AND (namespace IS NULL) AND (workspace_id IS NOT NULL)) OR ((scope_kind = 'namespace'::text) AND (scope_id IS NULL) AND (namespace IS NOT NULL) AND (workspace_id IS NOT NULL)) OR ((scope_kind = 'global'::text) AND (scope_id IS NULL) AND (namespace IS NULL) AND (workspace_id IS NULL)))),
+    CONSTRAINT ck_memory_entries__source CHECK ((source = ANY (ARRAY['cli'::text, 'mcp'::text, 'hook'::text, 'api'::text, 'internal'::text]))),
+    CONSTRAINT ck_memory_entries__state CHECK ((state = ANY (ARRAY['live'::text, 'forgotten'::text, 'expired'::text, 'superseded'::text]))),
+    CONSTRAINT ck_memory_entries__state_changed_at CHECK (((state = 'live'::text) = (state_changed_at IS NULL))),
+    CONSTRAINT ck_memory_entries__ttl CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '72:00:00'::interval)))),
+    CONSTRAINT ck_memory_entries__writer CHECK ((writer ~ '^[a-z][a-z0-9_]{1,31}$'::text))
+);
+
+CREATE TABLE planner_learning.activity_records (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    source_kind text NOT NULL,
+    source_key text NOT NULL,
+    run_id uuid,
+    task_id uuid,
+    attempt_id uuid,
+    outcome text NOT NULL,
+    task_outcome text,
+    exposure_coverage text DEFAULT 'unknown'::text NOT NULL,
+    exposed_lesson_refs jsonb DEFAULT '[]'::jsonb NOT NULL,
+    detector_evidence jsonb DEFAULT '[]'::jsonb NOT NULL,
+    pathology_codes text[] DEFAULT '{}'::text[] NOT NULL,
+    summary_digest text NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_activity_records__detector_evidence CHECK (((jsonb_typeof(detector_evidence) = 'array'::text) AND (octet_length((detector_evidence)::text) <= 65536))),
+    CONSTRAINT ck_activity_records__exposure CHECK (((exposure_coverage = ANY (ARRAY['complete'::text, 'unknown'::text])) AND (jsonb_typeof(exposed_lesson_refs) = 'array'::text))),
+    CONSTRAINT ck_activity_records__outcome CHECK ((outcome = ANY (ARRAY['success'::text, 'failure'::text, 'unknown'::text]))),
+    CONSTRAINT ck_activity_records__pathology_codes CHECK ((pathology_codes <@ ARRAY['file_reread'::text, 'tool_error_loop'::text, 'no_op_run'::text, 'no_verify'::text, 'cache_miss'::text, 'retrieval_stuffing'::text, 'protected_write'::text, 'static_context'::text, 'fanout'::text])),
+    CONSTRAINT ck_activity_records__source_kind CHECK ((source_kind = ANY (ARRAY['attempt'::text, 'client_session'::text]))),
+    CONSTRAINT ck_activity_records__source_shape CHECK ((((source_kind = 'attempt'::text) AND (attempt_id IS NOT NULL) AND (task_id IS NOT NULL) AND (run_id IS NOT NULL) AND (source_key = (attempt_id)::text)) OR ((source_kind = 'client_session'::text) AND (attempt_id IS NULL) AND (source_key ~ '^[a-z][a-z0-9_]{1,31}:[^\s]{1,200}$'::text)))),
+    CONSTRAINT ck_activity_records__summary_digest CHECK ((summary_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_activity_records__task_outcome CHECK (((task_outcome IS NULL) OR (task_outcome = ANY (ARRAY['success'::text, 'failure'::text, 'unknown'::text]))))
+);
+
+CREATE TABLE planner_learning.candidate_proposals (
+    id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    candidate_id uuid NOT NULL,
+    source_candidate_id uuid NOT NULL,
+    source_activity_id uuid NOT NULL,
+    source_key text NOT NULL,
+    kind text NOT NULL,
+    trigger text NOT NULL,
+    action text NOT NULL,
+    fingerprint text NOT NULL,
+    detector_version text NOT NULL,
+    relation text NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    received_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_candidate_proposals__action CHECK (((char_length(action) >= 1) AND (char_length(action) <= 1000))),
+    CONSTRAINT ck_candidate_proposals__detector_version CHECK (((char_length(detector_version) >= 1) AND (char_length(detector_version) <= 100))),
+    CONSTRAINT ck_candidate_proposals__fingerprint CHECK ((fingerprint ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_candidate_proposals__kind CHECK ((kind = ANY (ARRAY['heuristic'::text, 'procedure'::text, 'gotcha'::text]))),
+    CONSTRAINT ck_candidate_proposals__not_self CHECK ((candidate_id <> source_candidate_id)),
+    CONSTRAINT ck_candidate_proposals__relation CHECK ((relation = ANY (ARRAY['update'::text, 'conflict'::text]))),
+    CONSTRAINT ck_candidate_proposals__trigger CHECK (((char_length(trigger) >= 1) AND (char_length(trigger) <= 500)))
+);
+
+CREATE TABLE planner_learning.candidate_reviews (
+    id uuid NOT NULL,
+    candidate_id uuid NOT NULL,
+    proposal_id uuid,
+    reviewer_id uuid NOT NULL,
+    reviewer_kind text NOT NULL,
+    verdict text NOT NULL,
+    note text,
+    edited_trigger text,
+    edited_action text,
+    edited_kind text,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_candidate_reviews__edit CHECK (((verdict = 'edit'::text) = ((edited_trigger IS NOT NULL) OR (edited_action IS NOT NULL) OR (edited_kind IS NOT NULL)))),
+    CONSTRAINT ck_candidate_reviews__edited_kind CHECK (((edited_kind IS NULL) OR (edited_kind = ANY (ARRAY['heuristic'::text, 'procedure'::text, 'gotcha'::text])))),
+    CONSTRAINT ck_candidate_reviews__human_only CHECK (((reviewer_kind = 'human'::text) OR (verdict = ANY (ARRAY['approve'::text, 'comment'::text])))),
+    CONSTRAINT ck_candidate_reviews__note CHECK (((note IS NULL) OR (char_length(note) <= 2000))),
+    CONSTRAINT ck_candidate_reviews__reviewer_kind CHECK ((reviewer_kind = ANY (ARRAY['human'::text, 'service'::text, 'worker'::text]))),
+    CONSTRAINT ck_candidate_reviews__verdict CHECK ((verdict = ANY (ARRAY['approve'::text, 'reject'::text, 'edit'::text, 'comment'::text])))
+);
+
+CREATE TABLE planner_learning.candidates (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    display_key text NOT NULL,
+    detector text NOT NULL,
+    pathology_code text,
+    kind text NOT NULL,
+    trigger text NOT NULL,
+    action text NOT NULL,
+    review_hint text,
+    meta jsonb DEFAULT '{}'::jsonb NOT NULL,
+    evidence jsonb DEFAULT '[]'::jsonb NOT NULL,
+    fingerprint text NOT NULL,
+    state text DEFAULT 'observed'::text NOT NULL,
+    s_total integer DEFAULT 0 NOT NULL,
+    n_total integer DEFAULT 0 NOT NULL,
+    known_outcome_total integer DEFAULT 0 NOT NULL,
+    unknown_outcome_total integer DEFAULT 0 NOT NULL,
+    independent_known_total integer DEFAULT 0 NOT NULL,
+    independent_success_total integer DEFAULT 0 NOT NULL,
+    exposed_total integer DEFAULT 0 NOT NULL,
+    exposure_unknown_total integer DEFAULT 0 NOT NULL,
+    support_score double precision DEFAULT 0 NOT NULL,
+    freshness double precision DEFAULT 0 NOT NULL,
+    stale boolean DEFAULT false NOT NULL,
+    tests_total integer DEFAULT 0 NOT NULL,
+    tests_passed integer DEFAULT 0 NOT NULL,
+    days_since integer DEFAULT 0 NOT NULL,
+    confidence double precision DEFAULT 0 NOT NULL,
+    confidence_tier text DEFAULT 'none'::text NOT NULL,
+    curated_ready boolean DEFAULT false NOT NULL,
+    conflicts_with_id uuid,
+    lesson_id uuid,
+    recomputed_at timestamp with time zone,
+    row_version bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_candidates__action CHECK (((char_length(action) >= 1) AND (char_length(action) <= 1000))),
+    CONSTRAINT ck_candidates__confidence CHECK (((confidence >= (0)::double precision) AND (confidence < (1)::double precision) AND (support_score >= (0)::double precision) AND (support_score < (1)::double precision) AND ((freshness >= (0)::double precision) AND (freshness <= (1)::double precision)))),
+    CONSTRAINT ck_candidates__confidence_tier CHECK ((confidence_tier = ANY (ARRAY['none'::text, 'tentative'::text, 'moderate'::text, 'strong'::text, 'core'::text]))),
+    CONSTRAINT ck_candidates__counters CHECK (((n_total >= 0) AND (known_outcome_total >= 0) AND (unknown_outcome_total >= 0) AND ((known_outcome_total + unknown_outcome_total) = n_total) AND ((s_total >= 0) AND (s_total <= known_outcome_total)) AND ((independent_known_total >= 0) AND (independent_known_total <= known_outcome_total)) AND ((independent_success_total >= 0) AND (independent_success_total <= independent_known_total)) AND (independent_success_total <= s_total) AND (exposed_total >= 0) AND (exposure_unknown_total >= 0) AND ((exposed_total + exposure_unknown_total) <= n_total) AND (independent_known_total <= ((n_total - exposed_total) - exposure_unknown_total)) AND (tests_total >= 0) AND ((tests_passed >= 0) AND (tests_passed <= tests_total)) AND (days_since >= 0))),
+    CONSTRAINT ck_candidates__detector CHECK ((detector = ANY (ARRAY['resolved_failure'::text, 'workaround'::text, 'pathology'::text, 'workflow_relaunch'::text]))),
+    CONSTRAINT ck_candidates__display_key CHECK ((display_key ~ '^LC-[1-9][0-9]*$'::text)),
+    CONSTRAINT ck_candidates__evidence CHECK (((jsonb_typeof(evidence) = 'array'::text) AND (jsonb_array_length(evidence) <= 50))),
+    CONSTRAINT ck_candidates__fingerprint CHECK ((fingerprint ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_candidates__kind CHECK ((kind = ANY (ARRAY['heuristic'::text, 'procedure'::text, 'gotcha'::text]))),
+    CONSTRAINT ck_candidates__meta CHECK (((jsonb_typeof(meta) = 'object'::text) AND (octet_length((meta)::text) < 16384))),
+    CONSTRAINT ck_candidates__no_self_conflict CHECK (((conflicts_with_id IS NULL) OR (conflicts_with_id <> id))),
+    CONSTRAINT ck_candidates__pathology_code CHECK ((((detector = 'pathology'::text) = (pathology_code IS NOT NULL)) AND ((pathology_code IS NULL) OR (pathology_code = ANY (ARRAY['file_reread'::text, 'tool_error_loop'::text, 'no_verify'::text, 'protected_write'::text]))))),
+    CONSTRAINT ck_candidates__promoted CHECK (((state = 'promoted'::text) = (lesson_id IS NOT NULL))),
+    CONSTRAINT ck_candidates__review_hint CHECK (((review_hint IS NULL) OR (char_length(review_hint) <= 300))),
+    CONSTRAINT ck_candidates__state CHECK ((state = ANY (ARRAY['observed'::text, 'candidate'::text, 'promoted'::text, 'rejected'::text, 'deprecated'::text]))),
+    CONSTRAINT ck_candidates__trigger CHECK (((char_length(trigger) >= 1) AND (char_length(trigger) <= 500)))
+);
+
+CREATE TABLE planner_learning.signals (
+    id uuid NOT NULL,
+    candidate_id uuid NOT NULL,
+    activity_record_id uuid NOT NULL,
+    source text NOT NULL,
+    sessions_total integer DEFAULT 1 NOT NULL,
+    sessions_known integer NOT NULL,
+    sessions_success integer NOT NULL,
+    evidence_dependency text NOT NULL,
+    tests_total integer DEFAULT 0 NOT NULL,
+    tests_passed integer DEFAULT 0 NOT NULL,
+    observed_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_signals__counters CHECK (((sessions_total = 1) AND (sessions_known = ANY (ARRAY[0, 1])) AND ((sessions_success >= 0) AND (sessions_success <= sessions_known)) AND (tests_total >= 0) AND ((tests_passed >= 0) AND (tests_passed <= tests_total)))),
+    CONSTRAINT ck_signals__dependency CHECK ((evidence_dependency = ANY (ARRAY['independent'::text, 'exposed'::text, 'unknown'::text]))),
+    CONSTRAINT ck_signals__source CHECK ((source = 'extract'::text))
+);
+
+ALTER TABLE ONLY planner_exports.vault_note_writes
+    ADD CONSTRAINT pk_vault_note_writes PRIMARY KEY (note_id, vault_id, generation);
+
+ALTER TABLE ONLY planner_exports.vault_notes
+    ADD CONSTRAINT uq_vault_notes__event_id_kind UNIQUE (event_id, kind);
+
+ALTER TABLE ONLY planner_exports.vault_notes
+    ADD CONSTRAINT vault_notes_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_knowledge.graph_edges
+    ADD CONSTRAINT graph_edges_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_knowledge.graph_indexes
+    ADD CONSTRAINT graph_indexes_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_knowledge.graph_nodes
+    ADD CONSTRAINT graph_nodes_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_knowledge.lessons
+    ADD CONSTRAINT lessons_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_knowledge.memory_entries
+    ADD CONSTRAINT memory_entries_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_knowledge.graph_edges
+    ADD CONSTRAINT uq_graph_edges__identity UNIQUE (src_node_id, dst_node_id, type, source, source_key);
+
+ALTER TABLE ONLY planner_knowledge.graph_indexes
+    ADD CONSTRAINT uq_graph_indexes__generation UNIQUE NULLS NOT DISTINCT (workspace_id, source, repository_id, generation);
+
+ALTER TABLE ONLY planner_knowledge.graph_nodes
+    ADD CONSTRAINT uq_graph_nodes__workspace_id_id UNIQUE (workspace_id, id);
+
+ALTER TABLE ONLY planner_knowledge.graph_nodes
+    ADD CONSTRAINT uq_graph_nodes__workspace_id_node_key UNIQUE (workspace_id, node_key);
+
+ALTER TABLE ONLY planner_knowledge.lessons
+    ADD CONSTRAINT uq_lessons__candidate_id UNIQUE (candidate_id);
+
+ALTER TABLE ONLY planner_learning.activity_records
+    ADD CONSTRAINT activity_records_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_learning.candidate_proposals
+    ADD CONSTRAINT candidate_proposals_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_learning.candidate_reviews
+    ADD CONSTRAINT candidate_reviews_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_learning.candidates
+    ADD CONSTRAINT candidates_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_learning.signals
+    ADD CONSTRAINT signals_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_learning.activity_records
+    ADD CONSTRAINT uq_activity_records__workspace_id_source_key UNIQUE (workspace_id, source_key);
+
+ALTER TABLE ONLY planner_learning.candidate_proposals
+    ADD CONSTRAINT uq_candidate_proposals__identity UNIQUE (candidate_id, source_activity_id, fingerprint);
+
+ALTER TABLE ONLY planner_learning.candidates
+    ADD CONSTRAINT uq_candidates__project_id_display_key UNIQUE (project_id, display_key);
+
+ALTER TABLE ONLY planner_learning.candidates
+    ADD CONSTRAINT uq_candidates__scope_id_fingerprint UNIQUE (scope_id, fingerprint);
+
+ALTER TABLE ONLY planner_learning.candidates
+    ADD CONSTRAINT uq_candidates__scope_id_id UNIQUE (scope_id, id);
+
+ALTER TABLE ONLY planner_learning.signals
+    ADD CONSTRAINT uq_signals__identity UNIQUE NULLS NOT DISTINCT (candidate_id, activity_record_id, source);
+
+CREATE INDEX ix_vault_notes__project_id_pending_since ON planner_exports.vault_notes USING btree (project_id, COALESCE(requeued_at, created_at)) WHERE (state = 'pending'::text);
+
+CREATE INDEX ix_graph_edges__dst ON planner_knowledge.graph_edges USING btree (workspace_id, dst_node_id, type);
+
+CREATE INDEX ix_graph_edges__source_repository ON planner_knowledge.graph_edges USING btree (workspace_id, source, repository_id);
+
+CREATE INDEX ix_graph_edges__src ON planner_knowledge.graph_edges USING btree (workspace_id, src_node_id, type);
+
+CREATE INDEX ix_graph_indexes__latest ON planner_knowledge.graph_indexes USING btree (workspace_id, source, repository_id, generation DESC);
+
+CREATE INDEX ix_graph_nodes__source_repository ON planner_knowledge.graph_nodes USING btree (workspace_id, source, repository_id);
+
+CREATE INDEX ix_lessons__workspace_scope_state ON planner_knowledge.lessons USING btree (workspace_id, scope_id, state, updated_at, id);
+
+CREATE INDEX ix_memory_entries__body_fts ON planner_knowledge.memory_entries USING gin (to_tsvector('simple'::regconfig, body));
+
+CREATE INDEX ix_memory_entries__expires_at_live ON planner_knowledge.memory_entries USING btree (expires_at) WHERE (state = 'live'::text);
+
+CREATE INDEX ix_memory_entries__scope_live ON planner_knowledge.memory_entries USING btree (scope_kind, scope_id, namespace, workspace_id, expires_at) WHERE (state = 'live'::text);
+
+CREATE INDEX ix_memory_entries__state_changed_at ON planner_knowledge.memory_entries USING btree (state_changed_at) WHERE (state <> 'live'::text);
+
+CREATE UNIQUE INDEX uq_memory_entries__live_handoff ON planner_knowledge.memory_entries USING btree (scope_kind, scope_id, namespace, workspace_id) NULLS NOT DISTINCT WHERE ((state = 'live'::text) AND (kind = 'active_handoff'::text));
+
+CREATE INDEX ix_activity_records__project_id_observed_at ON planner_learning.activity_records USING btree (project_id, observed_at DESC);
+
+CREATE INDEX ix_activity_records__scope_id_observed_at ON planner_learning.activity_records USING btree (scope_id, observed_at DESC, id);
+
+CREATE INDEX ix_candidate_proposals__target_observed ON planner_learning.candidate_proposals USING btree (candidate_id, observed_at DESC, source_key DESC, fingerprint DESC);
+
+CREATE INDEX ix_candidate_reviews__candidate_id_created_at ON planner_learning.candidate_reviews USING btree (candidate_id, created_at);
+
+CREATE INDEX ix_candidates__scope_state_updated ON planner_learning.candidates USING btree (scope_id, state, updated_at DESC, id);
+
+CREATE INDEX ix_candidates__workspace_id_id ON planner_learning.candidates USING btree (workspace_id, id);
+
+CREATE INDEX ix_signals__candidate_id_observed_at ON planner_learning.signals USING btree (candidate_id, observed_at, id);
+
+CREATE TRIGGER tg_vault_note_writes__no_update BEFORE UPDATE ON planner_exports.vault_note_writes FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_row_update();
+
+CREATE TRIGGER tg_activity_records__append_only BEFORE UPDATE ON planner_learning.activity_records FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+
+CREATE TRIGGER tg_candidate_proposals__append_only BEFORE UPDATE ON planner_learning.candidate_proposals FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+
+CREATE TRIGGER tg_candidate_reviews__append_only BEFORE UPDATE ON planner_learning.candidate_reviews FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+
+CREATE TRIGGER tg_signals__append_only BEFORE UPDATE ON planner_learning.signals FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+
+ALTER TABLE ONLY planner_knowledge.memory_entries
+    ADD CONSTRAINT fk_memory_entries__scopes FOREIGN KEY (scope_id) REFERENCES planner_core.scopes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.memory_entries
+    ADD CONSTRAINT fk_memory_entries__workspaces FOREIGN KEY (workspace_id) REFERENCES planner_workspace.workspaces(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.memory_entries
+    ADD CONSTRAINT fk_memory_entries__principals FOREIGN KEY (created_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.memory_entries
+    ADD CONSTRAINT fk_memory_entries__supersedes FOREIGN KEY (supersedes_id) REFERENCES planner_knowledge.memory_entries(id) ON DELETE SET NULL;
+
+ALTER TABLE ONLY planner_knowledge.lessons
+    ADD CONSTRAINT fk_lessons__workspaces FOREIGN KEY (workspace_id) REFERENCES planner_workspace.workspaces(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.lessons
+    ADD CONSTRAINT fk_lessons__scopes FOREIGN KEY (scope_id) REFERENCES planner_core.scopes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.lessons
+    ADD CONSTRAINT fk_lessons__promoted_by FOREIGN KEY (promoted_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.lessons
+    ADD CONSTRAINT fk_lessons__deprecated_by FOREIGN KEY (deprecated_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.lessons
+    ADD CONSTRAINT fk_lessons__supersedes FOREIGN KEY (supersedes_id) REFERENCES planner_knowledge.lessons(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.graph_indexes
+    ADD CONSTRAINT fk_graph_indexes__workspaces FOREIGN KEY (workspace_id) REFERENCES planner_workspace.workspaces(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.graph_indexes
+    ADD CONSTRAINT fk_graph_indexes__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.graph_indexes
+    ADD CONSTRAINT fk_graph_indexes__repositories FOREIGN KEY (workspace_id, repository_id) REFERENCES planner_workspace.repositories(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.graph_nodes
+    ADD CONSTRAINT fk_graph_nodes__workspaces FOREIGN KEY (workspace_id) REFERENCES planner_workspace.workspaces(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.graph_nodes
+    ADD CONSTRAINT fk_graph_nodes__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.graph_nodes
+    ADD CONSTRAINT fk_graph_nodes__repositories FOREIGN KEY (workspace_id, repository_id) REFERENCES planner_workspace.repositories(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_knowledge.graph_edges
+    ADD CONSTRAINT fk_graph_edges__src FOREIGN KEY (workspace_id, src_node_id) REFERENCES planner_knowledge.graph_nodes(workspace_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY planner_knowledge.graph_edges
+    ADD CONSTRAINT fk_graph_edges__dst FOREIGN KEY (workspace_id, dst_node_id) REFERENCES planner_knowledge.graph_nodes(workspace_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY planner_knowledge.graph_edges
+    ADD CONSTRAINT fk_graph_edges__repositories FOREIGN KEY (workspace_id, repository_id) REFERENCES planner_workspace.repositories(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.activity_records
+    ADD CONSTRAINT fk_activity_records__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.activity_records
+    ADD CONSTRAINT fk_activity_records__scopes FOREIGN KEY (scope_id) REFERENCES planner_core.scopes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.candidates
+    ADD CONSTRAINT fk_candidates__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.candidates
+    ADD CONSTRAINT fk_candidates__scopes FOREIGN KEY (scope_id) REFERENCES planner_core.scopes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.candidates
+    ADD CONSTRAINT fk_candidates__conflicts_with FOREIGN KEY (scope_id, conflicts_with_id) REFERENCES planner_learning.candidates(scope_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.candidates
+    ADD CONSTRAINT fk_candidates__lessons FOREIGN KEY (lesson_id) REFERENCES planner_knowledge.lessons(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.signals
+    ADD CONSTRAINT fk_signals__candidates FOREIGN KEY (candidate_id) REFERENCES planner_learning.candidates(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY planner_learning.signals
+    ADD CONSTRAINT fk_signals__activity_records FOREIGN KEY (activity_record_id) REFERENCES planner_learning.activity_records(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.candidate_proposals
+    ADD CONSTRAINT fk_candidate_proposals__target FOREIGN KEY (scope_id, candidate_id) REFERENCES planner_learning.candidates(scope_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY planner_learning.candidate_proposals
+    ADD CONSTRAINT fk_candidate_proposals__source FOREIGN KEY (scope_id, source_candidate_id) REFERENCES planner_learning.candidates(scope_id, id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY planner_learning.candidate_proposals
+    ADD CONSTRAINT fk_candidate_proposals__activity FOREIGN KEY (source_activity_id) REFERENCES planner_learning.activity_records(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.candidate_reviews
+    ADD CONSTRAINT fk_candidate_reviews__candidates FOREIGN KEY (candidate_id) REFERENCES planner_learning.candidates(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY planner_learning.candidate_reviews
+    ADD CONSTRAINT fk_candidate_reviews__proposals FOREIGN KEY (proposal_id) REFERENCES planner_learning.candidate_proposals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_learning.candidate_reviews
+    ADD CONSTRAINT fk_candidate_reviews__principals FOREIGN KEY (reviewer_id) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_exports.vault_notes
+    ADD CONSTRAINT fk_vault_notes__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_exports.vault_notes
+    ADD CONSTRAINT fk_vault_notes__domain_events FOREIGN KEY (event_id) REFERENCES planner_core.domain_events(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_exports.vault_note_writes
+    ADD CONSTRAINT fk_vault_note_writes__vault_notes FOREIGN KEY (note_id) REFERENCES planner_exports.vault_notes(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY planner_exports.vault_note_writes
+    ADD CONSTRAINT fk_vault_note_writes__hosts FOREIGN KEY (host_id) REFERENCES planner_workspace.hosts(id) ON DELETE RESTRICT;
+
+GRANT USAGE ON SCHEMA planner_exports TO planner_app;
+
+GRANT USAGE ON SCHEMA planner_knowledge TO planner_app;
+
+GRANT USAGE ON SCHEMA planner_learning TO planner_app;
+
+GRANT SELECT,INSERT,DELETE ON TABLE planner_exports.vault_note_writes TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_exports.vault_notes TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_knowledge.graph_edges TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_knowledge.graph_indexes TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_knowledge.graph_nodes TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_knowledge.lessons TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_knowledge.memory_entries TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_learning.activity_records TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_learning.candidate_proposals TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_learning.candidate_reviews TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_learning.candidates TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_learning.signals TO planner_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA planner_exports GRANT SELECT,INSERT ON TABLES TO planner_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA planner_knowledge GRANT SELECT,INSERT ON TABLES TO planner_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA planner_learning GRANT SELECT,INSERT ON TABLES TO planner_app;
+
+-- Wave 3 index remediation: unindexed foreign keys, hot scheduler/sweeper/outbox partial indexes,
+-- keyset pagination indexes, and DESC/DESC sort alignment.
+-- Strictly transactional DDL (no CONCURRENTLY, no BEGIN/COMMIT, no grant_app()).
+
+CREATE INDEX ix_memory_entries__supersedes_id
+    ON planner_knowledge.memory_entries USING btree (supersedes_id)
+    WHERE (supersedes_id IS NOT NULL);
+
+CREATE INDEX ix_lessons__supersedes_id
+    ON planner_knowledge.lessons USING btree (supersedes_id)
+    WHERE (supersedes_id IS NOT NULL);
+
+CREATE INDEX ix_candidate_proposals__source_candidate_id
+    ON planner_learning.candidate_proposals USING btree (source_candidate_id)
+    WHERE (source_candidate_id IS NOT NULL);
+
+CREATE INDEX ix_candidate_reviews__proposal_id
+    ON planner_learning.candidate_reviews USING btree (proposal_id)
+    WHERE (proposal_id IS NOT NULL);
+
+CREATE INDEX ix_vault_notes__project_id_created_at
+    ON planner_exports.vault_notes USING btree (project_id, created_at, id);
+
+CREATE INDEX ix_vault_notes__pending_cutoff
+    ON planner_exports.vault_notes USING btree (COALESCE(requeued_at, created_at), id)
+    WHERE (state = 'pending'::text);
+
+CREATE INDEX ix_vault_notes__purge_cutoff
+    ON planner_exports.vault_notes USING btree (COALESCE(requeued_at, created_at), id)
+    WHERE (state = ANY (ARRAY['written'::text, 'expired'::text, 'dropped'::text]));
+
+CREATE INDEX ix_lessons__scope_state_updated
+    ON planner_knowledge.lessons USING btree (scope_id, state, updated_at DESC, id DESC);
+
+CREATE INDEX ix_memory_entries__scope_created_at
+    ON planner_knowledge.memory_entries USING btree (scope_kind, scope_id, created_at DESC, id DESC);
+
+CREATE INDEX ix_candidates__scope_updated_at_id
+    ON planner_learning.candidates USING btree (scope_id, updated_at DESC, id DESC);
+
 -- Initial values for the configuration generation and primary artifact backend.
 INSERT INTO planner_config.generation (id, value) VALUES (1, 0);
 
