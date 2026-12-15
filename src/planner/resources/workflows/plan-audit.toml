@@ -1,0 +1,20 @@
+schema = "urn:planner:execution:workflow:v1"
+id = "plan-audit"
+version = "2.0.0"
+title = "Plan audit"
+description = "prepare (revision-pinned, read-only) -> advisor_consult with the plan-auditor profile."
+applies_to = ["review"]
+requires_roles = ["advisor"]
+
+[[stage]]
+id = "prepare"
+type = "prepare_environment"
+for_kinds = ["plan_audit"]
+params = { baseline_strategy = "revision_pinned" }
+
+[[stage]]
+id = "audit"
+type = "advisor_consult"
+role = "advisor"
+for_kinds = ["plan_audit"]
+params = { profile = "plan-auditor" }

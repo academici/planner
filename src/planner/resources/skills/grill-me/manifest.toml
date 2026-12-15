@@ -1,0 +1,15 @@
+schema = "urn:planner:extensions:skill-manifest:v1"
+key = "grill-me"
+version = "2.1.0"
+kind = "workflow"
+roles = ["advisor", "researcher"]
+risk = "low"
+license = "Apache-2.0"
+
+[provenance]
+source = "local"
+
+[invocation]
+user_only = true
+argument_hint = "[design or proposal]"
+display_name = "Grill Me"

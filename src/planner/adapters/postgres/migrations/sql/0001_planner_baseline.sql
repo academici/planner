@@ -1313,6 +1313,1503 @@ CREATE INDEX ix_workers__live_heartbeat_due
 CREATE INDEX ix_files__workspace_created_at_id
     ON planner_artifacts.files USING btree (workspace_id, created_at DESC, id DESC);
 
+
+-- Extensions & Planning schemas, tables, constraints, indexes, triggers, and grants (C03-PLANNER-PLANNING-RESOURCES).
+CREATE SCHEMA planner_extensions;
+
+CREATE SCHEMA planner_planning;
+
+CREATE FUNCTION planner_extensions.tg_pack_versions__state_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'skm: pack versions are never deleted (retire them)' USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF (NEW.id, NEW.pack_id, NEW.version, NEW.digest, NEW.manifest, NEW.priority, NEW.origin, NEW.installed_at, NEW.installed_by)
+       IS DISTINCT FROM
+       (OLD.id, OLD.pack_id, OLD.version, OLD.digest, OLD.manifest, OLD.priority, OLD.origin, OLD.installed_at, OLD.installed_by) THEN
+        RAISE EXCEPTION 'skm: only state of a pack version may change' USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF NOT (OLD.state = 'active' AND NEW.state = 'retired') AND OLD.state <> NEW.state THEN
+        RAISE EXCEPTION 'skm: pack version state % -> % is not allowed', OLD.state, NEW.state USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE FUNCTION planner_planning.tg_immutable() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    RAISE EXCEPTION 'planner_planning.%: rows are immutable (published revision content)', TG_TABLE_NAME
+        USING ERRCODE = 'restrict_violation';
+END;
+$$;
+
+CREATE FUNCTION planner_planning.tg_material_has_pin() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NEW.kind = 'file_version' AND NOT EXISTS (
+        SELECT 1 FROM planner_planning.revision_file_bindings b
+        WHERE b.revision_id = NEW.revision_id AND b.material_id = NEW.material_id) THEN
+        RAISE EXCEPTION 'material % of revision % has no file version pin', NEW.material_id, NEW.revision_id
+            USING ERRCODE = 'foreign_key_violation';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE FUNCTION planner_planning.tg_member_kind_matches_identity() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM planner_planning.plan_entity_identities i
+                   WHERE i.plan_id = NEW.plan_id AND i.entity_id = NEW.entity_id AND i.entity_kind = NEW.entity_kind) THEN
+        RAISE EXCEPTION 'entity % changes kind to %', NEW.entity_id, NEW.entity_kind USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TABLE planner_extensions.pack_versions (
+    id uuid NOT NULL,
+    pack_id uuid NOT NULL,
+    version text NOT NULL,
+    version_major integer NOT NULL,
+    version_minor integer NOT NULL,
+    version_patch integer NOT NULL,
+    prerelease text,
+    digest text NOT NULL,
+    manifest jsonb NOT NULL,
+    priority integer NOT NULL,
+    state text DEFAULT 'active'::text NOT NULL,
+    origin text NOT NULL,
+    installed_at timestamp with time zone NOT NULL,
+    installed_by uuid NOT NULL,
+    CONSTRAINT ck_pack_versions__digest CHECK ((digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_pack_versions__origin CHECK (((origin = ANY (ARRAY['builtin'::text, 'runtime_catalog_snapshot'::text])) OR (origin ~ '^(path|archive):.{1,200}$'::text))),
+    CONSTRAINT ck_pack_versions__priority CHECK (((priority >= '-1000'::integer) AND (priority <= 1000))),
+    CONSTRAINT ck_pack_versions__state CHECK ((state = ANY (ARRAY['active'::text, 'retired'::text]))),
+    CONSTRAINT ck_pack_versions__version CHECK ((version ~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'::text)),
+    CONSTRAINT ck_pack_versions__version_parts CHECK (((version_major >= 0) AND (version_minor >= 0) AND (version_patch >= 0) AND (version = (((((version_major || '.'::text) || version_minor) || '.'::text) || version_patch) || COALESCE(('-'::text || prerelease), ''::text)))))
+);
+
+CREATE TABLE planner_extensions.packs (
+    id uuid NOT NULL,
+    slug text NOT NULL,
+    title text NOT NULL,
+    publisher text NOT NULL,
+    trust text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_packs__publisher CHECK ((publisher ~ '^[a-z0-9][a-z0-9.-]{0,62}$'::text)),
+    CONSTRAINT ck_packs__slug CHECK ((slug ~ '^[a-z0-9][a-z0-9-]{1,62}$'::text)),
+    CONSTRAINT ck_packs__title CHECK (((char_length(title) >= 1) AND (char_length(title) <= 120))),
+    CONSTRAINT ck_packs__trust CHECK ((trust = ANY (ARRAY['builtin'::text, 'operator'::text, 'third_party'::text])))
+);
+
+CREATE TABLE planner_extensions.resource_files (
+    resource_version_id uuid NOT NULL,
+    path text NOT NULL,
+    size_bytes integer NOT NULL,
+    digest text NOT NULL,
+    media_type text NOT NULL,
+    content bytea NOT NULL,
+    CONSTRAINT ck_resource_files__digest CHECK ((digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_resource_files__media_type CHECK (((char_length(media_type) >= 1) AND (char_length(media_type) <= 100))),
+    CONSTRAINT ck_resource_files__path CHECK (((path !~ '^/'::text) AND (path !~ '(^|/)\.\.(/|$)'::text) AND (path !~ '\\'::text) AND ((char_length(path) >= 1) AND (char_length(path) <= 300)))),
+    CONSTRAINT ck_resource_files__size CHECK ((((size_bytes >= 0) AND (size_bytes <= 1048576)) AND (size_bytes = octet_length(content))))
+);
+
+CREATE TABLE planner_extensions.resource_quarantine (
+    id uuid NOT NULL,
+    resource_version_id uuid NOT NULL,
+    reason_kind text NOT NULL,
+    reasons jsonb NOT NULL,
+    report jsonb,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    released_by uuid,
+    released_at timestamp with time zone,
+    release_reason text,
+    CONSTRAINT ck_resource_quarantine__reason_kind CHECK ((reason_kind = ANY (ARRAY['compat'::text, 'manual'::text]))),
+    CONSTRAINT ck_resource_quarantine__reasons CHECK (((jsonb_typeof(reasons) = 'array'::text) AND (jsonb_array_length(reasons) >= 1))),
+    CONSTRAINT ck_resource_quarantine__release_reason CHECK (((release_reason IS NULL) OR ((char_length(release_reason) >= 1) AND (char_length(release_reason) <= 1000)))),
+    CONSTRAINT ck_resource_quarantine__released CHECK ((((released_at IS NULL) = (released_by IS NULL)) AND ((released_at IS NULL) = (release_reason IS NULL))))
+);
+
+CREATE TABLE planner_extensions.resource_versions (
+    id uuid NOT NULL,
+    resource_id uuid NOT NULL,
+    pack_version_id uuid NOT NULL,
+    version text NOT NULL,
+    digest text NOT NULL,
+    manifest jsonb NOT NULL,
+    tokens_estimate integer NOT NULL,
+    compat_verdict text NOT NULL,
+    compat_report jsonb NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_resource_versions__compat_verdict CHECK ((compat_verdict = ANY (ARRAY['clean'::text, 'quarantine'::text]))),
+    CONSTRAINT ck_resource_versions__digest CHECK ((digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_resource_versions__tokens CHECK ((tokens_estimate >= 0)),
+    CONSTRAINT ck_resource_versions__version CHECK ((version ~ '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'::text))
+);
+
+CREATE TABLE planner_extensions.resources (
+    id uuid NOT NULL,
+    kind text NOT NULL,
+    key text NOT NULL,
+    first_pack_id uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_resources__key CHECK ((((kind = 'prompt_block'::text) AND (key ~ '^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9_-]*$'::text)) OR ((kind <> 'prompt_block'::text) AND (key ~ '^[a-z0-9][a-z0-9-]{1,80}$'::text)))),
+    CONSTRAINT ck_resources__kind CHECK ((kind = ANY (ARRAY['skill'::text, 'steering'::text, 'agent_profile'::text, 'workflow'::text, 'plan_template'::text, 'prompt_block'::text, 'integration_bundle'::text, 'runtime_catalog'::text, 'model_guideline'::text])))
+);
+
+CREATE TABLE planner_planning.acceptance_criteria (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    criterion_id uuid NOT NULL,
+    entity_kind text DEFAULT 'criterion'::text NOT NULL,
+    owner_entity_id uuid NOT NULL,
+    owner_kind text NOT NULL,
+    "position" integer NOT NULL,
+    statement text NOT NULL,
+    verification_mode text NOT NULL,
+    CONSTRAINT ck_acceptance_criteria__entity_kind_valid CHECK ((entity_kind = 'criterion'::text)),
+    CONSTRAINT ck_acceptance_criteria__owner_kind_valid CHECK ((owner_kind = ANY (ARRAY['item'::text, 'unit'::text]))),
+    CONSTRAINT ck_acceptance_criteria__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_acceptance_criteria__verification_mode_valid CHECK ((verification_mode = ANY (ARRAY['check'::text, 'review'::text, 'manual'::text])))
+);
+
+CREATE TABLE planner_planning.artifact_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    item_id uuid NOT NULL,
+    "position" integer NOT NULL,
+    artifact_key text,
+    role text NOT NULL,
+    mount_name text NOT NULL,
+    path text NOT NULL,
+    note text,
+    CONSTRAINT ck_artifact_specs__artifact_key_valid CHECK ((artifact_key ~ '^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$'::text)),
+    CONSTRAINT ck_artifact_specs__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_artifact_specs__role_valid CHECK ((role = ANY (ARRAY['input'::text, 'output'::text])))
+);
+
+CREATE TABLE planner_planning.batch_members (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    phase_id uuid NOT NULL,
+    batch_key text NOT NULL,
+    item_id uuid NOT NULL,
+    "position" integer NOT NULL,
+    CONSTRAINT ck_batch_members__position_valid CHECK (("position" >= 0))
+);
+
+CREATE TABLE planner_planning.batch_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    phase_id uuid NOT NULL,
+    batch_key text NOT NULL,
+    "position" integer NOT NULL,
+    mode text NOT NULL,
+    note text,
+    CONSTRAINT ck_batch_specs__batch_key_valid CHECK ((batch_key ~ '^B[0-9A-Za-z-]+$'::text)),
+    CONSTRAINT ck_batch_specs__mode_valid CHECK ((mode = ANY (ARRAY['recommended'::text, 'required'::text]))),
+    CONSTRAINT ck_batch_specs__position_valid CHECK (("position" >= 0))
+);
+
+CREATE TABLE planner_planning.check_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    check_id uuid NOT NULL,
+    entity_kind text DEFAULT 'check'::text NOT NULL,
+    owner_entity_id uuid NOT NULL,
+    owner_kind text NOT NULL,
+    local_key text NOT NULL,
+    "position" integer NOT NULL,
+    title text,
+    kind text NOT NULL,
+    category text NOT NULL,
+    required boolean NOT NULL,
+    rerun_after_integration boolean DEFAULT false NOT NULL,
+    definition jsonb NOT NULL,
+    evidence_policy jsonb,
+    CONSTRAINT ck_check_specs__category_valid CHECK ((category = ANY (ARRAY['acceptance'::text, 'impact'::text, 'live'::text]))),
+    CONSTRAINT ck_check_specs__entity_kind_valid CHECK ((entity_kind = 'check'::text)),
+    CONSTRAINT ck_check_specs__kind_valid CHECK ((kind = ANY (ARRAY['command'::text, 'shell'::text, 'manual'::text, 'external'::text]))),
+    CONSTRAINT ck_check_specs__local_key_valid CHECK ((local_key ~ '^V[0-9]+$'::text)),
+    CONSTRAINT ck_check_specs__owner_kind_valid CHECK ((owner_kind = ANY (ARRAY['phase'::text, 'item'::text]))),
+    CONSTRAINT ck_check_specs__position_valid CHECK (("position" >= 0))
+);
+
+CREATE TABLE planner_planning.criterion_check_bindings (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    criterion_id uuid NOT NULL,
+    check_id uuid NOT NULL
+);
+
+CREATE TABLE planner_planning.decision_bindings (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    decision_id uuid NOT NULL,
+    entity_id uuid NOT NULL,
+    binding_kind text NOT NULL,
+    CONSTRAINT ck_decision_bindings__binding_kind_valid CHECK ((binding_kind = ANY (ARRAY['applies_to'::text, 'cited_by'::text])))
+);
+
+CREATE TABLE planner_planning.decision_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    decision_id uuid NOT NULL,
+    entity_kind text DEFAULT 'decision'::text NOT NULL,
+    "position" integer NOT NULL,
+    title text NOT NULL,
+    state text NOT NULL,
+    source_date date,
+    question text,
+    options jsonb DEFAULT '[]'::jsonb NOT NULL,
+    context_md text,
+    decision text,
+    rationale text,
+    consequences jsonb DEFAULT '[]'::jsonb NOT NULL,
+    is_global boolean DEFAULT false NOT NULL,
+    evidence jsonb DEFAULT '[]'::jsonb NOT NULL,
+    origin_kind text,
+    origin_ref text,
+    answered_by text,
+    sections jsonb DEFAULT '[]'::jsonb NOT NULL,
+    CONSTRAINT ck_decision_specs__answered_by_valid CHECK ((answered_by = ANY (ARRAY['owner'::text, 'agent'::text]))),
+    CONSTRAINT ck_decision_specs__entity_kind_valid CHECK ((entity_kind = 'decision'::text)),
+    CONSTRAINT ck_decision_specs__fields CHECK ((((state <> 'open'::text) OR (question IS NOT NULL)) AND ((state <> ALL (ARRAY['proposed'::text, 'accepted'::text])) OR ((decision IS NOT NULL) AND (rationale IS NOT NULL))))),
+    CONSTRAINT ck_decision_specs__origin_kind_valid CHECK ((origin_kind = ANY (ARRAY['owner'::text, 'agent'::text, 'advice'::text, 'panel'::text, 'import'::text]))),
+    CONSTRAINT ck_decision_specs__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_decision_specs__state_valid CHECK ((state = ANY (ARRAY['open'::text, 'proposed'::text, 'accepted'::text, 'rejected'::text, 'superseded'::text])))
+);
+
+CREATE TABLE planner_planning.decision_supersessions (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    decision_id uuid NOT NULL,
+    superseded_decision_id uuid NOT NULL,
+    CONSTRAINT ck_decision_supersessions__no_self CHECK ((decision_id <> superseded_decision_id))
+);
+
+CREATE TABLE planner_planning.dependency_edges (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    dependent_entity_id uuid NOT NULL,
+    prerequisite_entity_id uuid NOT NULL,
+    dependency_kind text NOT NULL,
+    implicit boolean DEFAULT false NOT NULL,
+    CONSTRAINT ck_dependency_edges__dependency_kind_valid CHECK ((dependency_kind = ANY (ARRAY['phase_depends_on'::text, 'item_depends_on'::text, 'unit_depends_on'::text]))),
+    CONSTRAINT ck_dependency_edges__implicit CHECK (((NOT implicit) OR (dependency_kind = 'phase_depends_on'::text))),
+    CONSTRAINT ck_dependency_edges__no_self CHECK ((dependent_entity_id <> prerequisite_entity_id))
+);
+
+CREATE TABLE planner_planning.entity_check_bindings (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    entity_id uuid NOT NULL,
+    check_id uuid NOT NULL,
+    binding_role text DEFAULT 'gate'::text NOT NULL,
+    CONSTRAINT ck_entity_check_bindings__binding_role_valid CHECK ((binding_role = ANY (ARRAY['gate'::text, 'advisory'::text])))
+);
+
+CREATE TABLE planner_planning.entity_path_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    entity_id uuid NOT NULL,
+    role text NOT NULL,
+    "position" integer NOT NULL,
+    mount_name text NOT NULL,
+    pattern text NOT NULL,
+    change text,
+    note text,
+    CONSTRAINT ck_entity_path_specs__change CHECK (((role = 'change_hint'::text) = (change IS NOT NULL))),
+    CONSTRAINT ck_entity_path_specs__change_valid CHECK ((change = ANY (ARRAY['create'::text, 'modify'::text, 'delete'::text, 'any'::text]))),
+    CONSTRAINT ck_entity_path_specs__mount_name_valid CHECK ((mount_name ~ '^[a-z0-9][a-z0-9-]{0,62}$'::text)),
+    CONSTRAINT ck_entity_path_specs__pattern_valid CHECK (((pattern !~ '^(/|~|[A-Za-z]:)'::text) AND (pattern !~ '(^|/)\.\.(/|$)'::text))),
+    CONSTRAINT ck_entity_path_specs__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_entity_path_specs__role_valid CHECK ((role = ANY (ARRAY['change_hint'::text, 'declared_write_scope'::text, 'output'::text])))
+);
+
+CREATE TABLE planner_planning.entity_read_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    entity_id uuid NOT NULL,
+    purpose text NOT NULL,
+    "position" integer NOT NULL,
+    target_kind text NOT NULL,
+    mount_name text,
+    path text,
+    section text,
+    material_id uuid,
+    material_section text,
+    target_entity_id uuid,
+    artifact_key text,
+    external_url text,
+    required boolean NOT NULL,
+    why text NOT NULL,
+    CONSTRAINT ck_entity_read_specs__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_entity_read_specs__purpose_valid CHECK ((purpose = ANY (ARRAY['read'::text, 'example'::text, 'supporting'::text]))),
+    CONSTRAINT ck_entity_read_specs__target CHECK ((((target_kind = 'repository_path'::text) AND (mount_name IS NOT NULL) AND (path IS NOT NULL) AND (material_id IS NULL) AND (target_entity_id IS NULL) AND (artifact_key IS NULL) AND (external_url IS NULL)) OR ((target_kind = 'material'::text) AND (material_id IS NOT NULL) AND (mount_name IS NULL) AND (path IS NULL) AND (target_entity_id IS NULL) AND (artifact_key IS NULL) AND (external_url IS NULL)) OR ((target_kind = 'plan_entity'::text) AND (target_entity_id IS NOT NULL) AND (mount_name IS NULL) AND (path IS NULL) AND (material_id IS NULL) AND (artifact_key IS NULL) AND (external_url IS NULL)) OR ((target_kind = 'artifact'::text) AND (artifact_key IS NOT NULL) AND (mount_name IS NULL) AND (path IS NULL) AND (material_id IS NULL) AND (target_entity_id IS NULL) AND (external_url IS NULL)) OR ((target_kind = 'external_source'::text) AND (external_url IS NOT NULL) AND (mount_name IS NULL) AND (path IS NULL) AND (material_id IS NULL) AND (target_entity_id IS NULL) AND (artifact_key IS NULL)))),
+    CONSTRAINT ck_entity_read_specs__target_kind_valid CHECK ((target_kind = ANY (ARRAY['repository_path'::text, 'material'::text, 'plan_entity'::text, 'artifact'::text, 'external_source'::text])))
+);
+
+CREATE TABLE planner_planning.entity_relations (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    source_entity_id uuid NOT NULL,
+    target_entity_id uuid NOT NULL,
+    relation text NOT NULL,
+    "position" integer NOT NULL,
+    note text,
+    CONSTRAINT ck_entity_relations__no_self CHECK ((source_entity_id <> target_entity_id)),
+    CONSTRAINT ck_entity_relations__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_entity_relations__relation_valid CHECK ((relation = ANY (ARRAY['informs'::text, 'consumes'::text, 'conflicts'::text, 'follows_up'::text, 'supersedes'::text])))
+);
+
+CREATE TABLE planner_planning.entity_requirement_links (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    entity_id uuid NOT NULL,
+    requirement_id uuid NOT NULL,
+    relation text NOT NULL,
+    CONSTRAINT ck_entity_requirement_links__relation_valid CHECK ((relation = ANY (ARRAY['implements'::text, 'verifies'::text, 'owns'::text])))
+);
+
+CREATE TABLE planner_planning.entity_skill_requirements (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    entity_id uuid NOT NULL,
+    resource_key text NOT NULL,
+    version_constraint text,
+    "position" integer NOT NULL,
+    CONSTRAINT ck_entity_skill_requirements__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_entity_skill_requirements__resource_key_valid CHECK ((resource_key ~ '^[a-z][a-z0-9-]*(?:(?::|/)[a-z][a-z0-9-]*)?$'::text))
+);
+
+CREATE TABLE planner_planning.item_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    item_id uuid NOT NULL,
+    entity_kind text DEFAULT 'item'::text NOT NULL,
+    phase_id uuid NOT NULL,
+    "position" integer NOT NULL,
+    title text NOT NULL,
+    summary text NOT NULL,
+    why text NOT NULL,
+    work_kind text DEFAULT 'code'::text NOT NULL,
+    unit_strategy text DEFAULT 'dag'::text NOT NULL,
+    authority_kind text DEFAULT 'routine'::text NOT NULL,
+    authority_gate text,
+    authority_label text,
+    authority_scope text,
+    research_need text DEFAULT 'none'::text NOT NULL,
+    research_question text,
+    route jsonb,
+    scope jsonb,
+    rules jsonb DEFAULT '[]'::jsonb NOT NULL,
+    guidance_md text,
+    deliverables jsonb DEFAULT '[]'::jsonb NOT NULL,
+    sections jsonb DEFAULT '[]'::jsonb NOT NULL,
+    work_policy jsonb,
+    CONSTRAINT ck_item_specs__authority_gate_valid CHECK ((authority_gate ~ '^[A-Z0-9][A-Z0-9._-]*$'::text)),
+    CONSTRAINT ck_item_specs__authority_kind_valid CHECK ((authority_kind = ANY (ARRAY['routine'::text, 'owner_gate'::text, 'external_gate'::text]))),
+    CONSTRAINT ck_item_specs__entity_kind_valid CHECK ((entity_kind = 'item'::text)),
+    CONSTRAINT ck_item_specs__gate CHECK ((((authority_kind = 'routine'::text) AND (authority_gate IS NULL) AND (authority_label IS NULL) AND (authority_scope IS NULL)) OR ((authority_kind <> 'routine'::text) AND (authority_scope IS NOT NULL) AND ((authority_gate IS NULL) <> (authority_label IS NULL))))),
+    CONSTRAINT ck_item_specs__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_item_specs__research_need_valid CHECK ((research_need = ANY (ARRAY['none'::text, 'optional'::text, 'required'::text]))),
+    CONSTRAINT ck_item_specs__unit_strategy_valid CHECK ((unit_strategy = ANY (ARRAY['dag'::text, 'sequential'::text]))),
+    CONSTRAINT ck_item_specs__work_kind_valid CHECK ((work_kind = ANY (ARRAY['code'::text, 'docs'::text, 'research'::text, 'config'::text, 'test'::text, 'review'::text, 'ops'::text]))),
+    CONSTRAINT ck_item_specs__work_policy CHECK (((work_policy IS NULL) OR ((jsonb_typeof(work_policy) = 'object'::text) AND (octet_length((work_policy)::text) <= 4096))))
+);
+
+CREATE TABLE planner_planning.material_bindings (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    material_id uuid NOT NULL,
+    entity_id uuid NOT NULL
+);
+
+CREATE TABLE planner_planning.material_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    material_id uuid NOT NULL,
+    entity_kind text DEFAULT 'material'::text NOT NULL,
+    "position" integer NOT NULL,
+    title text NOT NULL,
+    kind text NOT NULL,
+    role text NOT NULL,
+    required_for text[] DEFAULT '{}'::text[] NOT NULL,
+    freshness_policy text DEFAULT 'pinned'::text NOT NULL,
+    freshness_max_age_s integer,
+    why text,
+    is_global boolean DEFAULT false NOT NULL,
+    mount_name text,
+    path text,
+    external_url text,
+    retrieved_at timestamp with time zone,
+    content_digest text,
+    selector jsonb,
+    CONSTRAINT ck_material_specs__content_digest_valid CHECK ((content_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_material_specs__entity_kind_valid CHECK ((entity_kind = 'material'::text)),
+    CONSTRAINT ck_material_specs__freshness_kind CHECK (((kind = 'file_version'::text) OR ((kind = 'repository_path'::text) AND (freshness_policy = 'pinned'::text)) OR ((kind = 'external_source'::text) AND (freshness_policy = ANY (ARRAY['pinned'::text, 'must_refresh'::text]))))),
+    CONSTRAINT ck_material_specs__freshness_max_age_s_valid CHECK (((freshness_max_age_s >= 60) AND (freshness_max_age_s <= 31536000))),
+    CONSTRAINT ck_material_specs__freshness_policy_valid CHECK ((freshness_policy = ANY (ARRAY['pinned'::text, 'latest_at_publish'::text, 'must_refresh'::text]))),
+    CONSTRAINT ck_material_specs__kind_valid CHECK ((kind = ANY (ARRAY['file_version'::text, 'repository_path'::text, 'external_source'::text]))),
+    CONSTRAINT ck_material_specs__max_age CHECK (((freshness_policy = 'must_refresh'::text) = (freshness_max_age_s IS NOT NULL))),
+    CONSTRAINT ck_material_specs__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_material_specs__required_for CHECK ((required_for <@ ARRAY['execution'::text, 'review'::text, 'acceptance'::text])),
+    CONSTRAINT ck_material_specs__role_valid CHECK ((role = ANY (ARRAY['input'::text, 'reference'::text]))),
+    CONSTRAINT ck_material_specs__target CHECK ((((kind = 'file_version'::text) AND (mount_name IS NULL) AND (path IS NULL) AND (external_url IS NULL)) OR ((kind = 'repository_path'::text) AND (mount_name IS NOT NULL) AND (path IS NOT NULL) AND (external_url IS NULL)) OR ((kind = 'external_source'::text) AND (mount_name IS NULL) AND (path IS NULL) AND (external_url IS NOT NULL))))
+);
+
+CREATE TABLE planner_planning.phase_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    phase_id uuid NOT NULL,
+    entity_kind text DEFAULT 'phase'::text NOT NULL,
+    "position" integer NOT NULL,
+    title text NOT NULL,
+    goal text NOT NULL,
+    context_md text,
+    design_state text NOT NULL,
+    strategy text DEFAULT 'dag'::text NOT NULL,
+    depends_on_declared boolean NOT NULL,
+    contract jsonb DEFAULT '{}'::jsonb NOT NULL,
+    scope jsonb,
+    pitfalls jsonb DEFAULT '[]'::jsonb NOT NULL,
+    deliverables jsonb DEFAULT '[]'::jsonb NOT NULL,
+    assurance jsonb,
+    sections jsonb DEFAULT '[]'::jsonb NOT NULL,
+    CONSTRAINT ck_phase_specs__design_state_valid CHECK ((design_state = ANY (ARRAY['skeleton'::text, 'detailed'::text]))),
+    CONSTRAINT ck_phase_specs__entity_kind_valid CHECK ((entity_kind = 'phase'::text)),
+    CONSTRAINT ck_phase_specs__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_phase_specs__strategy_valid CHECK ((strategy = ANY (ARRAY['dag'::text, 'sequential'::text])))
+);
+
+CREATE TABLE planner_planning.plan_aliases (
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    alias text NOT NULL,
+    alias_kind text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_plan_aliases__alias CHECK (((length(alias) >= 1) AND (length(alias) <= 200))),
+    CONSTRAINT ck_plan_aliases__alias_kind CHECK ((alias_kind = ANY (ARRAY['short'::text, 'system'::text, 'legacy'::text, 'external'::text]))),
+    CONSTRAINT ck_plan_aliases__short CHECK (((alias_kind <> 'short'::text) OR ((alias ~ '^[A-Z]{2,8}[1-9][0-9]*$'::text) AND (alias !~ '^AC[0-9]'::text)))),
+    CONSTRAINT ck_plan_aliases__system CHECK (((alias_kind <> 'system'::text) OR (alias = 'review-requests'::text)))
+);
+
+CREATE TABLE planner_planning.plan_design_brief_rag_bindings (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    design_brief_id uuid NOT NULL,
+    file_version_id uuid NOT NULL
+);
+
+CREATE TABLE planner_planning.plan_design_brief_research_references (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    design_brief_id uuid NOT NULL,
+    reference text NOT NULL,
+    content_digest text NOT NULL,
+    CONSTRAINT ck_design_brief_research__digest CHECK ((content_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_design_brief_research__reference CHECK ((((char_length(reference) >= 1) AND (char_length(reference) <= 1000)) AND (btrim(reference) <> ''::text)))
+);
+
+CREATE TABLE planner_planning.plan_design_briefs (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    goal text NOT NULL,
+    context_md text,
+    constraints text[] DEFAULT '{}'::text[] NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_plan_design_briefs__goal CHECK ((((char_length(goal) >= 1) AND (char_length(goal) <= 20000)) AND (btrim(goal) <> ''::text)))
+);
+
+CREATE TABLE planner_planning.plan_drafts (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    id uuid NOT NULL,
+    base_revision_id uuid,
+    edit_version bigint DEFAULT 1 NOT NULL,
+    schema_version integer DEFAULT 1 NOT NULL,
+    document jsonb NOT NULL,
+    state text DEFAULT 'open'::text NOT NULL,
+    published_revision_id uuid,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    closed_at timestamp with time zone,
+    CONSTRAINT ck_plan_drafts__closed CHECK (((state = 'open'::text) = (closed_at IS NULL))),
+    CONSTRAINT ck_plan_drafts__edit_version_valid CHECK ((edit_version >= 1)),
+    CONSTRAINT ck_plan_drafts__published CHECK (((state = 'published'::text) = (published_revision_id IS NOT NULL))),
+    CONSTRAINT ck_plan_drafts__size CHECK ((octet_length((document)::text) <= 16777216)),
+    CONSTRAINT ck_plan_drafts__state CHECK ((state = ANY (ARRAY['open'::text, 'published'::text, 'abandoned'::text])))
+);
+
+CREATE TABLE planner_planning.plan_entity_identities (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    entity_id uuid NOT NULL,
+    entity_kind text NOT NULL,
+    first_revision_id uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_plan_entity_identities__entity_kind CHECK ((entity_kind = ANY (ARRAY['phase'::text, 'item'::text, 'unit'::text, 'requirement'::text, 'criterion'::text, 'check'::text, 'decision'::text, 'material'::text])))
+);
+
+CREATE TABLE planner_planning.plan_relations (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    "position" integer NOT NULL,
+    kind text NOT NULL,
+    target_plan_id uuid,
+    target_ref text NOT NULL,
+    note text,
+    CONSTRAINT ck_plan_relations__kind_valid CHECK ((kind = ANY (ARRAY['predecessor'::text, 'supersedes'::text, 'related'::text]))),
+    CONSTRAINT ck_plan_relations__no_self CHECK (((target_plan_id IS NULL) OR (target_plan_id <> plan_id))),
+    CONSTRAINT ck_plan_relations__position_valid CHECK (("position" >= 0))
+);
+
+CREATE TABLE planner_planning.plan_revisions (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    id uuid NOT NULL,
+    revision_no integer NOT NULL,
+    parent_revision_id uuid,
+    schema_version integer NOT NULL,
+    content_digest text NOT NULL,
+    canonicalization_version integer DEFAULT 1 NOT NULL,
+    compiler_version integer DEFAULT 1 NOT NULL,
+    published_by uuid NOT NULL,
+    published_at timestamp with time zone NOT NULL,
+    change_reason text NOT NULL,
+    origin text DEFAULT 'draft'::text NOT NULL,
+    restored_from_revision_id uuid,
+    CONSTRAINT ck_plan_revisions__change_reason_valid CHECK (((length(change_reason) >= 1) AND (length(change_reason) <= 2000))),
+    CONSTRAINT ck_plan_revisions__content_digest_valid CHECK ((content_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_plan_revisions__origin CHECK ((origin = ANY (ARRAY['draft'::text, 'restore'::text, 'import'::text, 'system'::text]))),
+    CONSTRAINT ck_plan_revisions__parent CHECK (((revision_no = 1) = (parent_revision_id IS NULL))),
+    CONSTRAINT ck_plan_revisions__restored_from CHECK ((((origin = 'restore'::text) = (restored_from_revision_id IS NOT NULL)) AND ((restored_from_revision_id IS NULL) OR ((restored_from_revision_id <> id) AND (parent_revision_id IS NOT NULL))))),
+    CONSTRAINT ck_plan_revisions__revision_no_valid CHECK ((revision_no >= 1)),
+    CONSTRAINT ck_plan_revisions__schema_version_valid CHECK ((schema_version >= 1))
+);
+
+CREATE TABLE planner_planning.plans (
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    id uuid NOT NULL,
+    title text NOT NULL,
+    lifecycle_state text DEFAULT 'active'::text NOT NULL,
+    purpose text DEFAULT 'standard'::text NOT NULL,
+    current_revision_id uuid,
+    next_revision_no integer DEFAULT 1 NOT NULL,
+    row_version bigint DEFAULT 1 NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    archived_at timestamp with time zone,
+    CONSTRAINT ck_plans__archived_at CHECK (((lifecycle_state = 'archived'::text) = (archived_at IS NOT NULL))),
+    CONSTRAINT ck_plans__lifecycle_state CHECK ((lifecycle_state = ANY (ARRAY['active'::text, 'archived'::text]))),
+    CONSTRAINT ck_plans__next_revision_no CHECK ((next_revision_no >= 1)),
+    CONSTRAINT ck_plans__purpose CHECK ((purpose = ANY (ARRAY['standard'::text, 'review_requests'::text]))),
+    CONSTRAINT ck_plans__title_valid CHECK (((length(title) >= 1) AND (length(title) <= 300)))
+);
+
+CREATE TABLE planner_planning.project_plan_counters (
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    next_plan_no integer DEFAULT 1 NOT NULL,
+    CONSTRAINT ck_project_plan_counters__next_plan_no_valid CHECK ((next_plan_no >= 1))
+);
+
+CREATE TABLE planner_planning.requirement_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    requirement_id uuid NOT NULL,
+    entity_kind text DEFAULT 'requirement'::text NOT NULL,
+    "position" integer NOT NULL,
+    statement text NOT NULL,
+    priority text NOT NULL,
+    source_kind text NOT NULL,
+    source_ref text,
+    CONSTRAINT ck_requirement_specs__entity_kind_valid CHECK ((entity_kind = 'requirement'::text)),
+    CONSTRAINT ck_requirement_specs__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_requirement_specs__priority_valid CHECK ((priority = ANY (ARRAY['must'::text, 'should'::text, 'could'::text]))),
+    CONSTRAINT ck_requirement_specs__source_kind_valid CHECK ((source_kind = ANY (ARRAY['brief_message'::text, 'owner'::text, 'derived'::text, 'external'::text])))
+);
+
+CREATE TABLE planner_planning.review_requirements (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    owner_entity_id uuid NOT NULL,
+    owner_kind text DEFAULT 'item'::text NOT NULL,
+    mode text NOT NULL,
+    profile_key text,
+    independence text,
+    reviewer jsonb,
+    max_rounds integer,
+    covers jsonb DEFAULT '[]'::jsonb NOT NULL,
+    required_evidence text[] DEFAULT '{}'::text[] NOT NULL,
+    reason text,
+    waived_by text,
+    CONSTRAINT ck_review_requirements__independence_valid CHECK ((independence = ANY (ARRAY['separate_session'::text, 'separate_runtime'::text, 'human'::text]))),
+    CONSTRAINT ck_review_requirements__max_rounds_valid CHECK (((max_rounds >= 1) AND (max_rounds <= 10))),
+    CONSTRAINT ck_review_requirements__mode CHECK ((((mode = 'required'::text) AND (reason IS NULL) AND (waived_by IS NULL)) OR ((mode = 'self'::text) AND (reason IS NOT NULL) AND (waived_by IS NULL)) OR ((mode = 'waived'::text) AND (reason IS NOT NULL) AND (waived_by IS NOT NULL)))),
+    CONSTRAINT ck_review_requirements__mode_valid CHECK ((mode = ANY (ARRAY['required'::text, 'self'::text, 'waived'::text]))),
+    CONSTRAINT ck_review_requirements__owner_kind_valid CHECK ((owner_kind = 'item'::text))
+);
+
+CREATE TABLE planner_planning.revision_file_bindings (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    material_id uuid NOT NULL,
+    file_version_id uuid NOT NULL,
+    role text NOT NULL,
+    selector jsonb,
+    CONSTRAINT ck_revision_file_bindings__role_valid CHECK ((role = ANY (ARRAY['input'::text, 'reference'::text])))
+);
+
+CREATE TABLE planner_planning.revision_members (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    entity_id uuid NOT NULL,
+    entity_kind text NOT NULL,
+    display_key text NOT NULL,
+    "position" integer NOT NULL,
+    CONSTRAINT ck_revision_members__display_key_valid CHECK (((length(display_key) >= 1) AND (length(display_key) <= 200))),
+    CONSTRAINT ck_revision_members__entity_kind CHECK ((entity_kind = ANY (ARRAY['phase'::text, 'item'::text, 'unit'::text, 'requirement'::text, 'criterion'::text, 'check'::text, 'decision'::text, 'material'::text]))),
+    CONSTRAINT ck_revision_members__position_valid CHECK (("position" >= 0))
+);
+
+CREATE TABLE planner_planning.revision_payloads (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    document jsonb NOT NULL,
+    document_digest text NOT NULL,
+    CONSTRAINT ck_revision_payloads__document_digest_valid CHECK ((document_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_revision_payloads__size CHECK ((octet_length((document)::text) <= 16777216))
+);
+
+CREATE TABLE planner_planning.revision_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    title text NOT NULL,
+    goal text NOT NULL,
+    context_md text,
+    non_goals jsonb DEFAULT '[]'::jsonb NOT NULL,
+    rules jsonb DEFAULT '[]'::jsonb NOT NULL,
+    design_brief_id uuid,
+    brief jsonb,
+    execution_constraints jsonb DEFAULT '{}'::jsonb NOT NULL,
+    sections jsonb DEFAULT '[]'::jsonb NOT NULL,
+    extensions jsonb DEFAULT '{}'::jsonb NOT NULL,
+    CONSTRAINT ck_revision_specs__arrays CHECK (((jsonb_typeof(non_goals) = 'array'::text) AND (jsonb_typeof(rules) = 'array'::text) AND (jsonb_typeof(sections) = 'array'::text) AND (jsonb_typeof(extensions) = 'object'::text) AND (jsonb_typeof(execution_constraints) = 'object'::text)))
+);
+
+CREATE TABLE planner_planning.unit_specs (
+    workspace_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    unit_id uuid NOT NULL,
+    entity_kind text DEFAULT 'unit'::text NOT NULL,
+    item_id uuid NOT NULL,
+    parent_unit_id uuid,
+    "position" integer NOT NULL,
+    local_key text NOT NULL,
+    title text NOT NULL,
+    goal text NOT NULL,
+    unit_kind text DEFAULT 'implementation'::text NOT NULL,
+    work_kind text,
+    mode text DEFAULT 'either'::text NOT NULL,
+    route jsonb,
+    instructions_md text,
+    command jsonb,
+    sections jsonb DEFAULT '[]'::jsonb NOT NULL,
+    work_policy jsonb,
+    CONSTRAINT ck_unit_specs__command CHECK (((unit_kind = 'command'::text) = (command IS NOT NULL))),
+    CONSTRAINT ck_unit_specs__entity_kind_valid CHECK ((entity_kind = 'unit'::text)),
+    CONSTRAINT ck_unit_specs__invariant_valid CHECK ((unit_kind = ANY (ARRAY['preparation'::text, 'implementation'::text, 'review'::text, 'verification'::text, 'integration'::text, 'command'::text]))),
+    CONSTRAINT ck_unit_specs__local_key_valid CHECK ((local_key ~ '^U[0-9]+$'::text)),
+    CONSTRAINT ck_unit_specs__mode_valid CHECK ((mode = ANY (ARRAY['self'::text, 'delegate'::text, 'either'::text]))),
+    CONSTRAINT ck_unit_specs__no_self_parent CHECK (((parent_unit_id IS NULL) OR (parent_unit_id <> unit_id))),
+    CONSTRAINT ck_unit_specs__position_valid CHECK (("position" >= 0)),
+    CONSTRAINT ck_unit_specs__work_kind_valid CHECK ((work_kind = ANY (ARRAY['code'::text, 'docs'::text, 'research'::text, 'config'::text, 'test'::text, 'review'::text, 'ops'::text]))),
+    CONSTRAINT ck_unit_specs__work_policy CHECK (((work_policy IS NULL) OR ((jsonb_typeof(work_policy) = 'object'::text) AND (octet_length((work_policy)::text) <= 4096))))
+);
+
+CREATE TABLE planner_extensions.pinned_resources (
+    id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    kind text NOT NULL,
+    key text NOT NULL,
+    version text NOT NULL,
+    digest text NOT NULL,
+    manifest jsonb NOT NULL,
+    pinned_by uuid NOT NULL,
+    pinned_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_pinned_resources__digest CHECK ((digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_pinned_resources__kind CHECK ((kind = ANY (ARRAY['skill'::text, 'steering'::text, 'agent_profile'::text, 'workflow'::text, 'plan_template'::text, 'prompt_block'::text, 'integration_bundle'::text, 'runtime_catalog'::text, 'model_guideline'::text])))
+);
+
+CREATE TABLE planner_planning.agent_types (
+    id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    key text NOT NULL,
+    version integer NOT NULL,
+    state text NOT NULL,
+    role text NOT NULL,
+    title text NOT NULL,
+    description text NOT NULL,
+    result_schema text NOT NULL,
+    model_class text NOT NULL,
+    effort text NOT NULL,
+    required_capabilities jsonb NOT NULL,
+    optional_capabilities jsonb NOT NULL,
+    isolation_profile text NOT NULL,
+    policy_profile text NOT NULL,
+    permission_layer jsonb NOT NULL,
+    prompt jsonb NOT NULL,
+    context jsonb NOT NULL,
+    limits jsonb NOT NULL,
+    llm boolean NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_agent_types__version CHECK ((version >= 1)),
+    CONSTRAINT ck_agent_types__state CHECK ((state = ANY (ARRAY['active'::text, 'archived'::text]))),
+    CONSTRAINT ck_agent_types__policy_profile CHECK ((policy_profile = ANY (ARRAY['read-only'::text, 'workspace-write'::text, 'restricted'::text]))),
+    CONSTRAINT ck_agent_types__isolation_profile CHECK ((isolation_profile = ANY (ARRAY['worktree'::text, 'read-only'::text, 'inherited'::text, 'sandboxed'::text])))
+);
+
+ALTER TABLE ONLY planner_extensions.pinned_resources
+    ADD CONSTRAINT pk_pinned_resources PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_extensions.pinned_resources
+    ADD CONSTRAINT uq_pinned_resources__scope_kind_key_version UNIQUE (scope_id, kind, key, version);
+
+ALTER TABLE ONLY planner_planning.agent_types
+    ADD CONSTRAINT pk_agent_types PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_planning.agent_types
+    ADD CONSTRAINT uq_agent_types__scope_key UNIQUE (scope_id, key);
+
+ALTER TABLE ONLY planner_extensions.pack_versions
+    ADD CONSTRAINT pack_versions_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_extensions.packs
+    ADD CONSTRAINT packs_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_extensions.resource_files
+    ADD CONSTRAINT pk_resource_files PRIMARY KEY (resource_version_id, path);
+
+ALTER TABLE ONLY planner_extensions.resource_quarantine
+    ADD CONSTRAINT resource_quarantine_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_extensions.resource_versions
+    ADD CONSTRAINT resource_versions_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_extensions.resources
+    ADD CONSTRAINT resources_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_planning.acceptance_criteria
+    ADD CONSTRAINT pk_acceptance_criteria PRIMARY KEY (revision_id, criterion_id);
+
+ALTER TABLE ONLY planner_planning.artifact_specs
+    ADD CONSTRAINT pk_artifact_specs PRIMARY KEY (revision_id, item_id, "position");
+
+ALTER TABLE ONLY planner_planning.batch_members
+    ADD CONSTRAINT pk_batch_members PRIMARY KEY (revision_id, phase_id, batch_key, item_id);
+
+ALTER TABLE ONLY planner_planning.batch_specs
+    ADD CONSTRAINT pk_batch_specs PRIMARY KEY (revision_id, phase_id, batch_key);
+
+ALTER TABLE ONLY planner_planning.check_specs
+    ADD CONSTRAINT pk_check_specs PRIMARY KEY (revision_id, check_id);
+
+ALTER TABLE ONLY planner_planning.criterion_check_bindings
+    ADD CONSTRAINT pk_criterion_check_bindings PRIMARY KEY (revision_id, criterion_id, check_id);
+
+ALTER TABLE ONLY planner_planning.decision_bindings
+    ADD CONSTRAINT pk_decision_bindings PRIMARY KEY (revision_id, decision_id, entity_id, binding_kind);
+
+ALTER TABLE ONLY planner_planning.decision_specs
+    ADD CONSTRAINT pk_decision_specs PRIMARY KEY (revision_id, decision_id);
+
+ALTER TABLE ONLY planner_planning.decision_supersessions
+    ADD CONSTRAINT pk_decision_supersessions PRIMARY KEY (revision_id, decision_id, superseded_decision_id);
+
+ALTER TABLE ONLY planner_planning.dependency_edges
+    ADD CONSTRAINT pk_dependency_edges PRIMARY KEY (revision_id, dependent_entity_id, prerequisite_entity_id, dependency_kind);
+
+ALTER TABLE ONLY planner_planning.entity_check_bindings
+    ADD CONSTRAINT pk_entity_check_bindings PRIMARY KEY (revision_id, entity_id, check_id);
+
+ALTER TABLE ONLY planner_planning.entity_path_specs
+    ADD CONSTRAINT pk_entity_path_specs PRIMARY KEY (revision_id, entity_id, role, "position");
+
+ALTER TABLE ONLY planner_planning.entity_read_specs
+    ADD CONSTRAINT pk_entity_read_specs PRIMARY KEY (revision_id, entity_id, purpose, "position");
+
+ALTER TABLE ONLY planner_planning.entity_relations
+    ADD CONSTRAINT pk_entity_relations PRIMARY KEY (revision_id, source_entity_id, target_entity_id, relation);
+
+ALTER TABLE ONLY planner_planning.entity_requirement_links
+    ADD CONSTRAINT pk_entity_requirement_links PRIMARY KEY (revision_id, entity_id, requirement_id, relation);
+
+ALTER TABLE ONLY planner_planning.entity_skill_requirements
+    ADD CONSTRAINT pk_entity_skill_requirements PRIMARY KEY (revision_id, entity_id, resource_key);
+
+ALTER TABLE ONLY planner_planning.item_specs
+    ADD CONSTRAINT pk_item_specs PRIMARY KEY (revision_id, item_id);
+
+ALTER TABLE ONLY planner_planning.material_bindings
+    ADD CONSTRAINT pk_material_bindings PRIMARY KEY (revision_id, material_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.material_specs
+    ADD CONSTRAINT pk_material_specs PRIMARY KEY (revision_id, material_id);
+
+ALTER TABLE ONLY planner_planning.phase_specs
+    ADD CONSTRAINT pk_phase_specs PRIMARY KEY (revision_id, phase_id);
+
+ALTER TABLE ONLY planner_planning.plan_aliases
+    ADD CONSTRAINT pk_plan_aliases PRIMARY KEY (workspace_id, project_id, alias);
+
+ALTER TABLE ONLY planner_planning.plan_design_brief_rag_bindings
+    ADD CONSTRAINT pk_plan_design_brief_rag_bindings PRIMARY KEY (design_brief_id, file_version_id);
+
+ALTER TABLE ONLY planner_planning.plan_design_brief_research_references
+    ADD CONSTRAINT pk_plan_design_brief_research_refs PRIMARY KEY (design_brief_id, reference);
+
+ALTER TABLE ONLY planner_planning.plan_design_briefs
+    ADD CONSTRAINT pk_plan_design_briefs PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_planning.plan_drafts
+    ADD CONSTRAINT pk_plan_drafts PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_planning.plan_entity_identities
+    ADD CONSTRAINT pk_plan_entity_identities PRIMARY KEY (plan_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.plan_relations
+    ADD CONSTRAINT pk_plan_relations PRIMARY KEY (revision_id, "position");
+
+ALTER TABLE ONLY planner_planning.plan_revisions
+    ADD CONSTRAINT pk_plan_revisions PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_planning.plans
+    ADD CONSTRAINT pk_plans PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_planning.project_plan_counters
+    ADD CONSTRAINT pk_project_plan_counters PRIMARY KEY (project_id);
+
+ALTER TABLE ONLY planner_planning.requirement_specs
+    ADD CONSTRAINT pk_requirement_specs PRIMARY KEY (revision_id, requirement_id);
+
+ALTER TABLE ONLY planner_planning.review_requirements
+    ADD CONSTRAINT pk_review_requirements PRIMARY KEY (revision_id, owner_entity_id);
+
+ALTER TABLE ONLY planner_planning.revision_file_bindings
+    ADD CONSTRAINT pk_revision_file_bindings PRIMARY KEY (revision_id, material_id);
+
+ALTER TABLE ONLY planner_planning.revision_members
+    ADD CONSTRAINT pk_revision_members PRIMARY KEY (revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.revision_payloads
+    ADD CONSTRAINT pk_revision_payloads PRIMARY KEY (revision_id);
+
+ALTER TABLE ONLY planner_planning.revision_specs
+    ADD CONSTRAINT pk_revision_specs PRIMARY KEY (revision_id);
+
+ALTER TABLE ONLY planner_planning.unit_specs
+    ADD CONSTRAINT pk_unit_specs PRIMARY KEY (revision_id, unit_id);
+
+ALTER TABLE ONLY planner_extensions.pack_versions
+    ADD CONSTRAINT uq_pack_versions__pack_id_version UNIQUE (pack_id, version);
+
+ALTER TABLE ONLY planner_extensions.packs
+    ADD CONSTRAINT uq_packs__slug UNIQUE (slug);
+
+ALTER TABLE ONLY planner_extensions.resource_versions
+    ADD CONSTRAINT uq_resource_versions__resource_id_pack_version_id UNIQUE (resource_id, pack_version_id);
+
+ALTER TABLE ONLY planner_extensions.resources
+    ADD CONSTRAINT uq_resources__kind_key UNIQUE (kind, key);
+
+ALTER TABLE ONLY planner_planning.batch_members
+    ADD CONSTRAINT uq_batch_members__item UNIQUE (revision_id, item_id);
+
+ALTER TABLE ONLY planner_planning.batch_specs
+    ADD CONSTRAINT uq_batch_specs__phase_position UNIQUE (revision_id, phase_id, "position");
+
+ALTER TABLE ONLY planner_planning.check_specs
+    ADD CONSTRAINT uq_check_specs__owner_local_key UNIQUE (revision_id, owner_entity_id, local_key);
+
+ALTER TABLE ONLY planner_planning.item_specs
+    ADD CONSTRAINT uq_item_specs__revision_id_position UNIQUE (revision_id, "position");
+
+ALTER TABLE ONLY planner_planning.material_specs
+    ADD CONSTRAINT uq_material_specs__scope UNIQUE (workspace_id, plan_id, revision_id, material_id);
+
+ALTER TABLE ONLY planner_planning.phase_specs
+    ADD CONSTRAINT uq_phase_specs__revision_id_position UNIQUE (revision_id, "position");
+
+ALTER TABLE ONLY planner_planning.plan_design_briefs
+    ADD CONSTRAINT uq_plan_design_briefs__scope_id UNIQUE (workspace_id, plan_id, id);
+
+ALTER TABLE ONLY planner_planning.plan_drafts
+    ADD CONSTRAINT uq_plan_drafts__workspace_id_plan_id_id UNIQUE (workspace_id, plan_id, id);
+
+ALTER TABLE ONLY planner_planning.plan_entity_identities
+    ADD CONSTRAINT uq_plan_entity_identities__entity_id UNIQUE (entity_id);
+
+ALTER TABLE ONLY planner_planning.plan_revisions
+    ADD CONSTRAINT uq_plan_revisions__plan_id_revision_no UNIQUE (plan_id, revision_no);
+
+ALTER TABLE ONLY planner_planning.plan_revisions
+    ADD CONSTRAINT uq_plan_revisions__workspace_id_plan_id_id UNIQUE (workspace_id, plan_id, id);
+
+ALTER TABLE ONLY planner_planning.plans
+    ADD CONSTRAINT uq_plans__workspace_id_id UNIQUE (workspace_id, id);
+
+ALTER TABLE ONLY planner_planning.plans
+    ADD CONSTRAINT uq_plans__workspace_id_project_id_id UNIQUE (workspace_id, project_id, id);
+
+ALTER TABLE ONLY planner_planning.revision_members
+    ADD CONSTRAINT uq_revision_members__revision_id_display_key UNIQUE (revision_id, display_key);
+
+ALTER TABLE ONLY planner_planning.revision_members
+    ADD CONSTRAINT uq_revision_members__scope_entity UNIQUE (workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.revision_members
+    ADD CONSTRAINT uq_revision_members__scope_entity_kind UNIQUE (workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.unit_specs
+    ADD CONSTRAINT uq_unit_specs__item_local_key UNIQUE (revision_id, item_id, local_key);
+
+ALTER TABLE ONLY planner_planning.unit_specs
+    ADD CONSTRAINT uq_unit_specs__item_position UNIQUE (revision_id, item_id, "position");
+
+ALTER TABLE ONLY planner_planning.unit_specs
+    ADD CONSTRAINT uq_unit_specs__revision_item_unit UNIQUE (revision_id, item_id, unit_id);
+
+ALTER TABLE ONLY planner_planning.plans
+    ADD CONSTRAINT plans_id_fkey FOREIGN KEY (id) REFERENCES planner_core.scopes(id);
+
+ALTER TABLE ONLY planner_planning.plans
+    ADD CONSTRAINT fk_plans__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_design_briefs
+    ADD CONSTRAINT fk_plan_design_briefs__plans FOREIGN KEY (workspace_id, plan_id) REFERENCES planner_planning.plans(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.project_plan_counters
+    ADD CONSTRAINT fk_project_plan_counters__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_aliases
+    ADD CONSTRAINT fk_plan_aliases__plans FOREIGN KEY (workspace_id, project_id, plan_id) REFERENCES planner_planning.plans(workspace_id, project_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_revisions
+    ADD CONSTRAINT fk_plan_revisions__plans FOREIGN KEY (workspace_id, plan_id) REFERENCES planner_planning.plans(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_revisions
+    ADD CONSTRAINT fk_plan_revisions__parent FOREIGN KEY (workspace_id, plan_id, parent_revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_revisions
+    ADD CONSTRAINT fk_plan_revisions__restored_from FOREIGN KEY (workspace_id, plan_id, restored_from_revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plans
+    ADD CONSTRAINT fk_plans__current_revision FOREIGN KEY (workspace_id, id, current_revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED;
+
+ALTER TABLE ONLY planner_planning.revision_payloads
+    ADD CONSTRAINT fk_revision_payloads__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_drafts
+    ADD CONSTRAINT fk_plan_drafts__plans FOREIGN KEY (workspace_id, plan_id) REFERENCES planner_planning.plans(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_drafts
+    ADD CONSTRAINT fk_plan_drafts__base_revision FOREIGN KEY (workspace_id, plan_id, base_revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_drafts
+    ADD CONSTRAINT fk_plan_drafts__published_revision FOREIGN KEY (workspace_id, plan_id, published_revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_entity_identities
+    ADD CONSTRAINT fk_plan_entity_identities__plans FOREIGN KEY (workspace_id, plan_id) REFERENCES planner_planning.plans(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_entity_identities
+    ADD CONSTRAINT fk_plan_entity_identities__first_revision FOREIGN KEY (workspace_id, plan_id, first_revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.revision_members
+    ADD CONSTRAINT fk_revision_members__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.revision_members
+    ADD CONSTRAINT fk_revision_members__identities FOREIGN KEY (plan_id, entity_id) REFERENCES planner_planning.plan_entity_identities(plan_id, entity_id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.revision_specs
+    ADD CONSTRAINT fk_revision_specs__design_brief FOREIGN KEY (workspace_id, plan_id, design_brief_id) REFERENCES planner_planning.plan_design_briefs(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.revision_specs
+    ADD CONSTRAINT fk_revision_specs__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.phase_specs
+    ADD CONSTRAINT fk_phase_specs__member FOREIGN KEY (workspace_id, plan_id, revision_id, phase_id, entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.batch_specs
+    ADD CONSTRAINT fk_batch_specs__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.batch_specs
+    ADD CONSTRAINT fk_batch_specs__phase FOREIGN KEY (revision_id, phase_id) REFERENCES planner_planning.phase_specs(revision_id, phase_id);
+
+ALTER TABLE ONLY planner_planning.item_specs
+    ADD CONSTRAINT fk_item_specs__member FOREIGN KEY (workspace_id, plan_id, revision_id, item_id, entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.item_specs
+    ADD CONSTRAINT fk_item_specs__phase FOREIGN KEY (revision_id, phase_id) REFERENCES planner_planning.phase_specs(revision_id, phase_id);
+
+ALTER TABLE ONLY planner_planning.unit_specs
+    ADD CONSTRAINT fk_unit_specs__member FOREIGN KEY (workspace_id, plan_id, revision_id, unit_id, entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.unit_specs
+    ADD CONSTRAINT fk_unit_specs__item FOREIGN KEY (revision_id, item_id) REFERENCES planner_planning.item_specs(revision_id, item_id);
+
+ALTER TABLE ONLY planner_planning.unit_specs
+    ADD CONSTRAINT fk_unit_specs__parent FOREIGN KEY (revision_id, item_id, parent_unit_id) REFERENCES planner_planning.unit_specs(revision_id, item_id, unit_id);
+
+ALTER TABLE ONLY planner_planning.requirement_specs
+    ADD CONSTRAINT fk_requirement_specs__member FOREIGN KEY (workspace_id, plan_id, revision_id, requirement_id, entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.check_specs
+    ADD CONSTRAINT fk_check_specs__member FOREIGN KEY (workspace_id, plan_id, revision_id, check_id, entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.check_specs
+    ADD CONSTRAINT fk_check_specs__owner FOREIGN KEY (workspace_id, plan_id, revision_id, owner_entity_id, owner_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.acceptance_criteria
+    ADD CONSTRAINT fk_acceptance_criteria__member FOREIGN KEY (workspace_id, plan_id, revision_id, criterion_id, entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.acceptance_criteria
+    ADD CONSTRAINT fk_acceptance_criteria__owner FOREIGN KEY (workspace_id, plan_id, revision_id, owner_entity_id, owner_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.decision_specs
+    ADD CONSTRAINT fk_decision_specs__member FOREIGN KEY (workspace_id, plan_id, revision_id, decision_id, entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.decision_supersessions
+    ADD CONSTRAINT fk_decision_supersessions__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.decision_supersessions
+    ADD CONSTRAINT fk_decision_supersessions__decision FOREIGN KEY (revision_id, decision_id) REFERENCES planner_planning.decision_specs(revision_id, decision_id);
+
+ALTER TABLE ONLY planner_planning.decision_supersessions
+    ADD CONSTRAINT fk_decision_supersessions__superseded FOREIGN KEY (revision_id, superseded_decision_id) REFERENCES planner_planning.decision_specs(revision_id, decision_id);
+
+ALTER TABLE ONLY planner_planning.decision_bindings
+    ADD CONSTRAINT fk_decision_bindings__decision FOREIGN KEY (revision_id, decision_id) REFERENCES planner_planning.decision_specs(revision_id, decision_id);
+
+ALTER TABLE ONLY planner_planning.decision_bindings
+    ADD CONSTRAINT fk_decision_bindings__entity FOREIGN KEY (workspace_id, plan_id, revision_id, entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.material_specs
+    ADD CONSTRAINT fk_material_specs__member FOREIGN KEY (workspace_id, plan_id, revision_id, material_id, entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.material_bindings
+    ADD CONSTRAINT fk_material_bindings__material FOREIGN KEY (revision_id, material_id) REFERENCES planner_planning.material_specs(revision_id, material_id);
+
+ALTER TABLE ONLY planner_planning.material_bindings
+    ADD CONSTRAINT fk_material_bindings__entity FOREIGN KEY (workspace_id, plan_id, revision_id, entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.entity_requirement_links
+    ADD CONSTRAINT fk_entity_requirement_links__entity FOREIGN KEY (workspace_id, plan_id, revision_id, entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.entity_requirement_links
+    ADD CONSTRAINT fk_entity_requirement_links__requirement FOREIGN KEY (revision_id, requirement_id) REFERENCES planner_planning.requirement_specs(revision_id, requirement_id);
+
+ALTER TABLE ONLY planner_planning.dependency_edges
+    ADD CONSTRAINT fk_dependency_edges__dependent FOREIGN KEY (workspace_id, plan_id, revision_id, dependent_entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.dependency_edges
+    ADD CONSTRAINT fk_dependency_edges__prerequisite FOREIGN KEY (workspace_id, plan_id, revision_id, prerequisite_entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.entity_relations
+    ADD CONSTRAINT fk_entity_relations__source FOREIGN KEY (workspace_id, plan_id, revision_id, source_entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.entity_relations
+    ADD CONSTRAINT fk_entity_relations__target FOREIGN KEY (workspace_id, plan_id, revision_id, target_entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.batch_members
+    ADD CONSTRAINT fk_batch_members__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.batch_members
+    ADD CONSTRAINT fk_batch_members__batch FOREIGN KEY (revision_id, phase_id, batch_key) REFERENCES planner_planning.batch_specs(revision_id, phase_id, batch_key);
+
+ALTER TABLE ONLY planner_planning.batch_members
+    ADD CONSTRAINT fk_batch_members__item FOREIGN KEY (revision_id, item_id) REFERENCES planner_planning.item_specs(revision_id, item_id);
+
+ALTER TABLE ONLY planner_planning.entity_check_bindings
+    ADD CONSTRAINT fk_entity_check_bindings__entity FOREIGN KEY (workspace_id, plan_id, revision_id, entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.entity_check_bindings
+    ADD CONSTRAINT fk_entity_check_bindings__check FOREIGN KEY (revision_id, check_id) REFERENCES planner_planning.check_specs(revision_id, check_id);
+
+ALTER TABLE ONLY planner_planning.criterion_check_bindings
+    ADD CONSTRAINT fk_criterion_check_bindings__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.criterion_check_bindings
+    ADD CONSTRAINT fk_criterion_check_bindings__criterion FOREIGN KEY (revision_id, criterion_id) REFERENCES planner_planning.acceptance_criteria(revision_id, criterion_id);
+
+ALTER TABLE ONLY planner_planning.criterion_check_bindings
+    ADD CONSTRAINT fk_criterion_check_bindings__check FOREIGN KEY (revision_id, check_id) REFERENCES planner_planning.check_specs(revision_id, check_id);
+
+ALTER TABLE ONLY planner_planning.review_requirements
+    ADD CONSTRAINT fk_review_requirements__owner FOREIGN KEY (workspace_id, plan_id, revision_id, owner_entity_id, owner_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind);
+
+ALTER TABLE ONLY planner_planning.entity_path_specs
+    ADD CONSTRAINT fk_entity_path_specs__entity FOREIGN KEY (workspace_id, plan_id, revision_id, entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.artifact_specs
+    ADD CONSTRAINT fk_artifact_specs__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.artifact_specs
+    ADD CONSTRAINT fk_artifact_specs__item FOREIGN KEY (revision_id, item_id) REFERENCES planner_planning.item_specs(revision_id, item_id);
+
+ALTER TABLE ONLY planner_planning.entity_read_specs
+    ADD CONSTRAINT fk_entity_read_specs__entity FOREIGN KEY (workspace_id, plan_id, revision_id, entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.entity_read_specs
+    ADD CONSTRAINT fk_entity_read_specs__material FOREIGN KEY (revision_id, material_id) REFERENCES planner_planning.material_specs(revision_id, material_id);
+
+ALTER TABLE ONLY planner_planning.entity_read_specs
+    ADD CONSTRAINT fk_entity_read_specs__target FOREIGN KEY (workspace_id, plan_id, revision_id, target_entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.entity_skill_requirements
+    ADD CONSTRAINT fk_entity_skill_requirements__entity FOREIGN KEY (workspace_id, plan_id, revision_id, entity_id) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id);
+
+ALTER TABLE ONLY planner_planning.plan_relations
+    ADD CONSTRAINT fk_plan_relations__revision FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id);
+
+ALTER TABLE ONLY planner_planning.plan_relations
+    ADD CONSTRAINT fk_plan_relations__target FOREIGN KEY (workspace_id, target_plan_id) REFERENCES planner_planning.plans(workspace_id, id);
+
+ALTER TABLE ONLY planner_planning.revision_file_bindings
+    ADD CONSTRAINT fk_revision_file_bindings__material FOREIGN KEY (workspace_id, plan_id, revision_id, material_id) REFERENCES planner_planning.material_specs(workspace_id, plan_id, revision_id, material_id);
+
+ALTER TABLE ONLY planner_planning.revision_file_bindings
+    ADD CONSTRAINT fk_revision_file_bindings__file_version FOREIGN KEY (workspace_id, file_version_id) REFERENCES planner_artifacts.file_versions(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_design_brief_rag_bindings
+    ADD CONSTRAINT fk_design_brief_rag__brief FOREIGN KEY (workspace_id, plan_id, design_brief_id) REFERENCES planner_planning.plan_design_briefs(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_design_brief_rag_bindings
+    ADD CONSTRAINT fk_design_brief_rag__file_version FOREIGN KEY (workspace_id, file_version_id) REFERENCES planner_artifacts.file_versions(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.plan_design_brief_research_references
+    ADD CONSTRAINT fk_design_brief_research__brief FOREIGN KEY (workspace_id, plan_id, design_brief_id) REFERENCES planner_planning.plan_design_briefs(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.pack_versions
+    ADD CONSTRAINT fk_pack_versions__packs FOREIGN KEY (pack_id) REFERENCES planner_extensions.packs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.pack_versions
+    ADD CONSTRAINT fk_pack_versions__principals FOREIGN KEY (installed_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.resources
+    ADD CONSTRAINT fk_resources__packs FOREIGN KEY (first_pack_id) REFERENCES planner_extensions.packs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.resource_versions
+    ADD CONSTRAINT fk_resource_versions__resources FOREIGN KEY (resource_id) REFERENCES planner_extensions.resources(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.resource_versions
+    ADD CONSTRAINT fk_resource_versions__pack_versions FOREIGN KEY (pack_version_id) REFERENCES planner_extensions.pack_versions(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.resource_files
+    ADD CONSTRAINT fk_resource_files__resource_versions FOREIGN KEY (resource_version_id) REFERENCES planner_extensions.resource_versions(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.resource_quarantine
+    ADD CONSTRAINT fk_resource_quarantine__resource_versions FOREIGN KEY (resource_version_id) REFERENCES planner_extensions.resource_versions(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.resource_quarantine
+    ADD CONSTRAINT fk_resource_quarantine__created_by FOREIGN KEY (created_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.resource_quarantine
+    ADD CONSTRAINT fk_resource_quarantine__released_by FOREIGN KEY (released_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.pinned_resources
+    ADD CONSTRAINT fk_pinned_resources__scope FOREIGN KEY (scope_id) REFERENCES planner_core.scopes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_extensions.pinned_resources
+    ADD CONSTRAINT fk_pinned_resources__pinned_by FOREIGN KEY (pinned_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.agent_types
+    ADD CONSTRAINT fk_agent_types__scope FOREIGN KEY (scope_id) REFERENCES planner_core.scopes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.agent_types
+    ADD CONSTRAINT fk_agent_types__created_by FOREIGN KEY (created_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_planning.agent_types
+    ADD CONSTRAINT fk_agent_types__updated_by FOREIGN KEY (updated_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+CREATE INDEX ix_pack_versions__pack_id_semver ON planner_extensions.pack_versions USING btree (pack_id, version_major DESC, version_minor DESC, version_patch DESC, ((prerelease IS NULL)) DESC, prerelease DESC);
+
+CREATE INDEX ix_resource_versions__pack_version_id ON planner_extensions.resource_versions USING btree (pack_version_id);
+
+CREATE INDEX ix_resource_versions__resource_id_digest ON planner_extensions.resource_versions USING btree (resource_id, digest);
+
+CREATE UNIQUE INDEX uq_resource_quarantine__resource_version_id_active ON planner_extensions.resource_quarantine USING btree (resource_version_id) WHERE (released_at IS NULL);
+
+CREATE INDEX ix_acceptance_criteria__revision_id_owner_entity_id ON planner_planning.acceptance_criteria USING btree (revision_id, owner_entity_id);
+
+CREATE INDEX ix_check_specs__revision_id_owner_entity_id ON planner_planning.check_specs USING btree (revision_id, owner_entity_id);
+
+CREATE INDEX ix_decision_bindings__revision_id_entity_id ON planner_planning.decision_bindings USING btree (revision_id, entity_id);
+
+CREATE INDEX ix_dependency_edges__revision_id_prerequisite ON planner_planning.dependency_edges USING btree (revision_id, prerequisite_entity_id);
+
+CREATE INDEX ix_entity_requirement_links__revision_id_requirement_id ON planner_planning.entity_requirement_links USING btree (revision_id, requirement_id);
+
+CREATE INDEX ix_item_specs__revision_id_phase_id_position ON planner_planning.item_specs USING btree (revision_id, phase_id, "position", item_id);
+
+CREATE INDEX ix_plan_aliases__plan_id ON planner_planning.plan_aliases USING btree (plan_id);
+
+CREATE INDEX ix_plan_design_brief_rag__version ON planner_planning.plan_design_brief_rag_bindings USING btree (workspace_id, file_version_id);
+
+CREATE INDEX ix_plan_drafts__plan_id_state ON planner_planning.plan_drafts USING btree (plan_id, state);
+
+CREATE INDEX ix_plan_relations__target_plan_id ON planner_planning.plan_relations USING btree (target_plan_id) WHERE (target_plan_id IS NOT NULL);
+
+CREATE INDEX ix_plans__workspace_id_project_id_lifecycle_state_updated_at_id ON planner_planning.plans USING btree (workspace_id, project_id, lifecycle_state, updated_at DESC, id DESC);
+
+CREATE INDEX ix_revision_file_bindings__file_version_id ON planner_planning.revision_file_bindings USING btree (file_version_id);
+
+CREATE INDEX ix_revision_members__revision_id_entity_kind_position ON planner_planning.revision_members USING btree (revision_id, entity_kind, "position");
+
+CREATE INDEX ix_unit_specs__revision_id_item_id_position ON planner_planning.unit_specs USING btree (revision_id, item_id, "position", unit_id);
+
+CREATE UNIQUE INDEX uq_artifact_specs__output_key ON planner_planning.artifact_specs USING btree (revision_id, artifact_key) WHERE ((role = 'output'::text) AND (artifact_key IS NOT NULL));
+
+CREATE UNIQUE INDEX uq_plan_aliases__plan_id_short ON planner_planning.plan_aliases USING btree (plan_id) WHERE (alias_kind = ANY (ARRAY['short'::text, 'system'::text]));
+
+CREATE UNIQUE INDEX uq_plans__project_id_review_requests ON planner_planning.plans USING btree (project_id) WHERE (purpose = 'review_requests'::text);
+
+CREATE INDEX ix_pinned_resources__scope_kind_key
+    ON planner_extensions.pinned_resources USING btree (scope_id, kind, key, pinned_at DESC, id DESC);
+
+CREATE INDEX ix_agent_types__scope_state_key
+    ON planner_planning.agent_types USING btree (scope_id, state, key);
+
+CREATE TRIGGER tg_pack_versions__state_only BEFORE DELETE OR UPDATE ON planner_extensions.pack_versions FOR EACH ROW EXECUTE FUNCTION planner_extensions.tg_pack_versions__state_only();
+
+CREATE TRIGGER tg_packs__immutable BEFORE DELETE OR UPDATE ON planner_extensions.packs FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_update();
+
+CREATE TRIGGER tg_resource_files__immutable BEFORE DELETE OR UPDATE ON planner_extensions.resource_files FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_update();
+
+CREATE TRIGGER tg_resource_versions__immutable BEFORE DELETE OR UPDATE ON planner_extensions.resource_versions FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_update();
+
+CREATE TRIGGER tg_resources__immutable BEFORE DELETE OR UPDATE ON planner_extensions.resources FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_update();
+
+CREATE TRIGGER tg_acceptance_criteria__immutable BEFORE DELETE OR UPDATE ON planner_planning.acceptance_criteria FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_artifact_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.artifact_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_batch_members__immutable BEFORE DELETE OR UPDATE ON planner_planning.batch_members FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_batch_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.batch_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_check_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.check_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_criterion_check_bindings__immutable BEFORE DELETE OR UPDATE ON planner_planning.criterion_check_bindings FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_decision_bindings__immutable BEFORE DELETE OR UPDATE ON planner_planning.decision_bindings FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_decision_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.decision_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_decision_supersessions__immutable BEFORE DELETE OR UPDATE ON planner_planning.decision_supersessions FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_dependency_edges__immutable BEFORE DELETE OR UPDATE ON planner_planning.dependency_edges FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_design_brief_rag__immutable BEFORE DELETE OR UPDATE ON planner_planning.plan_design_brief_rag_bindings FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_design_brief_research__immutable BEFORE DELETE OR UPDATE ON planner_planning.plan_design_brief_research_references FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_entity_check_bindings__immutable BEFORE DELETE OR UPDATE ON planner_planning.entity_check_bindings FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_entity_path_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.entity_path_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_entity_read_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.entity_read_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_entity_relations__immutable BEFORE DELETE OR UPDATE ON planner_planning.entity_relations FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_entity_requirement_links__immutable BEFORE DELETE OR UPDATE ON planner_planning.entity_requirement_links FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_entity_skill_requirements__immutable BEFORE DELETE OR UPDATE ON planner_planning.entity_skill_requirements FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_item_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.item_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_material_bindings__immutable BEFORE DELETE OR UPDATE ON planner_planning.material_bindings FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE CONSTRAINT TRIGGER tg_material_specs__has_pin AFTER INSERT ON planner_planning.material_specs DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_material_has_pin();
+
+CREATE TRIGGER tg_material_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.material_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_phase_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.phase_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_plan_design_briefs__immutable BEFORE DELETE OR UPDATE ON planner_planning.plan_design_briefs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_plan_entity_identities__immutable BEFORE DELETE OR UPDATE ON planner_planning.plan_entity_identities FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_plan_relations__immutable BEFORE DELETE OR UPDATE ON planner_planning.plan_relations FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_plan_revisions__immutable BEFORE DELETE OR UPDATE ON planner_planning.plan_revisions FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_requirement_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.requirement_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_review_requirements__immutable BEFORE DELETE OR UPDATE ON planner_planning.review_requirements FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_revision_file_bindings__immutable BEFORE DELETE OR UPDATE ON planner_planning.revision_file_bindings FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_revision_members__immutable BEFORE DELETE OR UPDATE ON planner_planning.revision_members FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_revision_members__kind BEFORE INSERT ON planner_planning.revision_members FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_member_kind_matches_identity();
+
+CREATE TRIGGER tg_revision_payloads__immutable BEFORE DELETE OR UPDATE ON planner_planning.revision_payloads FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_revision_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.revision_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_unit_specs__immutable BEFORE DELETE OR UPDATE ON planner_planning.unit_specs FOR EACH ROW EXECUTE FUNCTION planner_planning.tg_immutable();
+
+CREATE TRIGGER tg_pinned_resources__immutable
+    BEFORE DELETE OR UPDATE ON planner_extensions.pinned_resources
+    FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+
+GRANT USAGE ON SCHEMA planner_extensions TO planner_app;
+
+GRANT USAGE ON SCHEMA planner_planning TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_extensions.pack_versions TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_extensions.packs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_extensions.resource_files TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_extensions.resource_quarantine TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_extensions.resource_versions TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_extensions.resources TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.acceptance_criteria TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.artifact_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.batch_members TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.batch_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.check_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.criterion_check_bindings TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.decision_bindings TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.decision_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.decision_supersessions TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.dependency_edges TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.entity_check_bindings TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.entity_path_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.entity_read_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.entity_relations TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.entity_requirement_links TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.entity_skill_requirements TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.item_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.material_bindings TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.material_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.phase_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.plan_aliases TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.plan_design_brief_rag_bindings TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.plan_design_brief_research_references TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.plan_design_briefs TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_planning.plan_drafts TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.plan_entity_identities TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.plan_relations TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.plan_revisions TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_planning.plans TO planner_app;
+
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE planner_planning.project_plan_counters TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.requirement_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.review_requirements TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.revision_file_bindings TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.revision_members TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.revision_payloads TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.revision_specs TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_planning.unit_specs TO planner_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA planner_extensions GRANT SELECT,INSERT ON TABLES TO planner_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA planner_planning GRANT SELECT,INSERT ON TABLES TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_extensions.pinned_resources TO planner_app;
+
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_planning.agent_types TO planner_app;
+
 -- Initial values for the configuration generation and primary artifact backend.
 INSERT INTO planner_config.generation (id, value) VALUES (1, 0);
 

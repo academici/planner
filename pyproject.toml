@@ -37,6 +37,10 @@ exclude = ["**/tests", "**/__pycache__", "**/*.pyc"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/planner"]
+artifacts = ["src/planner/resources/**"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/planner/**", "pyproject.toml", "README.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
