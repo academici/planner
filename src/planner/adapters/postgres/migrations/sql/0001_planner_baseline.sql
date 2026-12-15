@@ -2958,6 +2958,671 @@ GRANT SELECT,INSERT,UPDATE ON TABLE planner_policy.tool_intents TO planner_app;
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA planner_policy GRANT SELECT,INSERT ON TABLES TO planner_app;
 
+-- Runtimes module schema (host runtime registry, capability verifications, model catalogs, project policies).
+CREATE SCHEMA planner_runtimes;
+
+CREATE TABLE planner_runtimes.host_runtimes (
+    workspace_id uuid NOT NULL,
+    host_id uuid NOT NULL,
+    runtime_id text NOT NULL,
+    adapter_version text NOT NULL,
+    auth_state text NOT NULL,
+    binary_version text,
+    capabilities text[] DEFAULT '{}'::text[] NOT NULL,
+    reported_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_host_runtimes__auth_state CHECK ((auth_state = ANY (ARRAY['ok'::text, 'expired'::text, 'missing'::text, 'unknown'::text]))),
+    CONSTRAINT ck_host_runtimes__runtime_id CHECK ((char_length(runtime_id) >= 1) AND (char_length(runtime_id) <= 100))
+);
+
+CREATE TABLE planner_runtimes.host_model_availability (
+    workspace_id uuid NOT NULL,
+    host_id uuid NOT NULL,
+    runtime_id text NOT NULL,
+    model_id text NOT NULL,
+    effort text NOT NULL,
+    available boolean DEFAULT true NOT NULL,
+    observed_at timestamp with time zone NOT NULL
+);
+
+CREATE TABLE planner_runtimes.capability_verifications (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    host_id uuid NOT NULL,
+    runtime_id text NOT NULL,
+    adapter_version text NOT NULL,
+    capability text NOT NULL,
+    status text NOT NULL,
+    evidence_digest text,
+    details jsonb DEFAULT '{}'::jsonb NOT NULL,
+    verified_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_capability_verifications__status CHECK ((status = ANY (ARRAY['native'::text, 'adapted'::text, 'unsupported'::text, 'unknown'::text]))),
+    CONSTRAINT ck_capability_verifications__digest CHECK ((evidence_digest IS NULL) OR (evidence_digest ~ '^sha256:[0-9a-f]{64}$'::text))
+);
+
+CREATE TABLE planner_runtimes.model_catalogs (
+    workspace_id uuid NOT NULL,
+    catalog_version text NOT NULL,
+    digest text NOT NULL,
+    document jsonb NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_model_catalogs__digest CHECK ((digest ~ '^sha256:[0-9a-f]{64}$'::text))
+);
+
+CREATE TABLE planner_runtimes.project_runtime_policies (
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    allowed_runtimes text[] DEFAULT '{}'::text[] NOT NULL,
+    preferred_runtimes text[] DEFAULT '{}'::text[] NOT NULL,
+    required_capabilities text[] DEFAULT '{}'::text[] NOT NULL,
+    config_isolation_required boolean DEFAULT true NOT NULL,
+    degraded_allow text[] DEFAULT '{}'::text[] NOT NULL,
+    unknown_model text DEFAULT 'warn'::text NOT NULL,
+    row_version bigint DEFAULT 1 NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_project_runtime_policies__row_version CHECK ((row_version >= 1))
+);
+
+ALTER TABLE ONLY planner_runtimes.host_runtimes
+    ADD CONSTRAINT pk_host_runtimes PRIMARY KEY (workspace_id, host_id, runtime_id);
+
+ALTER TABLE ONLY planner_runtimes.host_model_availability
+    ADD CONSTRAINT pk_host_model_availability PRIMARY KEY (workspace_id, host_id, runtime_id, model_id, effort);
+
+ALTER TABLE ONLY planner_runtimes.capability_verifications
+    ADD CONSTRAINT pk_capability_verifications PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_runtimes.model_catalogs
+    ADD CONSTRAINT pk_model_catalogs PRIMARY KEY (workspace_id);
+
+ALTER TABLE ONLY planner_runtimes.project_runtime_policies
+    ADD CONSTRAINT pk_project_runtime_policies PRIMARY KEY (project_id);
+
+ALTER TABLE ONLY planner_runtimes.host_runtimes
+    ADD CONSTRAINT fk_host_runtimes__workspaces FOREIGN KEY (workspace_id) REFERENCES planner_workspace.workspaces(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_runtimes.host_runtimes
+    ADD CONSTRAINT fk_host_runtimes__hosts FOREIGN KEY (host_id) REFERENCES planner_workspace.hosts(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_runtimes.host_model_availability
+    ADD CONSTRAINT fk_host_model_availability__host_runtimes FOREIGN KEY (workspace_id, host_id, runtime_id) REFERENCES planner_runtimes.host_runtimes(workspace_id, host_id, runtime_id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY planner_runtimes.capability_verifications
+    ADD CONSTRAINT fk_capability_verifications__workspaces FOREIGN KEY (workspace_id) REFERENCES planner_workspace.workspaces(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_runtimes.capability_verifications
+    ADD CONSTRAINT fk_capability_verifications__hosts FOREIGN KEY (host_id) REFERENCES planner_workspace.hosts(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_runtimes.model_catalogs
+    ADD CONSTRAINT fk_model_catalogs__workspaces FOREIGN KEY (workspace_id) REFERENCES planner_workspace.workspaces(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_runtimes.project_runtime_policies
+    ADD CONSTRAINT fk_project_runtime_policies__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+CREATE INDEX ix_capability_verifications__host_runtime ON planner_runtimes.capability_verifications USING btree (workspace_id, host_id, runtime_id, verified_at);
+
+-- Execution module schema (runs, frozen ExecutionBundles, tasks, edges, attempts, fenced leases, decisions, governance).
+CREATE SCHEMA planner_execution;
+
+CREATE TABLE planner_execution.runs (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    kind text NOT NULL,
+    status text NOT NULL,
+    plan_id uuid,
+    revision_id uuid,
+    spec_id text NOT NULL,
+    spec_digest text NOT NULL,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    emergency_stopped boolean DEFAULT false NOT NULL,
+    max_units integer DEFAULT 2 NOT NULL,
+    deadline_at timestamp with time zone,
+    idempotency_key text,
+    request_digest text,
+    row_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT ck_runs__kind CHECK ((kind = ANY (ARRAY['plan'::text, 'adhoc'::text, 'review_request'::text, 'plan_audit'::text]))),
+    CONSTRAINT ck_runs__status CHECK ((status = ANY (ARRAY['created'::text, 'ready'::text, 'running'::text, 'paused'::text, 'waiting'::text, 'completed'::text, 'failed'::text, 'cancelled'::text]))),
+    CONSTRAINT ck_runs__plan_binding CHECK ((((kind = ANY (ARRAY['plan'::text, 'plan_audit'::text])) AND (plan_id IS NOT NULL) AND (revision_id IS NOT NULL)) OR ((kind = ANY (ARRAY['adhoc'::text, 'review_request'::text])) AND (plan_id IS NULL) AND (revision_id IS NULL)))),
+    CONSTRAINT ck_runs__spec_digest CHECK ((spec_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_runs__max_units CHECK ((max_units >= 1)),
+    CONSTRAINT ck_runs__row_version CHECK ((row_version >= 1))
+);
+
+CREATE TABLE planner_execution.execution_bundles (
+    run_id uuid NOT NULL,
+    spec_id text NOT NULL,
+    spec_digest text NOT NULL,
+    spec_document jsonb NOT NULL,
+    workflow_definition jsonb NOT NULL,
+    config_snapshot jsonb NOT NULL,
+    config_digest text NOT NULL,
+    policy_digest text NOT NULL,
+    resource_pins jsonb DEFAULT '[]'::jsonb NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_execution_bundles__digests CHECK (((spec_digest ~ '^sha256:[0-9a-f]{64}$'::text) AND (config_digest ~ '^sha256:[0-9a-f]{64}$'::text) AND (policy_digest ~ '^sha256:[0-9a-f]{64}$'::text)))
+);
+
+CREATE TABLE planner_execution.run_tasks (
+    id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    plan_id uuid,
+    revision_id uuid,
+    spec_entity_id uuid,
+    spec_entity_kind text,
+    display_key text NOT NULL,
+    position integer NOT NULL,
+    kind text NOT NULL,
+    status text NOT NULL,
+    work_kind text NOT NULL,
+    profile text NOT NULL,
+    review_mode text NOT NULL,
+    review_profile text,
+    declared_write_scope jsonb,
+    checks text[] DEFAULT '{}'::text[] NOT NULL,
+    task_digest text NOT NULL,
+    required_host_id uuid,
+    current_attempt_id uuid,
+    attempt_count integer DEFAULT 0 NOT NULL,
+    check_fix_rounds integer DEFAULT 0 NOT NULL,
+    review_rounds integer DEFAULT 0 NOT NULL,
+    fencing_epoch bigint DEFAULT 0 NOT NULL,
+    carried_forward_from_task_id uuid,
+    output_digest text,
+    last_activity_at timestamp with time zone,
+    row_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT ck_run_tasks__kind CHECK ((kind = ANY (ARRAY['adhoc'::text, 'unit'::text, 'item'::text, 'item_gate'::text, 'phase_gate'::text, 'group_review'::text, 'plan_acceptance'::text, 'integration'::text, 'followup'::text, 'plan_audit'::text]))),
+    CONSTRAINT ck_run_tasks__status CHECK ((status = ANY (ARRAY['blocked'::text, 'ready'::text, 'assigned'::text, 'executing'::text, 'checking'::text, 'manual_pending'::text, 'reviewing'::text, 'rework_required'::text, 'awaiting_decision'::text, 'integrating'::text, 'accepted'::text, 'failed'::text, 'skipped'::text, 'cancelled'::text, 'superseded'::text]))),
+    CONSTRAINT ck_run_tasks__entity_pair CHECK (((spec_entity_id IS NULL) = (spec_entity_kind IS NULL))),
+    CONSTRAINT ck_run_tasks__fencing_epoch CHECK ((fencing_epoch >= 0)),
+    CONSTRAINT ck_run_tasks__row_version CHECK ((row_version >= 1))
+);
+
+CREATE TABLE planner_execution.run_task_edges (
+    run_id uuid NOT NULL,
+    dependent_task_id uuid NOT NULL,
+    prerequisite_task_id uuid NOT NULL,
+    kind text DEFAULT 'blocks'::text NOT NULL,
+    CONSTRAINT ck_run_task_edges__kind CHECK ((kind = ANY (ARRAY['blocks'::text, 'batch'::text, 'integration'::text, 'gate_member'::text]))),
+    CONSTRAINT ck_run_task_edges__no_self CHECK ((dependent_task_id <> prerequisite_task_id))
+);
+
+CREATE TABLE planner_execution.attempts (
+    id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    attempt_no integer NOT NULL,
+    state text NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone,
+    output_digest text,
+    output_payload jsonb,
+    CONSTRAINT ck_attempts__attempt_no CHECK ((attempt_no >= 1)),
+    CONSTRAINT ck_attempts__state CHECK ((state = ANY (ARRAY['running'::text, 'succeeded'::text, 'failed'::text, 'cancelled'::text, 'timed_out'::text])))
+);
+
+CREATE TABLE planner_execution.attempt_stages (
+    id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    attempt_id uuid NOT NULL,
+    stage_id text NOT NULL,
+    stage_type text NOT NULL,
+    round_no integer NOT NULL,
+    state text NOT NULL,
+    fencing_token bigint NOT NULL,
+    started_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone,
+    result_payload jsonb,
+    error_code text,
+    CONSTRAINT ck_attempt_stages__fencing CHECK ((fencing_token >= 1)),
+    CONSTRAINT ck_attempt_stages__state CHECK ((state = ANY (ARRAY['running'::text, 'succeeded'::text, 'failed'::text, 'cancelled'::text, 'timed_out'::text])))
+);
+
+CREATE TABLE planner_execution.assignments (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    attempt_id uuid NOT NULL,
+    worker_id uuid NOT NULL,
+    host_id uuid NOT NULL,
+    fencing_token bigint NOT NULL,
+    state text NOT NULL,
+    claimed_at timestamp with time zone NOT NULL,
+    finished_at timestamp with time zone,
+    row_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT ck_assignments__fencing CHECK ((fencing_token >= 1)),
+    CONSTRAINT ck_assignments__state CHECK ((state = ANY (ARRAY['active'::text, 'completed'::text, 'expired'::text, 'released'::text, 'superseded'::text]))),
+    CONSTRAINT ck_assignments__row_version CHECK ((row_version >= 1))
+);
+
+CREATE TABLE planner_execution.assignment_leases (
+    assignment_id uuid NOT NULL,
+    fencing_token bigint NOT NULL,
+    heartbeat_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_assignment_leases__expiry CHECK ((expires_at > heartbeat_at))
+);
+
+CREATE TABLE planner_execution.decision_records (
+    id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    expected_state_version bigint NOT NULL,
+    action text NOT NULL,
+    advance_rule text NOT NULL,
+    stage_id text,
+    round_no integer,
+    reason_codes text[] DEFAULT '{}'::text[] NOT NULL,
+    blocking_code text,
+    decided_at timestamp with time zone NOT NULL,
+    decision_payload jsonb DEFAULT '{}'::jsonb NOT NULL
+);
+
+CREATE TABLE planner_execution.budget_accounts (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    run_id uuid,
+    max_tokens bigint NOT NULL,
+    used_tokens bigint DEFAULT 0 NOT NULL,
+    reserved_tokens bigint DEFAULT 0 NOT NULL,
+    max_cost_microusd bigint NOT NULL,
+    used_cost_microusd bigint DEFAULT 0 NOT NULL,
+    reserved_cost_microusd bigint DEFAULT 0 NOT NULL,
+    row_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT ck_budget_accounts__non_negative CHECK (((max_tokens >= 0) AND (used_tokens >= 0) AND (reserved_tokens >= 0) AND (max_cost_microusd >= 0) AND (used_cost_microusd >= 0) AND (reserved_cost_microusd >= 0)))
+);
+
+CREATE TABLE planner_execution.budget_reservations (
+    id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    tokens bigint NOT NULL,
+    cost_microusd bigint NOT NULL,
+    released boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone NOT NULL
+);
+
+CREATE TABLE planner_execution.decision_requests (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    prompt text NOT NULL,
+    options text[] NOT NULL,
+    status text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    answered_at timestamp with time zone,
+    row_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT ck_decision_requests__status CHECK ((status = ANY (ARRAY['open'::text, 'answered'::text, 'cancelled'::text])))
+);
+
+CREATE TABLE planner_execution.decision_answers (
+    id uuid NOT NULL,
+    request_id uuid NOT NULL,
+    answered_by uuid NOT NULL,
+    chosen_option text NOT NULL,
+    rationale text DEFAULT ''::text NOT NULL,
+    answered_at timestamp with time zone NOT NULL
+);
+
+CREATE TABLE planner_execution.review_requests (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    plan_id uuid,
+    revision_id uuid,
+    repository text NOT NULL,
+    tree_digest text NOT NULL,
+    base_ref text,
+    head_ref text,
+    working_tree boolean DEFAULT false NOT NULL,
+    profile text NOT NULL,
+    idempotency_key text,
+    request_digest text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_review_requests__tree_digest CHECK ((tree_digest ~ '^sha256:[0-9a-f]{64}$'::text))
+);
+
+CREATE TABLE planner_execution.reviews (
+    id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    profile text NOT NULL,
+    verdict text NOT NULL,
+    tree_digest text NOT NULL,
+    open_blockers integer DEFAULT 0 NOT NULL,
+    summary text DEFAULT ''::text NOT NULL,
+    recorded_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_reviews__verdict CHECK ((verdict = ANY (ARRAY['green'::text, 'attention'::text, 'red'::text]))),
+    CONSTRAINT ck_reviews__tree_digest CHECK ((tree_digest ~ '^sha256:[0-9a-f]{64}$'::text))
+);
+
+CREATE TABLE planner_execution.result_carry_forwards (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    target_run_id uuid NOT NULL,
+    target_task_id uuid NOT NULL,
+    source_run_id uuid NOT NULL,
+    source_task_id uuid NOT NULL,
+    task_digest text NOT NULL,
+    output_digest text NOT NULL,
+    carried_at timestamp with time zone NOT NULL
+);
+
+CREATE TABLE planner_execution.acceptance_decisions (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    revision_id uuid NOT NULL,
+    accepted boolean NOT NULL,
+    reasons text[] DEFAULT '{}'::text[] NOT NULL,
+    decided_by uuid NOT NULL,
+    decided_at timestamp with time zone NOT NULL
+);
+
+CREATE TABLE planner_execution.check_executions (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    task_id uuid NOT NULL,
+    revision_id uuid,
+    check_spec_id uuid,
+    check_key text NOT NULL,
+    outcome text NOT NULL,
+    recorded_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_check_executions__outcome CHECK ((outcome = ANY (ARRAY['passed'::text, 'failed'::text, 'error'::text])))
+);
+
+ALTER TABLE ONLY planner_execution.runs
+    ADD CONSTRAINT pk_runs PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.execution_bundles
+    ADD CONSTRAINT pk_execution_bundles PRIMARY KEY (run_id);
+
+ALTER TABLE ONLY planner_execution.run_tasks
+    ADD CONSTRAINT pk_run_tasks PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.run_task_edges
+    ADD CONSTRAINT pk_run_task_edges PRIMARY KEY (run_id, dependent_task_id, prerequisite_task_id, kind);
+
+ALTER TABLE ONLY planner_execution.attempts
+    ADD CONSTRAINT pk_attempts PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.attempt_stages
+    ADD CONSTRAINT pk_attempt_stages PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.assignments
+    ADD CONSTRAINT pk_assignments PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.assignments
+    ADD CONSTRAINT uq_assignments__id_fencing_token UNIQUE (id, fencing_token);
+
+ALTER TABLE ONLY planner_execution.assignment_leases
+    ADD CONSTRAINT pk_assignment_leases PRIMARY KEY (assignment_id);
+
+ALTER TABLE ONLY planner_execution.decision_records
+    ADD CONSTRAINT pk_decision_records PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.budget_accounts
+    ADD CONSTRAINT pk_budget_accounts PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.budget_reservations
+    ADD CONSTRAINT pk_budget_reservations PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.decision_requests
+    ADD CONSTRAINT pk_decision_requests PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.decision_answers
+    ADD CONSTRAINT pk_decision_answers PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.review_requests
+    ADD CONSTRAINT pk_review_requests PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.reviews
+    ADD CONSTRAINT pk_reviews PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.result_carry_forwards
+    ADD CONSTRAINT pk_result_carry_forwards PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.acceptance_decisions
+    ADD CONSTRAINT pk_acceptance_decisions PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.check_executions
+    ADD CONSTRAINT pk_check_executions PRIMARY KEY (id);
+
+-- Strict SQL foreign keys for planner_execution (preserving planning FKs while allowing adhoc/review without plan rows).
+ALTER TABLE ONLY planner_execution.runs
+    ADD CONSTRAINT fk_runs__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.runs
+    ADD CONSTRAINT fk_runs__scopes FOREIGN KEY (scope_id) REFERENCES planner_core.scopes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.runs
+    ADD CONSTRAINT fk_runs__principals FOREIGN KEY (created_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.runs
+    ADD CONSTRAINT fk_runs__plans FOREIGN KEY (workspace_id, project_id, plan_id) REFERENCES planner_planning.plans(workspace_id, project_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.runs
+    ADD CONSTRAINT fk_runs__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.execution_bundles
+    ADD CONSTRAINT fk_execution_bundles__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.run_tasks
+    ADD CONSTRAINT fk_run_tasks__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.run_tasks
+    ADD CONSTRAINT fk_run_tasks__revision_members FOREIGN KEY (workspace_id, plan_id, revision_id, spec_entity_id, spec_entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.run_tasks
+    ADD CONSTRAINT fk_run_tasks__carried_from FOREIGN KEY (carried_forward_from_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.run_task_edges
+    ADD CONSTRAINT fk_run_task_edges__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.run_task_edges
+    ADD CONSTRAINT fk_run_task_edges__dependent FOREIGN KEY (dependent_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.run_task_edges
+    ADD CONSTRAINT fk_run_task_edges__prerequisite FOREIGN KEY (prerequisite_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.attempts
+    ADD CONSTRAINT fk_attempts__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.attempts
+    ADD CONSTRAINT fk_attempts__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.attempt_stages
+    ADD CONSTRAINT fk_attempt_stages__attempts FOREIGN KEY (attempt_id) REFERENCES planner_execution.attempts(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.assignments
+    ADD CONSTRAINT fk_assignments__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.assignments
+    ADD CONSTRAINT fk_assignments__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.assignments
+    ADD CONSTRAINT fk_assignments__attempts FOREIGN KEY (attempt_id) REFERENCES planner_execution.attempts(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.assignments
+    ADD CONSTRAINT fk_assignments__workers FOREIGN KEY (workspace_id, worker_id) REFERENCES planner_workspace.workers(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.assignments
+    ADD CONSTRAINT fk_assignments__hosts FOREIGN KEY (host_id) REFERENCES planner_workspace.hosts(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.assignment_leases
+    ADD CONSTRAINT fk_assignment_leases__assignments FOREIGN KEY (assignment_id, fencing_token) REFERENCES planner_execution.assignments(id, fencing_token) ON DELETE CASCADE;
+
+ALTER TABLE ONLY planner_execution.decision_records
+    ADD CONSTRAINT fk_decision_records__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.budget_accounts
+    ADD CONSTRAINT fk_budget_accounts__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.budget_accounts
+    ADD CONSTRAINT fk_budget_accounts__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.budget_reservations
+    ADD CONSTRAINT fk_budget_reservations__accounts FOREIGN KEY (account_id) REFERENCES planner_execution.budget_accounts(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.decision_requests
+    ADD CONSTRAINT fk_decision_requests__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.decision_answers
+    ADD CONSTRAINT fk_decision_answers__requests FOREIGN KEY (request_id) REFERENCES planner_execution.decision_requests(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.decision_answers
+    ADD CONSTRAINT fk_decision_answers__principals FOREIGN KEY (answered_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.review_requests
+    ADD CONSTRAINT fk_review_requests__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.review_requests
+    ADD CONSTRAINT fk_review_requests__plans FOREIGN KEY (workspace_id, project_id, plan_id) REFERENCES planner_planning.plans(workspace_id, project_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.review_requests
+    ADD CONSTRAINT fk_review_requests__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.reviews
+    ADD CONSTRAINT fk_reviews__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.result_carry_forwards
+    ADD CONSTRAINT fk_result_carry_forwards__target FOREIGN KEY (target_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.result_carry_forwards
+    ADD CONSTRAINT fk_result_carry_forwards__source FOREIGN KEY (source_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.acceptance_decisions
+    ADD CONSTRAINT fk_acceptance_decisions__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.acceptance_decisions
+    ADD CONSTRAINT fk_acceptance_decisions__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.acceptance_decisions
+    ADD CONSTRAINT fk_acceptance_decisions__principals FOREIGN KEY (decided_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.check_executions
+    ADD CONSTRAINT fk_check_executions__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.check_executions
+    ADD CONSTRAINT fk_check_executions__check_specs FOREIGN KEY (revision_id, check_spec_id) REFERENCES planner_planning.check_specs(revision_id, check_id) ON DELETE RESTRICT;
+
+CREATE UNIQUE INDEX uq_runs__project_idempotency ON planner_execution.runs USING btree (project_id, idempotency_key) WHERE (idempotency_key IS NOT NULL);
+CREATE UNIQUE INDEX uq_assignments__task_active ON planner_execution.assignments USING btree (task_id) WHERE (state = 'active'::text);
+CREATE INDEX ix_runs__project_status ON planner_execution.runs USING btree (project_id, status);
+CREATE INDEX ix_run_tasks__run_position ON planner_execution.run_tasks USING btree (run_id, position);
+CREATE INDEX ix_assignment_leases__expires_at ON planner_execution.assignment_leases USING btree (expires_at);
+
+CREATE TRIGGER tg_execution_bundles__immutable BEFORE DELETE OR UPDATE ON planner_execution.execution_bundles FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+CREATE TRIGGER tg_decision_records__append_only BEFORE DELETE OR UPDATE ON planner_execution.decision_records FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+CREATE TRIGGER tg_decision_answers__append_only BEFORE DELETE OR UPDATE ON planner_execution.decision_answers FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+CREATE TRIGGER tg_result_carry_forwards__append_only BEFORE DELETE OR UPDATE ON planner_execution.result_carry_forwards FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+CREATE TRIGGER tg_acceptance_decisions__append_only BEFORE DELETE OR UPDATE ON planner_execution.acceptance_decisions FOR EACH ROW EXECUTE FUNCTION planner_core.forbid_mutation();
+
+-- Context module schema (Phase-A drafts and orch_native verified Phase-B manifests).
+CREATE SCHEMA planner_context;
+
+CREATE TABLE planner_context.context_manifests (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    plan_id uuid,
+    revision_id uuid,
+    run_id uuid,
+    task_id uuid,
+    attempt_id uuid,
+    state text NOT NULL,
+    draft_digest text NOT NULL,
+    estimator_id text NOT NULL,
+    assembler_version integer NOT NULL,
+    total_limit integer NOT NULL,
+    manifest_document jsonb NOT NULL,
+    block_texts jsonb DEFAULT '{}'::jsonb NOT NULL,
+    host_rows jsonb DEFAULT '[]'::jsonb NOT NULL,
+    finalization_digest text,
+    prompt_digest text,
+    prompt_file_version_id uuid,
+    created_at timestamp with time zone NOT NULL,
+    finalized_at timestamp with time zone,
+    row_version bigint DEFAULT 1 NOT NULL,
+    CONSTRAINT ck_context_manifests__state CHECK ((state = ANY (ARRAY['draft'::text, 'final'::text]))),
+    CONSTRAINT ck_context_manifests__plan_pair CHECK (((plan_id IS NULL) = (revision_id IS NULL))),
+    CONSTRAINT ck_context_manifests__draft_digest CHECK ((draft_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_context_manifests__finalization_digest CHECK (((finalization_digest IS NULL) OR (finalization_digest ~ '^sha256:[0-9a-f]{64}$'::text))),
+    CONSTRAINT ck_context_manifests__final_fields CHECK (((state = 'draft'::text) OR ((finalization_digest IS NOT NULL) AND (prompt_digest IS NOT NULL) AND (finalized_at IS NOT NULL))))
+);
+
+ALTER TABLE ONLY planner_context.context_manifests
+    ADD CONSTRAINT pk_context_manifests PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_context.context_manifests
+    ADD CONSTRAINT fk_context_manifests__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_context.context_manifests
+    ADD CONSTRAINT fk_context_manifests__plans FOREIGN KEY (workspace_id, project_id, plan_id) REFERENCES planner_planning.plans(workspace_id, project_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_context.context_manifests
+    ADD CONSTRAINT fk_context_manifests__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_context.context_manifests
+    ADD CONSTRAINT fk_context_manifests__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_context.context_manifests
+    ADD CONSTRAINT fk_context_manifests__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_context.context_manifests
+    ADD CONSTRAINT fk_context_manifests__attempts FOREIGN KEY (attempt_id) REFERENCES planner_execution.attempts(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_context.context_manifests
+    ADD CONSTRAINT fk_context_manifests__prompt_file_version FOREIGN KEY (workspace_id, prompt_file_version_id) REFERENCES planner_artifacts.file_versions(workspace_id, id) ON DELETE RESTRICT;
+
+CREATE INDEX ix_context_manifests__run_id ON planner_context.context_manifests USING btree (run_id, created_at);
+CREATE INDEX ix_context_manifests__task_id ON planner_context.context_manifests USING btree (task_id, created_at);
+
+GRANT USAGE ON SCHEMA planner_runtimes TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_runtimes.host_runtimes TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_runtimes.host_model_availability TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_runtimes.capability_verifications TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_runtimes.model_catalogs TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_runtimes.project_runtime_policies TO planner_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA planner_runtimes GRANT SELECT,INSERT ON TABLES TO planner_app;
+
+GRANT USAGE ON SCHEMA planner_execution TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_execution.runs TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_execution.execution_bundles TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_execution.run_tasks TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_execution.run_task_edges TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_execution.attempts TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_execution.attempt_stages TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_execution.assignments TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_execution.assignment_leases TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_execution.decision_records TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_execution.budget_accounts TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_execution.budget_reservations TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_execution.decision_requests TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_execution.decision_answers TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_execution.review_requests TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_execution.reviews TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_execution.result_carry_forwards TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_execution.acceptance_decisions TO planner_app;
+GRANT SELECT,INSERT ON TABLE planner_execution.check_executions TO planner_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA planner_execution GRANT SELECT,INSERT ON TABLES TO planner_app;
+
+GRANT USAGE ON SCHEMA planner_context TO planner_app;
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_context.context_manifests TO planner_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA planner_context GRANT SELECT,INSERT ON TABLES TO planner_app;
+
 -- Initial values for the configuration generation and primary artifact backend.
 INSERT INTO planner_config.generation (id, value) VALUES (1, 0);
 
