@@ -166,50 +166,23 @@ def _enums[E: StrEnum](kind: type[E], value: object, pointer: str) -> frozenset[
     return frozenset(_enum(kind, item, f"{pointer}/{index}") for index, item in enumerate(items))
 
 
-_RUST_INLINE_FLAGS = frozenset("imsux-")
-_MAX_QUANTIFIER_BOUND = 10_000
-
-
-def _parse_quantifier_brace(pattern: str, start: int) -> tuple[int, str | None]:
-    """Validate ``{m}``, ``{m,}``, or ``{m,n}`` accepted by both Python ``re`` and Rust ``regex``."""
-    n = len(pattern)
-    idx = start + 1
-    m_start = idx
-    while idx < n and pattern[idx].isdigit():
-        idx += 1
-    if idx == m_start or idx >= n:
-        return start + 1, "unescaped '{' is not a Rust-regex counted repetition ({m}, {m,}, or {m,n})"
-    low = int(pattern[m_start:idx])
-    if low > _MAX_QUANTIFIER_BOUND:
-        return idx, f"repetition bound exceeds {_MAX_QUANTIFIER_BOUND}"
-    if pattern[idx] == "}":
-        return idx + 1, None
-    if pattern[idx] != ",":
-        return start + 1, "unescaped '{' is not a Rust-regex counted repetition ({m}, {m,}, or {m,n})"
-    idx += 1
-    if idx < n and pattern[idx] == "}":
-        return idx + 1, None
-    h_start = idx
-    while idx < n and pattern[idx].isdigit():
-        idx += 1
-    if idx == h_start or idx >= n or pattern[idx] != "}":
-        return start + 1, "unescaped '{' is not a Rust-regex counted repetition ({m}, {m,}, or {m,n})"
-    high = int(pattern[h_start:idx])
-    if high > _MAX_QUANTIFIER_BOUND or high < low:
-        return idx, f"invalid repetition range {{{low},{high}}}"
-    return idx + 1, None
-
+_RUST_INLINE_FLAG_CHARS = frozenset("imsux")
+_ASCII_WHITESPACE = frozenset(" \t\n\r\v\f")
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_ASCII_GROUP_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_MAX_QUANTIFIER_BOUND = 1_000
+_MAX_NESTING_DEPTH = 128
+_MAX_EXPANSION_COST = 16_000
 
 _CLASS_OPS = frozenset({"--", "&&", "~~", "||"})
-_FORBIDDEN_CLASS_ESCAPES = {
-    "b": r"[\b] inside a character class is not supported by Rust regex",
-    "N": r"\N{...} named escapes are not supported by Rust regex",
-    "Z": r"\Z is not supported by Rust regex",
-}
-_FORBIDDEN_ESCAPES = {
-    "N": r"\N{...} named escapes are not supported by Rust regex",
-    "Z": r"\Z is not supported by Rust regex",
-}
+_CONTROL_ESCAPES = frozenset("afnrtv")
+_PERL_CLASS_ESCAPES = frozenset("dDsSwW")
+_WORD_CLASS_ESCAPES = frozenset("wW")
+_OUTSIDE_ASSERTION_ESCAPES = frozenset("AbBz")
+# ASCII punctuation accepted identically as literal escapes in Python `re` and Rust `regex` 1.x
+# (deliberately excludes `<` and `>`, which are word-boundary assertions in Rust `regex` 1.11+).
+_LITERAL_PUNCT_ESCAPES = frozenset(r"""!"#$%&'()*+,-./:;=?@[\]^_`{|}~""")
+_LITERAL_ESCAPES = _LITERAL_PUNCT_ESCAPES | _ASCII_WHITESPACE
 _FORBIDDEN_GROUP_EXT = {
     "=": "lookahead assertions are not supported by Rust regex",
     "!": "lookahead assertions are not supported by Rust regex",
@@ -219,61 +192,197 @@ _FORBIDDEN_GROUP_EXT = {
 }
 
 
-def _scan_char_class(pattern: str, start: int) -> tuple[int, str | None]:
+@dataclass(slots=True)
+class _RegexFrame:
+    extended: bool
+    alt_cost: int = 0
+    branch_cost: int = 0
+    last_atom_cost: int = 0
+
+    def total_cost(self) -> int:
+        return self.alt_cost + self.branch_cost
+
+
+def _is_ascii_digit(ch: str) -> bool:
+    return "0" <= ch <= "9"
+
+
+def _parse_quantifier_brace(pattern: str, start: int) -> tuple[int, int, str | None]:
+    """Validate ``{m}``, ``{m,}``, or ``{m,n}`` accepted by both Python ``re`` and Rust ``regex``."""
+    n = len(pattern)
+    idx = start + 1
+    m_start = idx
+    while idx < n and _is_ascii_digit(pattern[idx]):
+        idx += 1
+    if idx == m_start or idx >= n:
+        return start + 1, 1, "unescaped '{' is not a Rust-regex counted repetition ({m}, {m,}, or {m,n})"
+    low = int(pattern[m_start:idx])
+    if low > _MAX_QUANTIFIER_BOUND:
+        return idx, 1, f"repetition bound exceeds {_MAX_QUANTIFIER_BOUND}"
+    if pattern[idx] == "}":
+        return idx + 1, max(low, 1), None
+    if pattern[idx] != ",":
+        return start + 1, 1, "unescaped '{' is not a Rust-regex counted repetition ({m}, {m,}, or {m,n})"
+    idx += 1
+    if idx < n and pattern[idx] == "}":
+        return idx + 1, max(low, 1) + 1, None
+    h_start = idx
+    while idx < n and _is_ascii_digit(pattern[idx]):
+        idx += 1
+    if idx == h_start or idx >= n or pattern[idx] != "}":
+        return start + 1, 1, "unescaped '{' is not a Rust-regex counted repetition ({m}, {m,}, or {m,n})"
+    high = int(pattern[h_start:idx])
+    if high > _MAX_QUANTIFIER_BOUND or high < low:
+        return idx, 1, f"invalid repetition range {{{low},{high}}}"
+    return idx + 1, max(high, 1), None
+
+
+def _scan_hex_escape(pattern: str, i: int, width: int) -> tuple[int, int, bool, str | None]:
+    end = i + 2 + width
+    if end > len(pattern) or any(ch not in _HEX_DIGITS for ch in pattern[i + 2 : end]):
+        return i, 0, False, f"invalid \\{pattern[i + 1]} hex escape"
+    codepoint = int(pattern[i + 2 : end], 16)
+    if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+        return i, 0, False, f"invalid Unicode scalar \\{pattern[i + 1]} escape in Rust regex"
+    return end, 2, True, None
+
+
+_HEX_ESCAPE_WIDTHS = {"x": 2, "u": 4, "U": 8}
+_REJECTED_ESCAPE_MESSAGES = {
+    "<": r"escape \< diverges between Python re and Rust regex",
+    ">": r"escape \> diverges between Python re and Rust regex",
+    "N": r"\N{...} named escapes are not supported by Rust regex",
+    "Z": r"\Z is not supported by Rust regex",
+}
+
+
+def _scan_escape(pattern: str, i: int, *, in_class: bool) -> tuple[int, int, bool, str | None]:
+    """Validate a backslash escape against the confirmed Python ``re`` / Rust ``regex`` allowlist."""
+    if i + 1 >= len(pattern):
+        return i, 0, False, "trailing backslash"
+    nxt = pattern[i + 1]
+    if _is_ascii_digit(nxt):
+        return i, 0, False, "backreferences and octal escapes are not supported by Rust regex"
+    hex_width = _HEX_ESCAPE_WIDTHS.get(nxt)
+    if hex_width is not None:
+        return _scan_hex_escape(pattern, i, hex_width)
+    if nxt in _PERL_CLASS_ESCAPES:
+        return i + 2, (120 if nxt in _WORD_CLASS_ESCAPES else 40), True, None
+    if nxt in _CONTROL_ESCAPES or nxt in _LITERAL_ESCAPES:
+        return i + 2, 2, True, None
+    if not in_class and nxt in _OUTSIDE_ASSERTION_ESCAPES:
+        return i + 2, 1, False, None
+    if nxt == "b" and in_class:
+        return i, 0, False, r"[\b] inside a character class is not supported by Rust regex"
+    reason = _REJECTED_ESCAPE_MESSAGES.get(
+        nxt, f"escape \\{nxt} is not in the confirmed Rust regex compatible subset"
+    )
+    return i, 0, False, reason
+
+
+def _scan_char_class(pattern: str, start: int, *, extended: bool) -> tuple[int, int, str | None]:
     """Scan a ``[...]`` character class from ``start`` (after ``[``) to its closing ``]``."""
     n = len(pattern)
     i = start
     class_pos = 0
+    cost = 10
     while i < n:
         ch = pattern[i]
         if ch == "\\":
-            if i + 1 >= n:
-                return i, "trailing backslash"
-            nxt = pattern[i + 1]
-            if nxt in "01234567":
-                return i, "octal escapes are not supported by Rust regex"
-            err = _FORBIDDEN_CLASS_ESCAPES.get(nxt)
+            next_i, esc_cost, _, err = _scan_escape(pattern, i, in_class=True)
             if err is not None:
-                return i, err
-            i += 2
+                return next_i, 0, err
+            cost += esc_cost
+            i = next_i
             class_pos = 2
             continue
         if ch == "]" and class_pos >= 2:
-            return i + 1, None
+            return i + 1, cost, None
+        if extended and (ch.isspace() or ch == "#"):
+            return i, 0, "unescaped whitespace or '#' inside [...] under (?x) diverges in Rust regex"
         if ch == "[":
-            return i, "unescaped '[' inside character class is not portable to Rust regex"
+            return i, 0, "unescaped '[' inside character class is not portable to Rust regex"
         if i + 1 < n and pattern[i : i + 2] in _CLASS_OPS:
-            return i, f"character class operator {pattern[i : i + 2]!r} diverges in Rust regex"
-        class_pos = 1 if (class_pos == 0 and ch == "^") else 2
+            return i, 0, f"character class operator {pattern[i : i + 2]!r} diverges in Rust regex"
+        if class_pos == 0 and ch == "^":
+            class_pos = 1
+            cost += 20
+        else:
+            class_pos = 2
+            cost += 2
         i += 1
-    return n, "unterminated character class"
+    return n, 0, "unterminated character class"
 
 
-def _scan_inline_flags(pattern: str, start: int, extended_stack: list[bool]) -> tuple[int, str | None]:
-    """Scan ``(?flags)`` or ``(?flags:...)`` starting at the first flag char."""
+def _parse_flag_tokens(pattern: str, start: int, base_ext: bool) -> tuple[int, bool, bool, str | None]:
+    """Parse inline flag characters up to ``)`` or ``:``; returns ``(end_idx, new_ext, seen_dash, err)``."""
     n = len(pattern)
     j = start
-    negated = False
-    new_ext = extended_stack[-1]
+    seen_flags: set[str] = set()
+    seen_dash = False
+    flags_after_dash = 0
+    new_ext = base_ext
     while j < n and pattern[j] not in {")", ":"}:
         flag = pattern[j]
-        if flag not in _RUST_INLINE_FLAGS:
-            return j, f"inline regex flag {flag!r} is not supported by Rust regex"
         if flag == "-":
-            negated = True
-        elif flag == "x":
-            new_ext = not negated
+            if seen_dash:
+                return (
+                    j,
+                    new_ext,
+                    seen_dash,
+                    "repeated '-' in inline regex flags is not supported by Rust regex",
+                )
+            seen_dash = True
+        elif flag not in _RUST_INLINE_FLAG_CHARS:
+            return j, new_ext, seen_dash, f"inline regex flag {flag!r} is not supported by Rust regex"
+        elif seen_dash and flag == "u":
+            return (
+                j,
+                new_ext,
+                seen_dash,
+                "disabling Unicode flag (?-u) is not supported consistently in Rust regex",
+            )
+        elif flag in seen_flags:
+            return (
+                j,
+                new_ext,
+                seen_dash,
+                f"duplicate inline regex flag {flag!r} is not supported by Rust regex",
+            )
+        else:
+            seen_flags.add(flag)
+            flags_after_dash += int(seen_dash)
+            if flag == "x":
+                new_ext = not seen_dash
         j += 1
     if j >= n:
-        return j, "unterminated inline flags"
+        return j, new_ext, seen_dash, "unterminated inline flags"
+    if not seen_flags:
+        return j, new_ext, seen_dash, "empty inline regex flags are not supported by Rust regex"
+    if seen_dash and flags_after_dash == 0:
+        return j, new_ext, seen_dash, "dangling '-' in inline regex flags is not supported by Rust regex"
+    return j, new_ext, seen_dash, None
+
+
+def _scan_inline_flags(pattern: str, start: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
+    """Scan ``(?flags)`` or ``(?flags:...)`` starting at the first flag char."""
+    j, new_ext, seen_dash, err = _parse_flag_tokens(pattern, start, frames[-1].extended)
+    if err is not None:
+        return j, err
     if pattern[j] == ")":
-        extended_stack[-1] = new_ext
+        if seen_dash:
+            return j, "negated global inline flags are not portable between Python re and Rust regex"
+        frames[-1].extended = new_ext
+        frames[-1].branch_cost += 1
+        frames[-1].last_atom_cost = 0
     else:
-        extended_stack.append(new_ext)
+        if len(frames) >= _MAX_NESTING_DEPTH:
+            return j, f"regex group nesting depth exceeds {_MAX_NESTING_DEPTH}"
+        frames.append(_RegexFrame(extended=new_ext))
     return j + 1, None
 
 
-def _scan_named_group(pattern: str, start: int, extended_stack: list[bool]) -> tuple[int, str | None]:
+def _scan_named_group(pattern: str, start: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
     """Scan ``(?P...)`` starting right after ``(?P``."""
     if start >= len(pattern):
         return start, "unsupported (?P...) group extension"
@@ -284,11 +393,16 @@ def _scan_named_group(pattern: str, start: int, extended_stack: list[bool]) -> t
     end_name = pattern.find(">", start + 1)
     if end_name == -1:
         return start, "unterminated named group"
-    extended_stack.append(extended_stack[-1])
+    group_name = pattern[start + 1 : end_name]
+    if _ASCII_GROUP_NAME_RE.fullmatch(group_name) is None:
+        return start, "named group identifier must be an ASCII identifier for Rust regex parity"
+    if len(frames) >= _MAX_NESTING_DEPTH:
+        return start, f"regex group nesting depth exceeds {_MAX_NESTING_DEPTH}"
+    frames.append(_RegexFrame(extended=frames[-1].extended))
     return end_name + 1, None
 
 
-def _scan_group_ext(pattern: str, start: int, extended_stack: list[bool]) -> tuple[int, str | None]:
+def _scan_group_ext(pattern: str, start: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
     """Scan ``(?...)`` starting at ``start`` (at the char right after ``(?``)."""
     n = len(pattern)
     if start >= n:
@@ -299,84 +413,137 @@ def _scan_group_ext(pattern: str, start: int, extended_stack: list[bool]) -> tup
     if ext == "<" and start + 1 < n and pattern[start + 1] in {"=", "!"}:
         return start, "lookbehind assertions are not supported by Rust regex"
     if ext == "P":
-        return _scan_named_group(pattern, start + 1, extended_stack)
+        return _scan_named_group(pattern, start + 1, frames)
     if ext == ":":
-        extended_stack.append(extended_stack[-1])
+        if len(frames) >= _MAX_NESTING_DEPTH:
+            return start, f"regex group nesting depth exceeds {_MAX_NESTING_DEPTH}"
+        frames.append(_RegexFrame(extended=frames[-1].extended))
         return start + 1, None
-    return _scan_inline_flags(pattern, start, extended_stack)
+    return _scan_inline_flags(pattern, start, frames)
 
 
-def _scan_escape(pattern: str, i: int) -> tuple[int, str | None]:
-    if i + 1 >= len(pattern):
-        return i, "trailing backslash"
-    nxt = pattern[i + 1]
-    if nxt.isdigit():
-        return i, "backreferences and octal escapes are not supported by Rust regex"
-    err = _FORBIDDEN_ESCAPES.get(nxt)
-    return (i, err) if err is not None else (i + 2, None)
-
-
-def _scan_quantifier(pattern: str, i: int) -> tuple[int, str | None]:
+def _scan_quantifier(pattern: str, i: int, frame: _RegexFrame) -> tuple[int, str | None]:
+    if frame.last_atom_cost == 0:
+        return i, "quantifier has no quantifiable expression"
     n = len(pattern)
     ch = pattern[i]
     if ch == "{":
-        after, err = _parse_quantifier_brace(pattern, i)
+        after, mult, err = _parse_quantifier_brace(pattern, i)
         if err is not None:
             return after, err
         if after < n and pattern[after] == "+":
             return after, "possessive counted quantifier {m,n}+ is not supported by Rust regex"
-        return after, None
-    if i + 1 < n and pattern[i + 1] == "+":
-        return i, f"possessive quantifier {ch}+ is not supported by Rust regex"
-    return i + 1, None
+        if after < n and pattern[after] == "?":
+            after += 1
+        frame.branch_cost += frame.last_atom_cost * (mult - 1)
+    else:
+        after = i + 1
+        if after < n and pattern[after] == "+":
+            return i, f"possessive quantifier {ch}+ is not supported by Rust regex"
+        if after < n and pattern[after] == "?":
+            after += 1
+        frame.branch_cost += 2
+    frame.last_atom_cost = 0
+    if frame.total_cost() > _MAX_EXPANSION_COST:
+        return after, f"regex complexity exceeds {_MAX_EXPANSION_COST}"
+    return after, None
 
 
-def _scan_atom(pattern: str, i: int, extended_stack: list[bool]) -> tuple[int, str | None]:
-    n = len(pattern)
+def _record_atom_cost(frame: _RegexFrame, cost: int, *, quantifiable: bool) -> str | None:
+    frame.branch_cost += cost
+    frame.last_atom_cost = cost if quantifiable else 0
+    if frame.total_cost() > _MAX_EXPANSION_COST:
+        return f"regex complexity exceeds {_MAX_EXPANSION_COST}"
+    return None
+
+
+def _scan_extended_trivia(pattern: str, i: int) -> tuple[int, str | None] | None:
     ch = pattern[i]
-    if extended_stack[-1] and ch == "#":
+    if ch == "#":
         nl = pattern.find("\n", i + 1)
-        return (n if nl == -1 else nl + 1), None
-    if ch == "\\":
-        return _scan_escape(pattern, i)
-    if ch == "[":
-        return _scan_char_class(pattern, i + 1)
+        return (len(pattern) if nl == -1 else nl + 1), None
+    if ch in _ASCII_WHITESPACE:
+        return i + 1, None
+    if ch.isspace():
+        return i, "non-ASCII whitespace under (?x) diverges between Python re and Rust regex"
+    return None
+
+
+def _scan_group_delim(pattern: str, i: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
+    ch = pattern[i]
     if ch == "(":
-        if i + 1 < n and pattern[i + 1] == "?":
-            return _scan_group_ext(pattern, i + 2, extended_stack)
-        extended_stack.append(extended_stack[-1])
+        if i + 1 < len(pattern) and pattern[i + 1] == "?":
+            return _scan_group_ext(pattern, i + 2, frames)
+        if len(frames) >= _MAX_NESTING_DEPTH:
+            return i, f"regex group nesting depth exceeds {_MAX_NESTING_DEPTH}"
+        frames.append(_RegexFrame(extended=frames[-1].extended))
         return i + 1, None
-    if ch == ")":
-        if len(extended_stack) > 1:
-            extended_stack.pop()
-        return i + 1, None
+    if len(frames) <= 1:
+        return i, "unbalanced closing ')'"
+    closed = frames.pop()
+    return i + 1, _record_atom_cost(frames[-1], max(1, closed.total_cost()), quantifiable=True)
+
+
+def _scan_atom(pattern: str, i: int, frames: list[_RegexFrame]) -> tuple[int, str | None]:
+    frame = frames[-1]
+    if frame.extended:
+        trivia = _scan_extended_trivia(pattern, i)
+        if trivia is not None:
+            return trivia
+    ch = pattern[i]
+    if ch == "\\":
+        next_i, cost, quantifiable, err = _scan_escape(pattern, i, in_class=False)
+        return next_i, (err or _record_atom_cost(frame, cost, quantifiable=quantifiable))
+    if ch == "[":
+        next_i, cost, err = _scan_char_class(pattern, i + 1, extended=frame.extended)
+        return next_i, (err or _record_atom_cost(frame, cost, quantifiable=True))
+    if ch in {"(", ")"}:
+        return _scan_group_delim(pattern, i, frames)
+    if ch == "|":
+        frame.alt_cost += frame.branch_cost + 1
+        frame.branch_cost = 0
+        frame.last_atom_cost = 0
+        err = (
+            f"regex complexity exceeds {_MAX_EXPANSION_COST}"
+            if frame.total_cost() > _MAX_EXPANSION_COST
+            else None
+        )
+        return i + 1, err
     if ch in {"*", "+", "?", "{"}:
-        return _scan_quantifier(pattern, i)
-    return i + 1, None
+        return _scan_quantifier(pattern, i, frame)
+    quantifiable = ch not in {"^", "$"}
+    cost = 1 if not quantifiable else (10 if ch == "." else 2)
+    return i + 1, _record_atom_cost(frame, cost, quantifiable=quantifiable)
 
 
 def _rust_regex_incompatibility(pattern: str) -> str | None:
-    """Return a reason if ``pattern`` uses Python-only regex syntax rejected or altered by Rust ``regex``."""
+    """Return a reason if ``pattern`` falls outside the confirmed Python ``re`` / Rust ``regex`` subset."""
     i = 0
     n = len(pattern)
-    extended_stack = [False]
+    frames = [_RegexFrame(extended=False)]
     while i < n:
-        i, err = _scan_atom(pattern, i, extended_stack)
+        i, err = _scan_atom(pattern, i, frames)
         if err is not None:
             return err
+    if len(frames) != 1:
+        return "unclosed group '('"
     return None
 
 
 def validate_command_regex(pattern: str, pointer: str, *, index: int | None = None) -> None:
-    """Validate that ``pattern`` compiles in Python ``re`` and uses only Rust ``regex``-supported syntax."""
+    """Validate that ``pattern`` compiles in Python ``re`` and lies in the confirmed Rust ``regex`` subset."""
     extra: dict[str, str | int] = {} if index is None else {"index": index}
+    try:
+        pattern.encode("utf-8")
+    except UnicodeEncodeError as error:
+        _fail(pointer, "regex is not valid UTF-8", error=str(error), **extra)
+    incompatibility = _rust_regex_incompatibility(pattern)
+    if incompatibility is not None:
+        _fail(pointer, "regex is not supported by Rust regex engine", error=incompatibility, **extra)
     try:
         re.compile(pattern)
     except re.error as error:
         _fail(pointer, "regex does not compile", error=str(error), **extra)
-    incompatibility = _rust_regex_incompatibility(pattern)
-    if incompatibility is not None:
-        _fail(pointer, "regex is not supported by Rust regex engine", error=incompatibility, **extra)
 
 
 def _regexes(value: object, pointer: str) -> tuple[str, ...]:

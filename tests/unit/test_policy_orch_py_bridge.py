@@ -9,6 +9,7 @@ import json
 import sys
 import tomllib
 from collections.abc import Iterable, Mapping
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -79,7 +80,7 @@ from planner.modules.policy.domain.calls import (
     RunCommand,
     WebAccess,
 )
-from planner.modules.policy.domain.commands import CommandMode, CommandPolicy
+from planner.modules.policy.domain.commands import CommandMode, CommandPolicy, CommandsLayer
 from planner.modules.policy.domain.network import NetworkLayer, NetworkMode
 from planner.modules.policy.domain.operations import (
     AccessCapability,
@@ -90,7 +91,12 @@ from planner.modules.policy.domain.operations import (
     StaticPathFacts,
     TaskAuthority,
 )
-from planner.modules.policy.domain.orch_bridge import _base_cwd, evaluate_host_policy_raw
+from planner.modules.policy.domain.orch_bridge import (
+    _base_cwd,
+    evaluate_host_policy_raw,
+    permission_layer_to_orch_wire,
+    permission_set_to_orch_wire,
+)
 from planner.modules.policy.domain.paths import PathRule, ScopeRoots
 from planner.modules.policy.domain.permission_set import PermissionLayer
 from planner.modules.policy.domain.profiles import (
@@ -2439,6 +2445,114 @@ def test_m3_path_facts_port_parity_fail_closed_and_base_cwd() -> None:
         assert isinstance(d_rm_variant, Deny)
 
 
+def _assert_m4_pattern_pair(
+    raw_ws_base: Mapping[str, Any],
+    ws_perms: policy_public.PermissionSet,
+    bad_pat: str,
+    control_pat: str,
+    field_name: str,
+) -> None:
+    roots = _sample_roots()
+    facts = StaticPathFacts(home=roots.home)
+    authority = _sample_authority()
+    mode = EnforcementMode.AGENT_UNATTENDED if field_name == "deny_patterns" else EnforcementMode.INTERACTIVE
+
+    # 1. Rejected in parse_profile
+    bad_prof = deepcopy(dict(raw_ws_base))
+    bad_prof["commands"][field_name] = [bad_pat]
+    with pytest.raises(ValidationFailed) as prof_err:
+        parse_profile(bad_prof)
+    assert prof_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    # 2. Rejected in task layer
+    with pytest.raises(ValidationFailed) as task_err:
+        parse_layer({"commands": {field_name: [bad_pat]}}, source="task")
+    assert task_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    # 3. Rejected in PermissionSetView document parsing
+    bad_view = view_document(ws_perms)
+    cast("dict[str, Any]", bad_view["commands"])[field_name] = [bad_pat]
+    with pytest.raises(ValidationFailed) as view_err:
+        permission_set_from_document(bad_view)
+    assert view_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    # 4. Rejected in direct orch_bridge wire serialization (PermissionSet & PermissionLayer)
+    direct_bad_cmd = CommandPolicy(
+        mode=CommandMode.DENYLIST,
+        allow=(),
+        deny_patterns=(bad_pat,) if field_name == "deny_patterns" else (),
+        ask_patterns=(bad_pat,) if field_name == "ask_patterns" else (),
+        inline_interpreters=frozenset(),
+        trust_inline_interpreters=False,
+    )
+    direct_bad_perms = policy_public.PermissionSet(
+        fs_read=ws_perms.fs_read,
+        fs_write=ws_perms.fs_write,
+        commands=direct_bad_cmd,
+        network=ws_perms.network,
+        tools=ws_perms.tools,
+        operations=ws_perms.operations,
+        external_effects=ws_perms.external_effects,
+        effects_need_approval=ws_perms.effects_need_approval,
+        allowed_isolation=ws_perms.allowed_isolation,
+        sources=ws_perms.sources,
+    )
+    with pytest.raises(ValidationFailed) as wire_set_err:
+        permission_set_to_orch_wire(direct_bad_perms)
+    assert wire_set_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    with pytest.raises(ValidationFailed) as wire_call_err:
+        policy_public.check_tool_call(
+            direct_bad_perms,
+            RunCommand("echo hello", "/repo"),
+            roots=roots,
+            facts=facts,
+            authority=authority,
+            mode=mode,
+        )
+    assert wire_call_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    direct_bad_layer = PermissionLayer(
+        source="task",
+        commands=CommandsLayer(
+            deny_patterns=(bad_pat,) if field_name == "deny_patterns" else (),
+            ask_patterns=(bad_pat,) if field_name == "ask_patterns" else (),
+        ),
+    )
+    with pytest.raises(ValidationFailed) as wire_layer_err:
+        permission_layer_to_orch_wire(direct_bad_layer)
+    assert wire_layer_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    # 5. Equivalent compatible control pattern is accepted and enforces Deny/Ask in native Rust
+    ok_prof_doc = deepcopy(dict(raw_ws_base))
+    ok_prof_doc["commands"]["deny_patterns"] = [control_pat] if field_name == "deny_patterns" else []
+    ok_prof_doc["commands"]["ask_patterns"] = [control_pat] if field_name == "ask_patterns" else []
+    ok_prof = parse_profile(ok_prof_doc)
+    d_prof = policy_public.check_tool_call(
+        ok_prof.permissions,
+        RunCommand("echo hello", "/repo"),
+        roots=roots,
+        facts=facts,
+        authority=authority,
+        mode=mode,
+    )
+    ok_layer = parse_layer({"commands": {field_name: [control_pat]}}, source="task")
+    d_layer = policy_public.check_tool_call(
+        policy_public.narrow(ws_perms, ok_layer),
+        RunCommand("echo hello", "/repo"),
+        roots=roots,
+        facts=facts,
+        authority=authority,
+        mode=mode,
+    )
+    for decision in (d_prof, d_layer):
+        if field_name == "deny_patterns":
+            assert isinstance(decision, Deny)
+            assert decision.code == "command_denied"
+        else:
+            assert isinstance(decision, Ask)
+
+
 def test_m4_regex_dialect_validation_for_profiles_and_layers() -> None:
     ws_perms = builtin_profiles()["workspace-contained"].permissions
     roots = _sample_roots()
@@ -2474,7 +2588,7 @@ def test_m4_regex_dialect_validation_for_profiles_and_layers() -> None:
     )
     assert isinstance(d_ask, Ask)
 
-    # Unsupported Python-only regex constructs MUST fail with SCHEMA_INVALID at parse & wire boundaries.
+    # Unsupported Python-only / Rust-divergent regex constructs MUST fail with SCHEMA_INVALID.
     unsupported_patterns = (
         r"^echo(?=\s)",
         r"^echo(?!\s)",
@@ -2496,8 +2610,37 @@ def test_m4_regex_dialect_validation_for_profiles_and_layers() -> None:
         r"[\0]",
         r"[\b]",
         r"[a[b]",
+        r"[a--b]",
+        r"[a&&b]",
+        r"[a~~b]",
+        r"[a||b]",
         r"a{,3}",
         r"{foo}",
+        # R2 M4 defect class: duplicate/conflicting/dangling inline flags, (?x) inside [...],
+        # non-ASCII whitespace under (?x), Rust-divergent escapes, surrogates, and NFA/nesting limits.
+        r"(?ii)^echo hello$",
+        r"(?ii:^echo hello$)",
+        r"(?-ii:^echo hello$)",
+        r"(?i-i:^echo hello$)",
+        r"(?i-:^echo hello$)",
+        r"(?-:^echo hello$)",
+        r"(?--i:^echo hello$)",
+        r"(?-u:^echo hello$)",
+        r"(?x)^echo[ ]hello$",
+        r"(?x)^echo[a b]hello$",
+        r"(?x)^echo[ #]hello$",
+        r"(?x:^echo[ ]hello$)",
+        "(?x)^echo\u00a0hello$",
+        r"\<echo\>",
+        r"[\<]",
+        r"[\>]",
+        r"\uD800",
+        "a\ud800b",
+        r"\é",
+        "(?P<\u03b1>echo)",
+        r"\w{500}",
+        r"(a{1000}){1000}",
+        "(" * 260 + "a" + ")" * 260,
     )
     for bad_pat in unsupported_patterns:
         for field_name in ("deny_patterns", "ask_patterns"):
@@ -2505,52 +2648,24 @@ def test_m4_regex_dialect_validation_for_profiles_and_layers() -> None:
                 parse_layer({"commands": {field_name: [bad_pat]}}, source="task")
             assert layer_err.value.code is ErrorCode.SCHEMA_INVALID
 
-    # Also rejected in parse_profile, permission_set_from_document, and direct orch_bridge serialization.
-    raw_ws = tomllib.loads(
+    raw_ws_base = tomllib.loads(
         (_REPO_ROOT / "src/planner/modules/policy/profiles/workspace-contained.toml").read_text(
             encoding="utf-8"
         )
     )
-    raw_ws["commands"]["deny_patterns"] = [r"^echo(?=\s)"]
-    with pytest.raises(ValidationFailed) as prof_err:
-        parse_profile(raw_ws)
-    assert prof_err.value.code is ErrorCode.SCHEMA_INVALID
 
-    raw_view = view_document(ws_perms)
-    cast("dict[str, Any]", raw_view["commands"])["ask_patterns"] = [r"^echo(?=\s)"]
-    with pytest.raises(ValidationFailed) as view_err:
-        permission_set_from_document(raw_view)
-    assert view_err.value.code is ErrorCode.SCHEMA_INVALID
-
-    direct_bad = policy_public.PermissionSet(
-        fs_read=ws_perms.fs_read,
-        fs_write=ws_perms.fs_write,
-        commands=CommandPolicy(
-            mode=CommandMode.DENYLIST,
-            allow=(),
-            deny_patterns=(r"^echo(?=\s)",),
-            ask_patterns=(),
-            inline_interpreters=frozenset(),
-            trust_inline_interpreters=False,
-        ),
-        network=ws_perms.network,
-        tools=ws_perms.tools,
-        operations=ws_perms.operations,
-        external_effects=ws_perms.external_effects,
-        effects_need_approval=ws_perms.effects_need_approval,
-        allowed_isolation=ws_perms.allowed_isolation,
-        sources=ws_perms.sources,
+    # Verify both R2 M4 counterexample pairs (plus R1 lookahead and (?x) variants) across
+    # parse_profile, task parse_layer, permission_set_from_document, and direct wire serialization.
+    rejected_and_controls: tuple[tuple[str, str], ...] = (
+        (r"^echo(?=\s)", r"^echo(?:\s)"),
+        (r"(?ii)^echo hello$", r"(?i)^echo hello$"),
+        (r"(?x)^echo[ ]hello$", r"(?x)^echo\x20hello$"),
+        (r"(?x)^echo[a b]hello$", r"(?x)^echo[\ ]hello$"),
+        (r"(?x:^echo[ ]hello$)", r"(?x)^echo(?-x:[ ])hello$"),
     )
-    with pytest.raises(ValidationFailed) as wire_err:
-        policy_public.check_tool_call(
-            direct_bad,
-            RunCommand("echo hello", "/repo"),
-            roots=roots,
-            facts=facts,
-            authority=authority,
-            mode=EnforcementMode.AGENT_UNATTENDED,
-        )
-    assert wire_err.value.code is ErrorCode.SCHEMA_INVALID
+    for bad_pat, control_pat in rejected_and_controls:
+        for field_name in ("deny_patterns", "ask_patterns"):
+            _assert_m4_pattern_pair(raw_ws_base, ws_perms, bad_pat, control_pat, field_name)
 
 
 def test_m5_compound_operation_rule_render_digest_and_explain() -> None:
