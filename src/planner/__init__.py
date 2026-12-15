@@ -1,4 +1,4 @@
-"""Planner package for academici/planner."""
+"""Provider-neutral project planner control plane for ``academici/planner``."""
 
 from importlib.metadata import PackageNotFoundError, version
 
