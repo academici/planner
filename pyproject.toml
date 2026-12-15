@@ -20,6 +20,7 @@ classifiers = [
 ]
 dependencies = [
   "academici-ai-core>=0.1.0",
+  "academici-orch>=0.1.0",
   "jsonschema>=4.23,<5",
   "referencing>=0.35",
   "psycopg[binary,pool]>=3.2,<4",
@@ -37,7 +38,10 @@ exclude = ["**/tests", "**/__pycache__", "**/*.pyc"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/planner"]
-artifacts = ["src/planner/resources/**"]
+artifacts = [
+  "src/planner/resources/**",
+  "src/planner/modules/policy/profiles/*.toml",
+]
 
 [tool.hatch.build.targets.sdist]
 include = ["src/planner/**", "pyproject.toml", "README.md", "LICENSE"]

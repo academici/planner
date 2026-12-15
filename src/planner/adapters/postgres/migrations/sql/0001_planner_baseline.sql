@@ -2810,6 +2810,154 @@ GRANT SELECT,INSERT ON TABLE planner_extensions.pinned_resources TO planner_app;
 
 GRANT SELECT,INSERT,UPDATE ON TABLE planner_planning.agent_types TO planner_app;
 
+-- Policy module schema (tool intents, human/system approvals, decision audit).
+CREATE SCHEMA planner_policy;
+
+CREATE FUNCTION planner_policy.tg_approvals__append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'approvals are append-only' USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.used_at IS NOT NULL OR NEW.used_at IS NULL
+        OR (to_jsonb(NEW) - 'used_at') IS DISTINCT FROM (to_jsonb(OLD) - 'used_at') THEN
+        RAISE EXCEPTION 'approvals allow only a single used_at update' USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TABLE planner_policy.tool_intents (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    scope_id uuid NOT NULL,
+    subject_ref text NOT NULL,
+    actor_id uuid NOT NULL,
+    kind text NOT NULL,
+    normalized_args jsonb NOT NULL,
+    args_digest text NOT NULL,
+    risk text NOT NULL,
+    reason text NOT NULL,
+    state text DEFAULT 'proposed'::text NOT NULL,
+    denied_reason text,
+    receipt jsonb,
+    row_version bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_tool_intents__args_digest CHECK ((args_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_tool_intents__denied_reason CHECK ((((state = 'denied'::text) = (denied_reason IS NOT NULL)) AND ((denied_reason IS NULL) OR (denied_reason = ANY (ARRAY['not_permitted'::text, 'forbidden_args'::text, 'by_approver'::text, 'revoked'::text]))))),
+    CONSTRAINT ck_tool_intents__expiry CHECK ((expires_at > created_at)),
+    CONSTRAINT ck_tool_intents__kind CHECK ((kind = ANY (ARRAY['git_commit'::text, 'git_push'::text, 'pr_create'::text, 'message'::text, 'publish'::text, 'fs_write_external'::text]))),
+    CONSTRAINT ck_tool_intents__normalized_args CHECK ((jsonb_typeof(normalized_args) = 'object'::text)),
+    CONSTRAINT ck_tool_intents__reason CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 1000))),
+    CONSTRAINT ck_tool_intents__receipt CHECK (((receipt IS NULL) OR ((jsonb_typeof(receipt) = 'object'::text) AND (octet_length((receipt)::text) <= 16384)))),
+    CONSTRAINT ck_tool_intents__risk CHECK ((risk = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text, 'critical'::text]))),
+    CONSTRAINT ck_tool_intents__row_version CHECK ((row_version >= 1)),
+    CONSTRAINT ck_tool_intents__state CHECK ((state = ANY (ARRAY['proposed'::text, 'approved'::text, 'denied'::text, 'expired'::text, 'executing'::text, 'succeeded'::text, 'failed'::text, 'outcome_unknown'::text]))),
+    CONSTRAINT ck_tool_intents__subject_ref CHECK (((char_length(subject_ref) >= 1) AND (char_length(subject_ref) <= 200)))
+);
+
+CREATE TABLE planner_policy.approvals (
+    id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    intent_id uuid NOT NULL,
+    approver_id uuid NOT NULL,
+    decision text NOT NULL,
+    args_digest text NOT NULL,
+    single_use boolean DEFAULT true NOT NULL,
+    reason text DEFAULT ''::text NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    CONSTRAINT ck_approvals__args_digest CHECK ((args_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
+    CONSTRAINT ck_approvals__decision CHECK ((decision = ANY (ARRAY['approve'::text, 'deny'::text]))),
+    CONSTRAINT ck_approvals__expiry CHECK ((expires_at > created_at)),
+    CONSTRAINT ck_approvals__reason CHECK ((char_length(reason) <= 1000)),
+    CONSTRAINT ck_approvals__used CHECK (((used_at IS NULL) OR ((decision = 'approve'::text) AND (used_at >= created_at))))
+);
+
+CREATE TABLE planner_policy.decision_audit (
+    id uuid NOT NULL,
+    workspace_id uuid,
+    scope_id uuid NOT NULL,
+    principal_id uuid NOT NULL,
+    source text NOT NULL,
+    at timestamp with time zone NOT NULL,
+    tool text NOT NULL,
+    call_summary text NOT NULL,
+    outcome text NOT NULL,
+    code text,
+    rule text,
+    operation text,
+    recorded_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_decision_audit__call_summary CHECK ((char_length(call_summary) <= 500)),
+    CONSTRAINT ck_decision_audit__code CHECK (((code IS NULL) OR (code = ANY (ARRAY['tool_not_allowed'::text, 'path_protected'::text, 'path_outside_scope'::text, 'path_denied'::text, 'commands_disabled'::text, 'command_denied'::text, 'rm_outside_write_scope'::text, 'operation_denied'::text, 'requires_intent'::text, 'requires_task_authority'::text, 'capability_not_granted'::text, 'network_denied'::text, 'approval_unavailable_unattended'::text])))),
+    CONSTRAINT ck_decision_audit__deny_code CHECK (((outcome = 'deny'::text) = (code IS NOT NULL))),
+    CONSTRAINT ck_decision_audit__operation CHECK (((operation IS NULL) OR (operation = ANY (ARRAY['modify_write_set'::text, 'modify_outside_write_set'::text, 'delete_tracked'::text, 'delete_own_untracked'::text, 'delete_foreign_untracked'::text, 'modify_git_dir'::text, 'git_discard'::text, 'git_push'::text, 'git_force_push'::text, 'forge_write'::text, 'release_publish'::text, 'secrets_access'::text, 'docker_socket'::text, 'external_services'::text])))),
+    CONSTRAINT ck_decision_audit__outcome CHECK ((outcome = ANY (ARRAY['allow'::text, 'ask'::text, 'deny'::text, 'warn'::text]))),
+    CONSTRAINT ck_decision_audit__source CHECK ((source = ANY (ARRAY['hook'::text, 'worker'::text]))),
+    CONSTRAINT ck_decision_audit__tool CHECK (((char_length(tool) >= 1) AND (char_length(tool) <= 200)))
+);
+
+ALTER TABLE ONLY planner_policy.approvals
+    ADD CONSTRAINT approvals_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_policy.decision_audit
+    ADD CONSTRAINT decision_audit_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_policy.tool_intents
+    ADD CONSTRAINT tool_intents_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_policy.tool_intents
+    ADD CONSTRAINT uq_tool_intents__workspace_id_id UNIQUE (workspace_id, id);
+
+ALTER TABLE ONLY planner_policy.tool_intents
+    ADD CONSTRAINT fk_tool_intents__workspaces FOREIGN KEY (workspace_id) REFERENCES planner_workspace.workspaces(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_policy.tool_intents
+    ADD CONSTRAINT fk_tool_intents__scopes FOREIGN KEY (scope_id) REFERENCES planner_core.scopes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_policy.tool_intents
+    ADD CONSTRAINT fk_tool_intents__principals FOREIGN KEY (actor_id) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_policy.approvals
+    ADD CONSTRAINT fk_approvals__tool_intents FOREIGN KEY (workspace_id, intent_id) REFERENCES planner_policy.tool_intents(workspace_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_policy.decision_audit
+    ADD CONSTRAINT fk_decision_audit__scopes FOREIGN KEY (scope_id) REFERENCES planner_core.scopes(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_policy.decision_audit
+    ADD CONSTRAINT fk_decision_audit__principals FOREIGN KEY (principal_id) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
+
+CREATE INDEX ix_approvals__intent_id_created_at ON planner_policy.approvals USING btree (intent_id, created_at);
+
+CREATE INDEX ix_decision_audit__at ON planner_policy.decision_audit USING btree (at);
+
+CREATE INDEX ix_decision_audit__scope_id_at ON planner_policy.decision_audit USING btree (scope_id, at);
+
+CREATE INDEX ix_decision_audit__scope_id_operation ON planner_policy.decision_audit USING btree (scope_id, operation) WHERE (operation IS NOT NULL);
+
+CREATE INDEX ix_tool_intents__expires_at_open ON planner_policy.tool_intents USING btree (expires_at) WHERE (state = ANY (ARRAY['proposed'::text, 'approved'::text]));
+
+CREATE INDEX ix_tool_intents__scope_id_state ON planner_policy.tool_intents USING btree (scope_id, state);
+
+CREATE INDEX ix_tool_intents__workspace_id_created_at ON planner_policy.tool_intents USING btree (workspace_id, created_at, id);
+
+CREATE UNIQUE INDEX uq_tool_intents__scope_id_kind_args_digest_active ON planner_policy.tool_intents USING btree (scope_id, kind, args_digest) WHERE (state = ANY (ARRAY['proposed'::text, 'approved'::text, 'executing'::text]));
+
+CREATE TRIGGER tg_approvals__append_only BEFORE DELETE OR UPDATE ON planner_policy.approvals FOR EACH ROW EXECUTE FUNCTION planner_policy.tg_approvals__append_only();
+
+GRANT USAGE ON SCHEMA planner_policy TO planner_app;
+
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_policy.approvals TO planner_app;
+
+GRANT SELECT,INSERT ON TABLE planner_policy.decision_audit TO planner_app;
+
+GRANT SELECT,INSERT,UPDATE ON TABLE planner_policy.tool_intents TO planner_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA planner_policy GRANT SELECT,INSERT ON TABLES TO planner_app;
+
 -- Initial values for the configuration generation and primary artifact backend.
 INSERT INTO planner_config.generation (id, value) VALUES (1, 0);
 
