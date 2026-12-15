@@ -148,9 +148,11 @@ def run_finished_note(event: EventEnvelope, ctx: SubscriberContext, uow: UnitOfW
     summary = get_run_summary(uow, run_id)
     project_id = ProjectId(UUID(str(summary["project_id"])))
     flag = _notes(ctx, project_id).run_finished
-    if flag == "off" or (flag == "failed_only" and summary["status"] == "succeeded"):
+    if flag == "off" or (flag == "failed_only" and summary["status"] in ("completed", "succeeded")):
         return
     view = build_run_view(uow, run_id, summary=summary)
+    raw_revision_id = summary.get("revision_id")
+    revision_id = UUID(str(raw_revision_id)) if raw_revision_id is not None else None
     _queue(
         event,
         ctx,
@@ -158,7 +160,7 @@ def run_finished_note(event: EventEnvelope, ctx: SubscriberContext, uow: UnitOfW
         kind=kind,
         project_id=project_id,
         alias=view.alias,
-        revision_id=UUID(str(summary["revision_id"])),
+        revision_id=revision_id,
         run_id=run_id,
         render=lambda fields: render_run_report(view, variant="summary", provenance=fields),
     )

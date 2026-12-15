@@ -2,21 +2,41 @@
 
 from __future__ import annotations
 
-from planner.kernel.ids import AttemptId, TaskId
+from planner.kernel.ids import AttemptId, RunId, TaskId
 from planner.kernel.json_types import JsonObject
 from planner.kernel.ports_uow import UnitOfWork
 from planner.modules.execution.public import (
     AttemptRepository,
+    AttemptState,
     CheckExecutionRepository,
     RunRepository,
     RunTaskRepository,
+    TaskStatus,
 )
+
+
+def get_task_run_context(uow: UnitOfWork, run_id: RunId, task_id: TaskId) -> JsonObject:
+    run = uow.repo(RunRepository).get(run_id)
+    task = uow.repo(RunTaskRepository).get(task_id)
+    return {
+        "run_id": str(run.id),
+        "project_id": str(run.project_id),
+        "workspace_id": str(run.workspace_id),
+        "task_id": str(task.id),
+        "task_status": task.status.value,
+        "current_attempt_id": None if task.current_attempt_id is None else str(task.current_attempt_id),
+    }
 
 
 def get_attempt_summary(uow: UnitOfWork, attempt_id: AttemptId) -> JsonObject:
     attempt = uow.repo(AttemptRepository).get(attempt_id)
     task = uow.repo(RunTaskRepository).get(attempt.task_id)
     run = uow.repo(RunRepository).get(attempt.run_id)
+    accepted = (
+        task.status is TaskStatus.ACCEPTED
+        and task.current_attempt_id == attempt.id
+        and attempt.state is AttemptState.SUCCEEDED
+    )
     return {
         "attempt_id": str(attempt.id),
         "run_id": str(attempt.run_id),
@@ -25,6 +45,10 @@ def get_attempt_summary(uow: UnitOfWork, attempt_id: AttemptId) -> JsonObject:
         "workspace_id": str(run.workspace_id),
         "attempt_no": attempt.attempt_no,
         "state": attempt.state.value,
+        "accepted": accepted,
+        "current_attempt_id": None if task.current_attempt_id is None else str(task.current_attempt_id),
+        "output_digest": attempt.output_digest,
+        "task_output_digest": task.output_digest,
         "task_kind": task.kind.value,
         "task_status": task.status.value,
         "work_kind": task.work_kind,
@@ -75,4 +99,9 @@ def list_task_attempts_for_learning(uow: UnitOfWork, task_id: TaskId) -> tuple[J
         key = str(s.attempt_id)
         if key not in seen:
             seen[key] = get_attempt_summary(uow, s.attempt_id)
+    task = uow.repo(RunTaskRepository).get(task_id)
+    if task.current_attempt_id is not None:
+        key = str(task.current_attempt_id)
+        if key not in seen:
+            seen[key] = get_attempt_summary(uow, task.current_attempt_id)
     return tuple(seen.values())

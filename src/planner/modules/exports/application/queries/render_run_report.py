@@ -83,9 +83,15 @@ def _step(row: JsonObject) -> StepUsage:
 def build_run_view(uow: UnitOfWork, run_id: RunId, *, summary: JsonObject | None = None) -> RunReportData:
     summary = get_run_summary(uow, run_id) if summary is None else summary
     report = get_run_export_metrics(uow, run_id)
-    spec = planning.get_revision_specification(uow, RevisionId(UUID(str(summary["revision_id"]))))
+    raw_revision_id = summary.get("revision_id")
+    if raw_revision_id is not None:
+        spec = planning.get_revision_specification(uow, RevisionId(UUID(str(raw_revision_id))))
+        titles = {item.key: item.title for item in (*spec.phases, *spec.items, *spec.units)}
+        title = spec.title
+    else:
+        titles = {}
+        title = str(summary.get("title") or summary.get("plan_alias") or f"Run {run_id.hex[:8]}")
     project = workspace.get_project(uow, ProjectId(UUID(str(summary["project_id"]))))
-    titles = {item.key: item.title for item in (*spec.phases, *spec.items, *spec.units)}
     tasks = sorted(
         _objects(report.get("tasks")), key=lambda task: (str(task["display_key"]), str(task["task_id"]))
     )
@@ -94,7 +100,7 @@ def build_run_view(uow: UnitOfWork, run_id: RunId, *, summary: JsonObject | None
         alias=str(summary["plan_alias"]),
         revision_no=int(str(summary["revision_no"])),
         status=str(summary["status"]),
-        title=spec.title,
+        title=title,
         project=project.title,
         stop_code=str(summary["stop_code"]) if summary.get("stop_code") else None,
         started_at=_timestamp(summary.get("started_at")),
