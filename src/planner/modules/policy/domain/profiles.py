@@ -308,6 +308,20 @@ def _scan_escape(pattern: str, i: int, *, in_class: bool) -> tuple[int, int, boo
     return i, 0, False, reason
 
 
+def _char_class_syntax_error(pattern: str, i: int, *, extended: bool, class_pos: int) -> str | None:
+    ch = pattern[i]
+    n = len(pattern)
+    if extended and (ch.isspace() or ch == "#"):
+        return "unescaped whitespace or '#' inside [...] under (?x) diverges in Rust regex"
+    if ch == "[":
+        return "unescaped '[' inside character class is not portable to Rust regex"
+    if i + 1 < n and pattern[i : i + 2] in _CLASS_OPS:
+        return f"character class operator {pattern[i : i + 2]!r} diverges in Rust regex"
+    if class_pos < 2 and ch == "]" and i + 2 < n and pattern[i + 1] == "-" and pattern[i + 2] != "]":
+        return "unescaped leading ']' followed by '-' in [...] diverges in Rust regex"
+    return None
+
+
 def _scan_char_class(pattern: str, start: int, *, extended: bool) -> tuple[int, int, int, str | None]:
     """Scan ``[...]`` from ``start`` (after ``[``); return ``(next_i, cost, ast_depth, err)``."""
     n = len(pattern)
@@ -326,24 +340,19 @@ def _scan_char_class(pattern: str, start: int, *, extended: bool) -> tuple[int, 
                 return next_i, 0, 0, err
             cost += esc_cost
             is_single = esc_kind not in _PERL_CLASS_ESCAPES
-            if range_pending and is_single:
-                range_pending = False
-                last_was_single_char = False
-            else:
-                range_pending = False
-                item_count += 1
-                last_was_single_char = is_single
+            if range_pending and not is_single:
+                return i, 0, 0, "character class range cannot end with a shorthand class escape"
+            item_count += 0 if range_pending else 1
+            last_was_single_char = False if range_pending else is_single
+            range_pending = False
             i = next_i
             class_pos = 2
             continue
         if ch == "]" and class_pos >= 2:
             return i + 1, cost, (2 if item_count >= 2 else 1), None
-        if extended and (ch.isspace() or ch == "#"):
-            return i, 0, 0, "unescaped whitespace or '#' inside [...] under (?x) diverges in Rust regex"
-        if ch == "[":
-            return i, 0, 0, "unescaped '[' inside character class is not portable to Rust regex"
-        if i + 1 < n and pattern[i : i + 2] in _CLASS_OPS:
-            return i, 0, 0, f"character class operator {pattern[i : i + 2]!r} diverges in Rust regex"
+        err = _char_class_syntax_error(pattern, i, extended=extended, class_pos=class_pos)
+        if err is not None:
+            return i, 0, 0, err
         if class_pos == 0 and ch == "^":
             class_pos = 1
             cost += 20
@@ -353,14 +362,12 @@ def _scan_char_class(pattern: str, start: int, *, extended: bool) -> tuple[int, 
             range_pending = True
             last_was_single_char = False
         else:
+            leading_rbracket = class_pos < 2 and ch == "]"
             class_pos = 2
             cost += 2
-            if range_pending:
-                range_pending = False
-                last_was_single_char = False
-            else:
-                item_count += 1
-                last_was_single_char = True
+            item_count += 0 if range_pending else 1
+            last_was_single_char = not (range_pending or leading_rbracket)
+            range_pending = False
         i += 1
     return n, 0, 0, "unterminated character class"
 
