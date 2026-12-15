@@ -41,6 +41,7 @@ from planner.kernel.ids import (
 )
 from planner.kernel.json_types import JsonObject
 from planner.kernel.ports_uow import RequestMeta, Surface, UnitOfWork
+from planner.kernel.scopes import ScopeKind, ScopeRef
 from planner.modules.access.public import (
     RbacAuthorizer,
     TokenPepperSource,
@@ -52,10 +53,12 @@ from planner.modules.access.public import (
     revoke_assignment_tokens,
     worker_credential_current,
 )
+from planner.modules.artifacts import public as artifacts
 from planner.modules.context.public import (
     BlockType,
     BudgetClass,
     DraftBlockInput,
+    ManifestState,
     PhaseBSubmission,
     StoredContextManifest,
     assemble_context_draft,
@@ -96,6 +99,7 @@ from planner.modules.execution.public import (
     thaw_json,
 )
 from planner.modules.workspace import public as workspace
+from planner.platform.config.store import ConfigStore, ScopeTree
 
 __all__ = ["build_worker_routes"]
 
@@ -1472,6 +1476,210 @@ async def _release_assignment(app: App, request: Request) -> Response:
     return JSONResponse(payload, status_code=200, headers=headers)
 
 
+def _publish_staged_prompt(
+    app: App,
+    uow: UnitOfWork,
+    *,
+    basis: AuthBasis,
+    meta: RequestMeta,
+    manifest: StoredContextManifest,
+    prompt_blob: Mapping[str, Any],
+    rendered_prompt_digest: str,
+    now: datetime,
+) -> tuple[FileVersionId, str]:
+    staged = artifacts.consume_staged_blob(
+        uow,
+        ref=dict(prompt_blob),
+        workspace_id=manifest.workspace_id,
+        request_id=meta.request_id,
+        now=now,
+    )
+    if staged.digest.value != rendered_prompt_digest:
+        raise ValidationFailed(
+            ErrorCode.BLOB_DIGEST_MISMATCH,
+            "staged prompt digest differs from rendered_prompt_digest",
+            details={
+                "reason": "digest",
+                "expected": rendered_prompt_digest,
+                "actual": staged.digest.value,
+            },
+        )
+    effective_cfg = app.config.effective(
+        uow.repo(ConfigStore),
+        uow.repo(ScopeTree),
+        ScopeRef(ScopeKind.PROJECT, ScopeId(manifest.project_id)),
+    )
+    safety = artifacts.scan_staged_blob(
+        app.gateways,
+        staged,
+        "prompt.md",
+        artifacts.build_safety_rules(effective_cfg),
+        declared_media_type=staged.media_type,
+        origin=artifacts.FileOrigin.EVIDENCE,
+    )
+    default_cls = artifacts.Classification(str(effective_cfg.get("artifacts.default_classification")))
+    classification = default_cls if safety.verdict() == "ok" else artifacts.Classification.RESTRICTED
+    registered = artifacts.register_file_version(
+        uow,
+        workspace_id=manifest.workspace_id,
+        project_id=manifest.project_id,
+        title=f"Prompt for {manifest.id}",
+        origin=artifacts.FileOrigin.EVIDENCE,
+        staged=staged,
+        original_filename="prompt.md",
+        media_type=staged.media_type,
+        source=artifacts.VersionSource("generated", f"context:{manifest.id}", now),
+        classification=classification,
+        safety=safety,
+        created_by=basis.actor.principal_id,
+        ids=app.ids,
+        now=now,
+    )
+    return FileVersionId(UUID(str(registered["file_version_id"]))), staged.digest.value
+
+
+def _authorize_finalize_manifest(
+    app: App,
+    uow: UnitOfWork,
+    *,
+    basis: AuthBasis,
+    body: Mapping[str, Any],
+    manifest_id: ContextManifestId,
+    now: datetime,
+) -> tuple[StoredContextManifest, _ParsedClaim | None, UUID | None]:
+    existing = get_context_manifest(uow, manifest_id)
+    raw_claim = body.get("claim")
+    if isinstance(raw_claim, Mapping):
+        claim_map = cast("Mapping[str, Any]", raw_claim)
+        claim_assign_id = _uuid(claim_map.get("assignment_id"), "claim.assignment_id")
+        parsed_claim = _extract_claim(body, claim_assign_id)
+        assign_repo = uow.repo(AssignmentRepository)
+        assignment = assign_repo.get(claim_assign_id)
+        _check_worker_uow_access(
+            app, uow, basis, workspace_id=assignment.workspace_id, worker_id=assignment.worker_id
+        )
+        _check_claim_binding(parsed_claim, assignment)
+        lease = assign_repo.get_lease(claim_assign_id)
+        if assignment.state is not AssignmentState.ACTIVE or lease.expires_at <= now:
+            raise Conflict(
+                ErrorCode.LEASE_LOST,
+                "cannot finalize context for inactive or expired assignment",
+                details={"assignment_id": str(claim_assign_id)},
+            )
+        if existing.workspace_id != assignment.workspace_id or existing.attempt_id != assignment.attempt_id:
+            raise Conflict(
+                ErrorCode.LEASE_LOST,
+                "context manifest does not belong to the fenced assignment",
+                details={"assignment_id": str(claim_assign_id), "manifest_id": str(manifest_id)},
+            )
+    else:
+        claim_assign_id = None
+        parsed_claim = None
+        grant = basis.actor.grant
+        assert grant is not None  # noqa: S101
+        assert grant.worker_id is not None  # noqa: S101
+        _check_worker_uow_access(
+            app, uow, basis, workspace_id=existing.workspace_id, worker_id=grant.worker_id
+        )
+
+    if existing.state is ManifestState.FINAL:
+        raise PreconditionFailed(
+            ErrorCode.CONTEXT_CONFLICT,
+            "context manifest is already finalized",
+            details={"manifest_id": str(existing.id)},
+        )
+    return existing, parsed_claim, claim_assign_id
+
+
+def _build_finalize_submission(
+    app: App,
+    uow: UnitOfWork,
+    *,
+    basis: AuthBasis,
+    meta: RequestMeta,
+    existing: StoredContextManifest,
+    body: Mapping[str, Any],
+    manifest_id: ContextManifestId,
+    now: datetime,
+) -> PhaseBSubmission:
+    raw_host_rows = body["host_meta"] if "host_meta" in body else body.get("host_blocks", [])
+    if not isinstance(raw_host_rows, list):
+        raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "host_meta / host_blocks must be an array")
+    host_meta = (
+        tuple(cast("list[dict[str, Any]]", raw_host_rows))
+        if "host_meta" in body
+        else _strip_host_block_text(cast("list[dict[str, Any]]", raw_host_rows))
+    )
+    raw_facts = body["facts_meta"] if "facts_meta" in body else body.get("host_facts", {})
+    raw_selection = body["claimed_selection"] if "claimed_selection" in body else body.get("selection", {})
+    if not isinstance(raw_facts, Mapping) or not isinstance(raw_selection, Mapping):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "facts_meta/host_facts and claimed_selection/selection must be objects",
+        )
+    prompt_blob = body.get("prompt_staged_blob")
+    raw_pfv = body.get("prompt_file_version_id")
+    if prompt_blob is not None and not isinstance(prompt_blob, Mapping):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "prompt_staged_blob must be an object",
+            details={"field": "prompt_staged_blob"},
+        )
+    if (prompt_blob is None) == (raw_pfv is None):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "Exactly one of prompt_staged_blob or prompt_file_version_id is required",
+            details={"field": "prompt_staged_blob"},
+        )
+    rendered_prompt_digest = str(body.get("rendered_prompt_digest", ""))
+    draft_digest = str(body.get("draft_digest", ""))
+    estimator_id = str(body.get("estimator_id", ""))
+    expected_fin = body.get("expected_finalization_digest")
+    expected_finalization_digest = (
+        expected_fin
+        if isinstance(expected_fin, str) and expected_fin
+        else _compute_finalization_digest_from_request(
+            manifest_id=str(manifest_id),
+            estimator_id=estimator_id,
+            draft_digest=draft_digest,
+            host_meta=host_meta,
+            selection=cast("Mapping[str, Any]", raw_selection),
+            rendered_prompt_digest=rendered_prompt_digest,
+        )
+    )
+    if isinstance(prompt_blob, Mapping):
+        prompt_file_version_id, published_digest = _publish_staged_prompt(
+            app,
+            uow,
+            basis=basis,
+            meta=meta,
+            manifest=existing,
+            prompt_blob=cast("Mapping[str, Any]", prompt_blob),
+            rendered_prompt_digest=rendered_prompt_digest,
+            now=now,
+        )
+        artifact_prompt_digest = str(body.get("artifact_prompt_digest") or published_digest)
+    else:
+        prompt_file_version_id = FileVersionId(_uuid(raw_pfv, "prompt_file_version_id"))
+        artifact_prompt_digest = str(body.get("artifact_prompt_digest") or rendered_prompt_digest)
+
+    return PhaseBSubmission(
+        manifest_id=manifest_id,
+        draft_digest=draft_digest,
+        estimator_id=estimator_id,
+        host_meta=host_meta,
+        facts_meta=dict(cast("Mapping[str, Any]", raw_facts)),
+        claimed_selection=dict(cast("Mapping[str, Any]", raw_selection)),
+        rendered_prompt_digest=rendered_prompt_digest,
+        artifact_prompt_digest=artifact_prompt_digest,
+        prompt_file_version_id=prompt_file_version_id,
+        finalized_at=str(body.get("finalized_at", now.isoformat())),
+        expected_finalization_digest=expected_finalization_digest,
+        store_host_content=bool(body.get("store_host_content", False)),
+        runtime_self_loaded=tuple(cast("list[dict[str, Any]]", body.get("runtime_self_loaded", []))),
+    )
+
+
 async def _finalize_manifest(app: App, request: Request) -> Response:
     basis = request_auth_basis(request)
     require_worker_token(basis)
@@ -1484,87 +1692,30 @@ async def _finalize_manifest(app: App, request: Request) -> Response:
         )
     manifest_id = ContextManifestId(_uuid(request.path_params.get("manifest_id"), "manifest_id"))
     body = _json_body(await request.body())
+    if "manifest_id" in body and _uuid(body.get("manifest_id"), "manifest_id") != manifest_id:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "Body manifest_id does not match URL manifest_id",
+            details={"field": "manifest_id"},
+        )
 
     def _run() -> dict[str, Any]:
-        if "manifest_id" in body:
-            body_mid = _uuid(body.get("manifest_id"), "manifest_id")
-            if body_mid != manifest_id:
-                raise ValidationFailed(
-                    ErrorCode.SCHEMA_INVALID,
-                    "Body manifest_id does not match URL manifest_id",
-                    details={"field": "manifest_id"},
-                )
-        raw_host_rows = body["host_meta"] if "host_meta" in body else body.get("host_blocks", [])
-        if not isinstance(raw_host_rows, list):
-            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "host_meta / host_blocks must be an array")
-        host_meta = (
-            tuple(cast("list[dict[str, Any]]", raw_host_rows))
-            if "host_meta" in body
-            else _strip_host_block_text(cast("list[dict[str, Any]]", raw_host_rows))
-        )
-        raw_facts = body["facts_meta"] if "facts_meta" in body else body.get("host_facts", {})
-        raw_selection = (
-            body["claimed_selection"] if "claimed_selection" in body else body.get("selection", {})
-        )
-        if not isinstance(raw_facts, Mapping) or not isinstance(raw_selection, Mapping):
-            raise ValidationFailed(
-                ErrorCode.SCHEMA_INVALID,
-                "facts_meta/host_facts and claimed_selection/selection must be objects",
-            )
-        prompt_blob = body.get("prompt_staged_blob")
-        prompt_blob_map = cast("Mapping[str, Any]", prompt_blob) if isinstance(prompt_blob, Mapping) else None
-        rendered_prompt_digest = str(body.get("rendered_prompt_digest", ""))
-        artifact_prompt_digest = str(
-            body.get("artifact_prompt_digest")
-            or (prompt_blob_map.get("digest", "") if prompt_blob_map is not None else "")
-            or rendered_prompt_digest
-        )
-        raw_pfv = body.get("prompt_file_version_id") or (
-            prompt_blob_map.get("staged_blob_id") if prompt_blob_map is not None else None
-        )
-        prompt_file_version_id = FileVersionId(_uuid(raw_pfv, "prompt_file_version_id"))
-        draft_digest = str(body.get("draft_digest", ""))
-        estimator_id = str(body.get("estimator_id", ""))
-        expected_fin = body.get("expected_finalization_digest")
-        if isinstance(expected_fin, str) and expected_fin:
-            expected_finalization_digest = expected_fin
-        else:
-            expected_finalization_digest = _compute_finalization_digest_from_request(
-                manifest_id=str(manifest_id),
-                estimator_id=estimator_id,
-                draft_digest=draft_digest,
-                host_meta=host_meta,
-                selection=cast("Mapping[str, Any]", raw_selection),
-                rendered_prompt_digest=rendered_prompt_digest,
-            )
-
-        submission = PhaseBSubmission(
-            manifest_id=manifest_id,
-            draft_digest=draft_digest,
-            estimator_id=estimator_id,
-            host_meta=host_meta,
-            facts_meta=dict(cast("Mapping[str, Any]", raw_facts)),
-            claimed_selection=dict(cast("Mapping[str, Any]", raw_selection)),
-            rendered_prompt_digest=rendered_prompt_digest,
-            artifact_prompt_digest=artifact_prompt_digest,
-            prompt_file_version_id=prompt_file_version_id,
-            finalized_at=str(body.get("finalized_at", app.clock.now().isoformat())),
-            expected_finalization_digest=expected_finalization_digest,
-            store_host_content=bool(body.get("store_host_content", False)),
-            runtime_self_loaded=tuple(cast("list[dict[str, Any]]", body.get("runtime_self_loaded", []))),
-        )
-        raw_claim = body.get("claim")
         now = app.clock.now()
         with app.uow_factory(meta, readonly=False) as uow:
-            if isinstance(raw_claim, Mapping):
-                claim_map = cast("Mapping[str, Any]", raw_claim)
-                claim_assign_id = _uuid(claim_map.get("assignment_id"), "claim.assignment_id")
-                parsed_claim = _extract_claim(body, claim_assign_id)
-                assignment = uow.repo(AssignmentRepository).get(claim_assign_id)
-                _check_worker_uow_access(
-                    app, uow, basis, workspace_id=assignment.workspace_id, worker_id=assignment.worker_id
-                )
-                _check_claim_binding(parsed_claim, assignment)
+            existing, parsed_claim, claim_assign_id = _authorize_finalize_manifest(
+                app, uow, basis=basis, body=body, manifest_id=manifest_id, now=now
+            )
+            submission = _build_finalize_submission(
+                app,
+                uow,
+                basis=basis,
+                meta=meta,
+                existing=existing,
+                body=body,
+                manifest_id=manifest_id,
+                now=now,
+            )
+            if parsed_claim is not None and claim_assign_id is not None:
                 stored, verified = finalize_stage_context(
                     uow,
                     assignment_id=claim_assign_id,
@@ -1573,13 +1724,6 @@ async def _finalize_manifest(app: App, request: Request) -> Response:
                     now=now,
                 )
             else:
-                existing = get_context_manifest(uow, manifest_id)
-                grant = basis.actor.grant
-                assert grant is not None  # noqa: S101
-                assert grant.worker_id is not None  # noqa: S101
-                _check_worker_uow_access(
-                    app, uow, basis, workspace_id=existing.workspace_id, worker_id=grant.worker_id
-                )
                 stored, verified = finalize_context_manifest(uow, submission=submission, now=now)
             uow.commit()
             doc = stored.manifest_document

@@ -193,6 +193,17 @@ def _worker_protocol_schemas() -> dict[str, Any]:
                 },
             ]
         },
+        "StagedBlobRef": {
+            "type": "object",
+            "required": ["staged_blob_id", "workspace_id", "digest", "size", "media_type"],
+            "properties": {
+                "staged_blob_id": {"type": "string", "format": "uuid"},
+                "workspace_id": {"type": "string", "format": "uuid"},
+                "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                "size": {"type": "integer", "minimum": 0},
+                "media_type": {"type": "string"},
+            },
+        },
     }
 
 
@@ -483,6 +494,71 @@ def _static_paths() -> dict[str, dict[str, Any]]:
                     },
                 ],
                 "responses": sse_ok,
+            }
+        },
+        "/api/v1/workspaces/{workspace_id}/blobs": {
+            "post": {
+                "operationId": "artifacts_upload_blob",
+                "tags": ["artifacts"],
+                "parameters": [
+                    {
+                        "name": "workspace_id",
+                        "in": "path",
+                        "required": True,
+                        "schema": {"type": "string", "format": "uuid"},
+                    },
+                    {
+                        "name": "media_type",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": "string"},
+                    },
+                    {
+                        "name": "Idempotency-Key",
+                        "in": "header",
+                        "required": True,
+                        "schema": {"type": "string", "minLength": 1, "maxLength": 128},
+                    },
+                    {
+                        "name": "Content-Length",
+                        "in": "header",
+                        "required": True,
+                        "schema": {"type": "integer", "minimum": 0},
+                    },
+                    {
+                        "name": "SKM-Expected-Digest",
+                        "in": "header",
+                        "required": False,
+                        "schema": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                    },
+                    {
+                        "name": "Planner-Expected-Digest",
+                        "in": "header",
+                        "required": False,
+                        "schema": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                    },
+                ],
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+                    },
+                },
+                "responses": {
+                    "201": {
+                        "description": "Staged blob reference",
+                        "content": {
+                            "application/json": {"schema": {"$ref": "#/components/schemas/StagedBlobRef"}}
+                        },
+                    },
+                    "401": _problem_response("Unauthenticated"),
+                    "403": _problem_response("Forbidden"),
+                    "409": _problem_response("Idempotency conflict"),
+                    "411": _problem_response("Length required"),
+                    "413": _problem_response("Payload too large"),
+                    "415": _problem_response("Unsupported media type"),
+                    "422": _problem_response("Validation failed"),
+                },
             }
         },
         "/api/v1/worker/heartbeat": {

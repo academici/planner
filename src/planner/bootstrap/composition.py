@@ -11,6 +11,7 @@ from types import MappingProxyType
 from uuid import UUID
 from zlib import crc32
 
+from planner.adapters.memory.artifacts.blob_coordination import bind_memory_artifacts
 from planner.adapters.memory.core.state import MemoryBackendState
 from planner.adapters.memory.uow import InMemoryBackend, MemoryRepoFactories
 from planner.application_bus.bus import Bus, RetryPolicy
@@ -39,6 +40,7 @@ from planner.kernel.scopes import ScopeKind, ScopeRegistry
 from planner.modules.access.domain.roles import KNOWN_PERMISSIONS
 from planner.modules.access.ports import TokenPepperSource
 from planner.modules.access.public import RbacAuthorizer, TokenSecret, authenticate_token
+from planner.modules.artifacts.application.upload import bind_embedded_upload
 from planner.platform.config.bootstrap import WebAuthConfig
 from planner.platform.config.loader import ConfigLoader
 from planner.platform.config.registry import SettingsRegistry
@@ -208,7 +210,6 @@ def build_memory_app(  # noqa: PLR0913 -- explicit dependency injection for test
     config_loader = ConfigLoader(settings_reg, EmptyPackConfigSource())
 
     pepper_gateway = StaticTokenPepper(pepper)
-    gateways = GatewayTable({TokenPepperSource: pepper_gateway}, "control_plane_gateway")
 
     factories = memory_repository_table(extra_repositories)
     backend = InMemoryBackend(
@@ -221,14 +222,17 @@ def build_memory_app(  # noqa: PLR0913 -- explicit dependency injection for test
     )
     _seed_instance_scope(backend, instance_id, effective_clock)
     uow_factory = backend.uow_factory()
+    artifact_gateways = bind_memory_artifacts(backend.committed, None, effective_clock)
+    gateways = GatewayTable({TokenPepperSource: pepper_gateway, **artifact_gateways}, "control_plane_gateway")
 
     effective_authorizer = authorizer or RbacAuthorizer(effective_clock)
+    scopes = StoredScopeChain()
     bus = Bus(
         registry=registry,
         schemas=schemas,
         uow_factory=uow_factory,
         authorizer=effective_authorizer,
-        scopes=StoredScopeChain(),
+        scopes=scopes,
         config=config_loader,
         clock=effective_clock,
         ids=effective_ids,
@@ -237,6 +241,17 @@ def build_memory_app(  # noqa: PLR0913 -- explicit dependency injection for test
         retry=RetryPolicy(),
         idempotency_ttl=_IDEMPOTENCY_TTL,
     )
+    upload_callbacks = bind_embedded_upload(
+        uow_factory=uow_factory,
+        authorizer=effective_authorizer,
+        scopes=scopes,
+        config=config_loader,
+        gateways=gateways,
+        clock=effective_clock,
+        ids=effective_ids,
+        dispatch=bus.dispatch,
+        ask=bus.ask,
+    )
     client_factory = embedded_client_factory(
         bus,
         uow_factory,
@@ -244,6 +259,7 @@ def build_memory_app(  # noqa: PLR0913 -- explicit dependency injection for test
         ids=effective_ids,
         clock=effective_clock,
         backend="memory",
+        callbacks=upload_callbacks,
     )
     wakeups = InMemoryEventWakeups()
     return App(

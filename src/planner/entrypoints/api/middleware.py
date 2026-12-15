@@ -37,7 +37,7 @@ _ALLOW_HEADERS = (
     "X-Planner-CSRF, X-Orch-Fencing-Token, X-Orch-Attempt-Id, X-Orch-Worker-Id, "
     "X-Orch-Stage-Record-Id, X-Orch-Step-Id, X-Orch-Host-Id, "
     "X-Planner-Fencing-Token, X-Planner-Stage-Record-Id, Last-Event-ID, "
-    "Planner-Client-Version, Planner-Expected-Digest, Planner-Host-Id, "
+    "Planner-Client-Version, Planner-Expected-Digest, SKM-Expected-Digest, Planner-Host-Id, "
     "Planner-Instance-Id, Planner-Idempotency-Deadline"
 )
 
@@ -52,6 +52,7 @@ class BodyPolicy:
     media_type: str | None = None
     length_required: bool = False
     allow_empty_body: bool = False
+    default_limit: int = _DEFAULT_LIMIT
 
 
 _DEFAULT_BODY_POLICY = BodyPolicy("", "")
@@ -231,8 +232,8 @@ class HTTPBoundary:
             request.state.cors_origin = origins[0]
 
     async def _body(self, request: Request, receive: Receive, policy: BodyPolicy) -> bytes:
-        raw_limit = self.settings.get(policy.body_limit_key, _DEFAULT_LIMIT)
-        limit = int(raw_limit) if isinstance(raw_limit, int) else _DEFAULT_LIMIT
+        raw_limit = self.settings.get(policy.body_limit_key, policy.default_limit)
+        limit = int(raw_limit) if isinstance(raw_limit, int) else policy.default_limit
         lengths = request.headers.getlist("content-length")
         if len(lengths) > 1 or (lengths and _DIGITS.fullmatch(lengths[0]) is None):
             raise error_for(ErrorCode.SCHEMA_INVALID, "Invalid Content-Length")

@@ -1985,7 +1985,150 @@ def test_r2_b2_m2_m3_m4_worker_protocol_idempotency_empty_queue_and_release(  # 
     impl_blocks = impl_draft["blocks"]
     core_tokens = sum(int(b["tokens_estimate"]) for b in impl_blocks if b["budget_class"] == "core")
     task_tokens = sum(int(b["tokens_estimate"]) for b in impl_blocks if b["budget_class"] == "task")
-    impl_prompt_digest = sha256_text("rendered implement prompt")
+    prompt_text = "rendered implement prompt"
+    prompt_bytes = prompt_text.encode("utf-8")
+    impl_prompt_digest = sha256_text(prompt_text)
+
+    # B2 (R4): orch-worker uploads rendered prompt via POST /api/v1/workspaces/{workspace_id}/blobs
+    # before calling finalize-manifest with prompt_staged_blob (and prompt_file_version_id omitted).
+    blob_url = f"/api/v1/workspaces/{env.workspace_id}/blobs"
+    blob_query = "media_type=text%2Fmarkdown%3B+charset%3Dutf-8"
+    blob_idem_key = "129f58d0-d040-485b-88cc-445cd75e8820"
+
+    # Binary BodyPolicy rejects JSON body on blob upload (415) and missing Content-Length (411)
+    blob_wrong_ct = _req(
+        env.asgi,
+        "POST",
+        blob_url,
+        query=blob_query,
+        headers=_auth(
+            env.worker_token,
+            {
+                "Content-Type": "application/json",
+                "Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8821",
+            },
+        ),
+        body=prompt_bytes,
+    )
+    assert blob_wrong_ct.status == 415
+    assert blob_wrong_ct.json()["code"] == "UNSUPPORTED_MEDIA_TYPE"
+
+    blob_no_len = _req(
+        env.asgi,
+        "POST",
+        blob_url,
+        query=blob_query,
+        headers=_auth(
+            env.worker_token,
+            {
+                "Content-Type": "application/octet-stream",
+                "Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8822",
+            },
+        ),
+        body=b"",
+    )
+    assert blob_no_len.status == 411
+    assert blob_no_len.json()["code"] == "LENGTH_REQUIRED"
+
+    # Step-scoped assignment token lacks file.write -> 403 on workspace blob upload
+    blob_assign_denied = _req(
+        env.asgi,
+        "POST",
+        blob_url,
+        query=blob_query,
+        headers=_auth(
+            agent_runtime_secret,
+            {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(len(prompt_bytes)),
+                "Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8823",
+                "SKM-Expected-Digest": impl_prompt_digest,
+            },
+        ),
+        body=prompt_bytes,
+    )
+    assert blob_assign_denied.status == 403
+    assert blob_assign_denied.json()["code"] == "FORBIDDEN"
+
+    # Expected digest mismatch -> 422 BLOB_DIGEST_MISMATCH
+    blob_bad_digest = _req(
+        env.asgi,
+        "POST",
+        blob_url,
+        query=blob_query,
+        headers=_auth(
+            env.worker_token,
+            {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(len(prompt_bytes)),
+                "Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8824",
+                "SKM-Expected-Digest": "sha256:" + ("0" * 64),
+            },
+        ),
+        body=prompt_bytes,
+    )
+    assert blob_bad_digest.status == 422
+    assert blob_bad_digest.json()["code"] == "BLOB_DIGEST_MISMATCH"
+
+    # Valid orch-worker upload_blob -> 201 StagedBlobRef matching digest & size
+    upload_headers = _auth(
+        env.worker_token,
+        {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(len(prompt_bytes)),
+            "Idempotency-Key": blob_idem_key,
+            "SKM-Expected-Digest": impl_prompt_digest,
+        },
+    )
+    blob_res = _req(
+        env.asgi,
+        "POST",
+        blob_url,
+        query=blob_query,
+        headers=upload_headers,
+        body=prompt_bytes,
+    )
+    assert blob_res.status == 201
+    prompt_blob_ref = blob_res.json()
+    assert set(prompt_blob_ref.keys()) == {"staged_blob_id", "workspace_id", "digest", "size", "media_type"}
+    UUID(prompt_blob_ref["staged_blob_id"])
+    assert prompt_blob_ref["workspace_id"] == str(env.workspace_id)
+    assert prompt_blob_ref["digest"] == impl_prompt_digest
+    assert prompt_blob_ref["size"] == len(prompt_bytes)
+    assert prompt_blob_ref["media_type"] == "text/markdown"
+
+    # Idempotency replay on upload_blob returns identical StagedBlobRef; payload change -> 409
+    blob_replay = _req(
+        env.asgi,
+        "POST",
+        blob_url,
+        query=blob_query,
+        headers=upload_headers,
+        body=prompt_bytes,
+    )
+    assert blob_replay.status == 201
+    assert blob_replay.json() == prompt_blob_ref
+
+    other_prompt_bytes = b"different prompt payload"
+    blob_reuse_diff = _req(
+        env.asgi,
+        "POST",
+        blob_url,
+        query=blob_query,
+        headers=_auth(
+            env.worker_token,
+            {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(len(other_prompt_bytes)),
+                "Idempotency-Key": blob_idem_key,
+                "SKM-Expected-Digest": sha256_text(other_prompt_bytes.decode("utf-8")),
+            },
+        ),
+        body=other_prompt_bytes,
+    )
+    assert blob_reuse_diff.status == 409
+    assert blob_reuse_diff.json()["code"] == "IDEMPOTENCY_KEY_REUSED"
+
     impl_selection = {
         "included": [[f"d:{b['ordinal']}", idx] for idx, b in enumerate(impl_blocks)],
         "excluded": [],
@@ -2016,7 +2159,7 @@ def test_r2_b2_m2_m3_m4_worker_protocol_idempotency_empty_queue_and_release(  # 
             "rendered_prompt_digest": impl_prompt_digest,
             "estimator_id": impl_step["context"]["estimator_id"],
             "runtime_self_loaded": [],
-            "prompt_file_version_id": str(env.app.ids.new_id()),
+            "prompt_staged_blob": prompt_blob_ref,
         },
     )
     assert impl_finalize.status == 200
@@ -2025,6 +2168,17 @@ def test_r2_b2_m2_m3_m4_worker_protocol_idempotency_empty_queue_and_release(  # 
     assert impl_fin_doc["state"] == "final"
     assert impl_fin_doc["prompt_digest"] == impl_prompt_digest
     assert impl_fin_doc["total_tokens_estimate"] == core_tokens + task_tokens
+
+    # Verify staged blob was consumed and registered as a real FileVersion on the finalized manifest
+    from planner.modules.artifacts.public import get_file_version
+
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        finalized_manifest = get_context_manifest(uow, ContextManifestId(UUID(impl_manifest_id)))
+        assert finalized_manifest.prompt_file_version_id is not None
+        assert str(finalized_manifest.prompt_file_version_id) != prompt_blob_ref["staged_blob_id"]
+        fv = get_file_version(uow, finalized_manifest.prompt_file_version_id)
+        assert fv.digest == impl_prompt_digest
+        assert fv.size_bytes == len(prompt_bytes)
 
     # Replay on BeginStage agent_step returns exact same step/manifest; diff body -> 409
     begin_impl_replay = _req(
@@ -2047,6 +2201,27 @@ def test_r2_b2_m2_m3_m4_worker_protocol_idempotency_empty_queue_and_release(  # 
     )
     assert begin_impl_reuse_diff.status == 409
     assert begin_impl_reuse_diff.json()["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+    # Phase-B -> runtime_started handoff (per orch-worker loop_runner.rs:1915-1935) before Stage MCP
+    runtime_started_res = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/heartbeat",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8825"}),
+        body={
+            "claim": worker_claim,
+            "progress": {
+                "stage_record_id": impl_doc["stage_record_id"],
+                "step_id": impl_step_id,
+                "phase": "runtime_started",
+                "tool_calls": [],
+            },
+        },
+    )
+    assert runtime_started_res.status == 200
+    rt_doc = runtime_started_res.json()
+    assert rt_doc["cancel_requested"] is False
+    assert rt_doc["refusal"] is None
 
     # Step-scoped orch-worker runtime_token_secret authenticates on Stage MCP with matching X-Orch-Step-Id,
     # fails 403 on mismatched step_id, and fails 403 on worker claim

@@ -38,7 +38,13 @@ from .etag import encode_etag, parse_if_match, parse_if_none_match
 from .health import Health
 from .middleware import BodyPolicy, HTTPBoundary
 from .request_context import RequestContext, request_meta
-from .routes import CORE_ROUTES, build_project_hook_routes, build_worker_routes
+from .routes import (
+    BLOB_BODY_POLICIES,
+    CORE_ROUTES,
+    build_blob_routes,
+    build_project_hook_routes,
+    build_worker_routes,
+)
 from .routing import HostMetadataFactory, Route, RouteTable, build_route_table
 from .sse import EventWakeups, WorkspaceEvents
 from .stage_mcp import build_stage_mcp_routes
@@ -243,7 +249,7 @@ def create_app(  # noqa: PLR0913 -- explicit composition root inputs
         )
         for r in table.describe()
     )
-    all_policies = (*body_policies, *table_policies)
+    all_policies = (*body_policies, *BLOB_BODY_POLICIES, *table_policies)
 
     mounted: list[AsgiRoute] = [
         AsgiRoute("/health/live", health.live, methods=("GET",), name="health_live"),
@@ -256,6 +262,7 @@ def create_app(  # noqa: PLR0913 -- explicit composition root inputs
             methods=("GET",),
             name="stream_project_events",
         ),
+        *build_blob_routes(app),
         *build_stage_mcp_routes(app),
         *build_worker_routes(app),
         *build_project_hook_routes(app),

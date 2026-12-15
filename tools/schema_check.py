@@ -36,6 +36,7 @@ _REQUIRED_OPENAPI_PATHS = frozenset(
         "/api/v1/openapi.json",
         "/api/v1/events",
         "/api/v1/projects/{project_id}/events/stream",
+        "/api/v1/workspaces/{workspace_id}/blobs",
         "/api/v1/worker/heartbeat",
         "/api/v1/worker/assignments/claim",
         "/api/v1/worker/assignments/{assignment_id}/heartbeat",
