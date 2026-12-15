@@ -11,7 +11,6 @@ from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import (
     Conflict,
     Forbidden,
-    InternalError,
     NotFound,
     PreconditionFailed,
     ValidationFailed,
@@ -301,28 +300,43 @@ def _resolve_task_review_profile(task_spec: ExecutionTaskSpec) -> str | None:
     return task_spec.profile
 
 
+def _expected_entity_display_key(task_key: str) -> str:
+    base = _gate_base_key(task_key)
+    return base if base is not None else task_key
+
+
 def _verify_revision_entity_members(
     uow: UnitOfWork,
     *,
     workspace_id: WorkspaceId,
+    project_id: ProjectId,
     plan_id: PlanId,
     revision_id: RevisionId,
     tasks: Sequence[RunTask],
 ) -> None:
-    """When planning repos are attached to ``uow``, verify every planned entity belongs to ``revision_id``."""
+    """Verify every planned task binds the exact revision member matching its key, UUID, and kind."""
     try:
         meta = get_revision_meta(uow, revision_id)
-    except (NotFound, KeyError, LookupError, InternalError):
-        return
-    if meta.plan_id != plan_id or meta.workspace_id != workspace_id:
+    except NotFound as exc:
         raise ValidationFailed(
             ErrorCode.INVALID_REFERENCE,
-            "revision does not belong to plan/workspace",
+            f"plan revision {revision_id} not found",
             details={"plan_id": str(plan_id), "revision_id": str(revision_id)},
+        ) from exc
+    if meta.plan_id != plan_id or meta.workspace_id != workspace_id or meta.project_id != project_id:
+        raise ValidationFailed(
+            ErrorCode.INVALID_REFERENCE,
+            "revision does not belong to plan/project/workspace",
+            details={
+                "plan_id": str(plan_id),
+                "project_id": str(project_id),
+                "revision_id": str(revision_id),
+            },
         )
     for task in tasks:
         if task.spec_entity_id is None or task.spec_entity_kind is None:
             continue
+        expected_key = _expected_entity_display_key(task.display_key)
         try:
             member = resolve_entity(uow, revision_id, f"{ENTITY_ID_PREFIX}{task.spec_entity_id}")
         except NotFound as exc:
@@ -347,6 +361,44 @@ def _verify_revision_entity_members(
                     "revision_id": str(revision_id),
                 },
             )
+        if member.display_key != expected_key:
+            raise ValidationFailed(
+                ErrorCode.INVALID_REFERENCE,
+                (
+                    f"task {task.display_key} entity {task.spec_entity_id} belongs to "
+                    f"{member.display_key!r}, expected {expected_key!r}"
+                ),
+                details={
+                    "task_key": task.display_key,
+                    "expected_display_key": expected_key,
+                    "actual_display_key": member.display_key,
+                    "spec_entity_id": str(task.spec_entity_id),
+                    "revision_id": str(revision_id),
+                },
+            )
+        try:
+            by_key = resolve_entity(uow, revision_id, expected_key)
+        except NotFound as exc:
+            raise ValidationFailed(
+                ErrorCode.INVALID_REFERENCE,
+                f"task {task.display_key} expected entity key {expected_key!r} not in revision {revision_id}",
+                details={
+                    "task_key": task.display_key,
+                    "expected_display_key": expected_key,
+                    "revision_id": str(revision_id),
+                },
+            ) from exc
+        if by_key.entity_id != task.spec_entity_id or by_key.entity_kind.value != task.spec_entity_kind:
+            raise ValidationFailed(
+                ErrorCode.INVALID_REFERENCE,
+                f"task {task.display_key} entity binding does not match member {expected_key!r}",
+                details={
+                    "task_key": task.display_key,
+                    "expected_entity_id": str(by_key.entity_id),
+                    "actual_entity_id": str(task.spec_entity_id),
+                    "revision_id": str(revision_id),
+                },
+            )
 
 
 def _build_tasks_and_edges(
@@ -362,6 +414,7 @@ def _build_tasks_and_edges(
 
     tasks: list[RunTask] = []
     edges: list[RunTaskEdge] = []
+    bound_key_by_entity: dict[EntityId, str] = {}
     for position, task_spec in enumerate(spec.tasks, start=1):
         tid = task_id_by_key[task_spec.task_key]
         binding = _resolve_entity_binding(task_spec.task_key, entity_bindings)
@@ -387,6 +440,23 @@ def _build_tasks_and_edges(
                         "actual_entity_kind": entity_kind,
                     },
                 )
+            expected_key = _expected_entity_display_key(task_spec.task_key)
+            prev_key = bound_key_by_entity.get(entity_id)
+            if prev_key is not None and prev_key != expected_key:
+                raise ValidationFailed(
+                    ErrorCode.INVALID_REFERENCE,
+                    (
+                        f"entity {entity_id} cannot be bound to distinct planned keys "
+                        f"{prev_key!r} and {expected_key!r}"
+                    ),
+                    details={
+                        "task_key": task_spec.task_key,
+                        "spec_entity_id": str(entity_id),
+                        "first_key": prev_key,
+                        "second_key": expected_key,
+                    },
+                )
+            bound_key_by_entity[entity_id] = expected_key
         elif run.kind in {RunKind.ADHOC, RunKind.REVIEW_REQUEST}:
             entity_id = None
             entity_kind = None
@@ -504,6 +574,7 @@ def start_planned_run(  # noqa: PLR0913 - explicit planned run inputs
     _verify_revision_entity_members(
         uow,
         workspace_id=workspace_id,
+        project_id=project_id,
         plan_id=plan_id,
         revision_id=revision_id,
         tasks=tasks,

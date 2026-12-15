@@ -192,16 +192,35 @@ class PostgresBudgetRepository:
             return tuple(self._row_to_reservation(row) for row in cur.fetchall())
 
     def release_reservation(
-        self, reservation_id: UUID, *, account_id: UUID, run_id: RunId
+        self,
+        reservation_id: UUID,
+        *,
+        account_id: UUID,
+        run_id: RunId,
+        expected_tokens: int | None = None,
+        expected_cost_microusd: int | None = None,
     ) -> BudgetReservation:
         sql = """
         UPDATE planner_execution.budget_reservations
            SET released = true
          WHERE id = %s AND account_id = %s AND run_id = %s AND released = false
+           AND (%s::bigint IS NULL OR tokens = %s)
+           AND (%s::bigint IS NULL OR cost_microusd = %s)
          RETURNING id, account_id, run_id, task_id, tokens, cost_microusd, released, created_at
         """
         with self._conn.cursor() as cur:
-            cur.execute(sql, (reservation_id, account_id, run_id))
+            cur.execute(
+                sql,
+                (
+                    reservation_id,
+                    account_id,
+                    run_id,
+                    expected_tokens,
+                    expected_tokens,
+                    expected_cost_microusd,
+                    expected_cost_microusd,
+                ),
+            )
             row = cur.fetchone()
             if row is None:
                 raise PreconditionFailed(
@@ -318,6 +337,28 @@ class PostgresInboxRepository:
                     answer.rationale,
                     require_aware(answer.answered_at),
                 ),
+            )
+
+    def get_answer_for_request(self, request_id: UUID) -> DecisionAnswer | None:
+        sql = """
+        SELECT id, request_id, answered_by, chosen_option, rationale, answered_at
+          FROM planner_execution.decision_answers
+         WHERE request_id = %s
+         ORDER BY answered_at DESC, id DESC
+         LIMIT 1
+        """
+        with self._conn.cursor() as cur:
+            cur.execute(sql, (request_id,))
+            row = cur.fetchone()
+            if row is None:
+                return None
+            return DecisionAnswer(
+                id=cast("UUID", row[0]),
+                request_id=cast("UUID", row[1]),
+                answered_by=PrincipalId(cast("UUID", row[2])),
+                chosen_option=cast("str", row[3]),
+                rationale=cast("str", row[4]),
+                answered_at=cast("datetime", row[5]),
             )
 
     def list_open_for_run(self, run_id: RunId) -> tuple[DecisionRequest, ...]:

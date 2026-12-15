@@ -838,8 +838,9 @@ class PostgresDecisionRecordRepository:
         sql = """
         INSERT INTO planner_execution.decision_records
             (id, run_id, task_id, expected_state_version, action, advance_rule, stage_id,
-             round_no, reason_codes, blocking_code, decided_at, decision_payload)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+             round_no, reason_codes, blocking_code, decided_at, decision_payload,
+             attempt_id, resulting_state_version)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         with self._conn.cursor() as cur:
             cur.execute(
@@ -857,16 +858,19 @@ class PostgresDecisionRecordRepository:
                     record.blocking_code,
                     require_aware(record.decided_at),
                     to_jsonb(thaw_json(record.decision_payload)),
+                    record.attempt_id,
+                    record.resulting_state_version,
                 ),
             )
 
     def list_for_task(self, task_id: TaskId) -> tuple[DecisionRecord, ...]:
         sql = """
         SELECT id, run_id, task_id, expected_state_version, action, advance_rule, stage_id,
-               round_no, reason_codes, blocking_code, decided_at, decision_payload
+               round_no, reason_codes, blocking_code, decided_at, decision_payload,
+               attempt_id, resulting_state_version
           FROM planner_execution.decision_records
          WHERE task_id = %s
-         ORDER BY decided_at, id
+         ORDER BY COALESCE(resulting_state_version, expected_state_version), decided_at, id
         """
         with self._conn.cursor() as cur:
             cur.execute(sql, (task_id,))
@@ -884,6 +888,8 @@ class PostgresDecisionRecordRepository:
                     blocking_code=cast("str | None", row[9]),
                     decided_at=cast("datetime", row[10]),
                     decision_payload=cast("Mapping[str, Any]", row[11] or {}),
+                    attempt_id=None if row[12] is None else AttemptId(cast("UUID", row[12])),
+                    resulting_state_version=None if row[13] is None else int(row[13]),
                 )
                 for row in cur.fetchall()
             )

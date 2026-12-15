@@ -41,6 +41,7 @@ from planner.adapters.memory import (
     RUNTIMES_REPOSITORIES,
 )
 from planner.adapters.memory.core import REPOSITORIES as CORE_REPOSITORIES
+from planner.adapters.memory.core.state import MemoryBackendState
 from planner.adapters.memory.uow import InMemoryBackend, InMemoryUowFactory, MemoryRepoFactories
 from planner.background import (
     Autopilot,
@@ -58,6 +59,7 @@ from planner.kernel.errors import (
     CapabilityUnavailable,
     Conflict,
     Forbidden,
+    NotFound,
     PreconditionFailed,
     ValidationFailed,
 )
@@ -101,12 +103,15 @@ from planner.modules.execution.domain.events import RunStarted
 from planner.modules.execution.module import MODULE as EXECUTION_MODULE
 from planner.modules.execution.public import (
     AdhocRequestInput,
+    AssignmentRepository,
     AssignmentState,
     AttemptRepository,
     BudgetAccount,
     BudgetRepository,
+    CheckExecutionRepository,
     DecisionRequestStatus,
     ExecutionBundleRepository,
+    InboxRepository,
     ReviewRecord,
     ReviewRepository,
     ReviewRequestInput,
@@ -121,6 +126,7 @@ from planner.modules.execution.public import (
     TaskStatus,
     advance_task,
     answer_decision_request,
+    autopilot_tick,
     begin_stage,
     carry_forward_task_result,
     claim_assignment,
@@ -149,11 +155,21 @@ from planner.modules.planning.domain.canonical import (
     specification_digest,
 )
 from planner.modules.planning.domain.compile_graph import COMPILER_VERSION
+from planner.modules.planning.domain.member import MemberRef
+from planner.modules.planning.domain.plan import Plan, PlanLifecycle, PlanPurpose
 from planner.modules.planning.domain.revision import SCHEMA_VERSION, RevisionMeta, RevisionOrigin
-from planner.modules.planning.domain.specification import SPECIFICATION_URN, Specification, from_document
+from planner.modules.planning.domain.specification import (
+    SPECIFICATION_URN,
+    EntityKind,
+    Specification,
+    from_document,
+)
 from planner.modules.planning.public import (
     ExecutionLimitsSpec,
+    PlanningQueries,
+    PlanRepository,
     ResourceRefSpec,
+    RevisionRepository,
     compile_revision_to_execution_spec,
 )
 from planner.modules.project_hooks.public import (
@@ -223,6 +239,121 @@ class SeqIds(IdGenerator):
         return val
 
 
+class _MemoryPlanningState:
+    def __init__(self) -> None:
+        self.plans: dict[PlanId, Plan] = {}
+        self.revisions: dict[RevisionId, RevisionMeta] = {}
+        self.members_by_id: dict[tuple[RevisionId, EntityId], MemberRef] = {}
+        self.members_by_key: dict[tuple[RevisionId, str], MemberRef] = {}
+
+
+def _planning_state(state: MemoryBackendState) -> _MemoryPlanningState:
+    found = state.modules.get("_test_planning")
+    if found is None:
+        found = _MemoryPlanningState()
+        state.modules["_test_planning"] = found
+    return cast("_MemoryPlanningState", found)
+
+
+class _TestPlanRepository:
+    def __init__(self, state: MemoryBackendState) -> None:
+        self._state = state
+        self._tables = _planning_state(state)
+
+    def get(self, plan_id: PlanId) -> Plan:
+        found = self._tables.plans.get(plan_id)
+        if found is None:
+            raise NotFound(ErrorCode.NOT_FOUND, "plan not found", details={"plan_id": str(plan_id)})
+        return found
+
+    def add(self, plan: Plan) -> None:
+        self._state.core.require_writable()
+        self._tables.plans[plan.id] = plan
+
+
+class _TestRevisionRepository:
+    def __init__(self, state: MemoryBackendState) -> None:
+        self._state = state
+        self._tables = _planning_state(state)
+
+    def get_meta(self, revision_id: RevisionId) -> RevisionMeta:
+        found = self._tables.revisions.get(revision_id)
+        if found is None:
+            raise NotFound(
+                ErrorCode.NOT_FOUND, "revision not found", details={"revision_id": str(revision_id)}
+            )
+        return found
+
+    def register_revision(self, meta: RevisionMeta, members: tuple[MemberRef, ...]) -> None:
+        self._state.core.require_writable()
+        self._tables.revisions[meta.id] = meta
+        for member in members:
+            self._tables.members_by_id[(meta.id, member.entity_id)] = member
+            self._tables.members_by_key[(meta.id, member.display_key)] = member
+
+
+class _TestPlanningQueries:
+    def __init__(self, state: MemoryBackendState) -> None:
+        self._tables = _planning_state(state)
+
+    def find_member(self, revision_id: RevisionId, display_key: str) -> MemberRef | None:
+        return self._tables.members_by_key.get((revision_id, display_key))
+
+    def find_member_by_id(self, revision_id: RevisionId, entity_id: EntityId) -> MemberRef | None:
+        return self._tables.members_by_id.get((revision_id, entity_id))
+
+
+def _seed_plan_revision(
+    uow: Any,
+    *,
+    workspace_id: WorkspaceId,
+    project_id: ProjectId,
+    created_by: PrincipalId,
+    spec: Specification,
+    meta: RevisionMeta,
+    now: datetime,
+) -> None:
+    """Seed authoritative plan, revision meta, and revision_members rows into the test UoW."""
+    plan_repo = cast("_TestPlanRepository", uow.repo(PlanRepository))
+    rev_repo = cast("_TestRevisionRepository", uow.repo(RevisionRepository))
+    plan_repo.add(
+        Plan(
+            id=meta.plan_id,
+            workspace_id=workspace_id,
+            project_id=project_id,
+            alias=f"plan-{str(meta.plan_id)[-6:]}",
+            purpose=PlanPurpose.STANDARD,
+            title=spec.title,
+            lifecycle=PlanLifecycle.ACTIVE,
+            current_revision_id=meta.id,
+            next_revision_no=meta.revision_no + 1,
+            row_version=1,
+            created_by=created_by,
+            created_at=now,
+            updated_at=now,
+            archived_at=None,
+        )
+    )
+    members: list[MemberRef] = []
+    for entity_kind, group in (
+        (EntityKind.PHASE, spec.phases),
+        (EntityKind.ITEM, spec.items),
+        (EntityKind.UNIT, spec.units),
+        (EntityKind.CHECK, spec.checks),
+        (EntityKind.CRITERION, spec.criteria),
+    ):
+        for ent in group:
+            members.append(
+                MemberRef(
+                    entity_id=ent.id,
+                    entity_kind=entity_kind,
+                    display_key=ent.key,
+                    position=len(members),
+                )
+            )
+    rev_repo.register_revision(meta, tuple(members))
+
+
 class _TestBackend:
     def __init__(self, clock: FakeClock, ids: SeqIds, *, schemas: SchemaRegistry | None = None) -> None:
         factories: MemoryRepoFactories = {
@@ -231,6 +362,9 @@ class _TestBackend:
             **RUNTIMES_REPOSITORIES,
             **CONTEXT_REPOSITORIES,
             **EXECUTION_REPOSITORIES,
+            PlanRepository: _TestPlanRepository,
+            RevisionRepository: _TestRevisionRepository,
+            PlanningQueries: _TestPlanningQueries,
         }
         self._inner = InMemoryBackend(
             factories=factories,
@@ -452,6 +586,8 @@ def _drive_task_via_orch(
         out_dig: str | None = None
         if stage_type == "agent_step":
             out_dig = output_digest
+        elif stage_type == "run_checks":
+            payload["checks"] = [{"check_key": ck, "outcome": "passed"} for ck in task_after.checks]
         elif stage_type == "agent_review":
             payload["verdict"] = "green"
             out_dig = output_digest
@@ -736,6 +872,15 @@ def test_planned_run_unified_execution_spec_orch_py_and_plan_acceptance() -> Non
     assert exec_spec.mode == "plan_compiled"
 
     with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
         run, bundle, tasks = start_planned_run(
             uow,
             workspace_id=ws_id,
@@ -808,7 +953,7 @@ def test_planned_run_unified_execution_spec_orch_py_and_plan_acceptance() -> Non
         for expected_stage, stage_type, payload, out_digest in (
             ("prepare", "prepare_environment", {"ok": True}, None),
             ("implement", "agent_step", None, "sha256:" + "b" * 64),
-            ("checks", "run_checks", None, None),
+            ("checks", "run_checks", {"checks": [{"check_key": "P1.1:V1", "outcome": "passed"}]}, None),
         ):
             if expected_stage == "prepare":
                 step_rec = record
@@ -1000,6 +1145,15 @@ def test_adhoc_clean_execution_spec_no_quick_fix_and_cannot_bypass_plan_stages()
         rev_id = RevisionId(ids.new_id())
         spec, meta, bindings = _sample_specification(
             plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
+        )
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
         )
         exec_spec = compile_revision_to_execution_spec(spec, meta)
         start_planned_run(
@@ -1776,6 +1930,24 @@ def test_carry_forward_budgets_inbox_and_pause_resume() -> None:
     host_id = HostId(ids.new_id())
 
     with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec1,
+            meta=meta1,
+            now=clock.now(),
+        )
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec2,
+            meta=meta2,
+            now=clock.now(),
+        )
         run1, _, tasks1 = start_planned_run(
             uow,
             workspace_id=ws_id,
@@ -1945,6 +2117,15 @@ def test_project_hooks_plan_guard_review_gate_session_context_and_run_report() -
     )
 
     with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
         run, _, tasks = start_planned_run(
             uow,
             workspace_id=ws_id,
@@ -2172,8 +2353,12 @@ def test_sql_baseline_strict_fks_offline_pg_adapters_and_fail_closed(
         ),
         (
             "fk_run_tasks__revision_members FOREIGN KEY "
-            "(workspace_id, plan_id, revision_id, spec_entity_id, spec_entity_kind) "
+            "(workspace_id, plan_id, revision_id, spec_entity_id, spec_entity_kind, spec_entity_key) "
             "REFERENCES planner_planning.revision_members"
+        ),
+        (
+            "fk_decision_records__attempts FOREIGN KEY (run_id, task_id, attempt_id) "
+            "REFERENCES planner_execution.attempts(run_id, task_id, id)"
         ),
         (
             "fk_check_executions__check_specs FOREIGN KEY (revision_id, check_spec_id) "
@@ -2465,6 +2650,15 @@ def test_regression_b1_real_schema_registry_all_16_events_and_invalid_payload_re
     exec_spec = compile_revision_to_execution_spec(spec, meta)
 
     with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
         start_planned_run(
             uow,
             workspace_id=ws_id,
@@ -2759,6 +2953,15 @@ def test_regression_b2_review_and_planned_lifecycle_across_uows_and_extra_state_
         plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
     )
     with backend.uow(_meta(clock, 5)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
         pr, _, pts = start_planned_run(
             uow,
             workspace_id=ws_id,
@@ -2854,6 +3057,7 @@ def test_regression_b2_review_and_planned_lifecycle_across_uows_and_extra_state_
             round_no=1,
             state=StageState.SUCCEEDED,
             now=clock.now(),
+            result_payload={"checks": [{"check_key": ck, "outcome": "passed"} for ck in u1.checks]},
             ids=ids,
         )
         dp4, _, u1_done = advance_task(uow, run_id=pr.id, task_id=u1.id, ids=ids, now=clock.now())
@@ -2907,6 +3111,15 @@ def test_regression_b3_adhoc_bypass_normalized_key_claim_recheck_checks_and_carr
         assert "run_checks" in stage_types
 
         # Step 2: Start the planned run
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
         _, _, pts = start_planned_run(
             uow,
             workspace_id=ws_id,
@@ -3189,6 +3402,15 @@ def test_regression_m1_m2_orch_py_gating_and_gate_classification() -> None:
         plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
     )
     with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
         run, _, tasks = start_planned_run(
             uow,
             workspace_id=ws_id,
@@ -3689,13 +3911,21 @@ def test_regression_m6_m7_plan_acceptance_proofs_and_review_binding_idempotency(
     worker_id = WorkerId(ids.new_id())
     host_id = HostId(ids.new_id())
     tree_a = "sha256:" + "a" * 64
-    tree_b = "sha256:" + "b" * 64
 
     # M6: PlanAcceptance fails closed when any single proof (V1, AC1, review profile, digest) is missing
     spec, meta, bindings = _sample_specification(
         plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
     )
     with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
         run, bundle, tasks = start_planned_run(
             uow,
             workspace_id=ws_id,
@@ -3814,18 +4044,76 @@ def test_regression_m6_m7_plan_acceptance_proofs_and_review_binding_idempotency(
             )
         assert no_ac1.value.code is ErrorCode.NOT_ACCEPTABLE
 
-        # With all proofs (V1 checks + fresh reviewer GREEN + AC1) -> ACCEPTED!
+        # M6: Unproven caller-supplied satisfied_criteria=("AC1",) MUST STILL FAIL
+        # when no gate stage or verified inbox decision confirmed AC1!
+        with pytest.raises(PreconditionFailed) as unproven_ac1:
+            run_plan_acceptance(
+                uow,
+                run_id=run.id,
+                decided_by=actor_id,
+                ids=ids,
+                now=clock.now(),
+                satisfied_criteria=("AC1",),
+                current_tree_digest=tree_a,
+            )
+        assert unproven_ac1.value.code is ErrorCode.NOT_ACCEPTABLE
+
+        # Confirm AC1 via gate stage result -> ACCEPTED!
+        ac1_req = open_decision_request(
+            uow,
+            run_id=run.id,
+            task_id=by_key["P1#gate"].id,
+            prompt="Confirm acceptance criterion AC1 for plan run",
+            options=("approve", "reject"),
+            ids=ids,
+            now=clock.now(),
+        )
+        answer_decision_request(
+            uow,
+            request_id=ac1_req.id,
+            answered_by=actor_id,
+            chosen_option="approve",
+            rationale="Verified against test evidence",
+            ids=ids,
+            now=clock.now(),
+        )
+        _, st_pg2 = _drive_task_via_orch(
+            uow,
+            run_id=run.id,
+            task_id=by_key["P1#gate"].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=ids,
+            clock=clock,
+            output_digest=tree_a,
+            satisfied_criteria=("AC1",),
+        )
+        assert st_pg2 is TaskStatus.ACCEPTED
         ev_ok, _ = run_plan_acceptance(
             uow,
             run_id=run.id,
             decided_by=actor_id,
             ids=ids,
             now=clock.now(),
-            satisfied_criteria=("AC1",),
             current_tree_digest=tree_a,
         )
         assert ev_ok.accepted is True
+        uow.commit()
 
+
+def test_regression_m7_review_binding_and_idempotency() -> None:
+    """M7: Standalone review rejects mismatched target digest/profile and limits/materials idempotency."""
+    clock = FakeClock(datetime(2026, 12, 15, 23, 2, tzinfo=UTC))
+    ids = SeqIds(2650)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+    tree_a = "sha256:" + "a" * 64
+    tree_b = "sha256:" + "b" * 64
+
+    with backend.uow(_meta(clock, 1)) as uow:
         # M7: Standalone review rejects mismatched target digest or profile AND limits/materials idempotency
         req1 = ReviewRequestInput(
             request_id="m7-rev-1",
@@ -3984,6 +4272,34 @@ def test_regression_m8_m9_m11_cross_run_binding_budget_and_bundle_immutability()
                 now=clock.now(),
             )
         assert no_bind_exc.value.code is ErrorCode.INVALID_REFERENCE
+
+        # M8: start_planned_run for an unseeded revision is rejected with INVALID_REFERENCE
+        with pytest.raises(ValidationFailed) as missing_rev_exc:
+            start_planned_run(
+                uow,
+                workspace_id=ws_id,
+                project_id=proj_id,
+                scope_id=ScopeId(plan_id),
+                plan_id=plan_id,
+                revision_id=rev_id,
+                spec=compiled,
+                created_by=actor_id,
+                ids=ids,
+                now=clock.now(),
+                entity_bindings=bindings,
+            )
+        assert missing_rev_exc.value.code is ErrorCode.INVALID_REFERENCE
+
+        # Seed the revision so subsequent M11/M8/M9 checks validate against authoritative members
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
 
         # M11: Tampered instruction_text with old spec_digest is rejected
         tampered_task = replace(compiled.tasks[0], instruction_text="changed")
@@ -4375,3 +4691,989 @@ def test_regression_m10_m12_n1_runtime_version_timeout_and_abi() -> None:
         e_rt = runtimes_bridge.translate_orch_error(err, operation="op")
         assert type(e_exec) is type(e_ctx) is type(e_rt)
         assert e_exec.code is e_ctx.code is e_rt.code
+
+
+# ---------------------------------------------------------------------------
+# 16. R3 regression tests (B2, B2-inbox, B2-output, M1, M6, M8, M9, B3-order, M12-schedule)
+# ---------------------------------------------------------------------------
+
+
+def test_r3_b2_complete_assignment_handoff_on_prepare_preserves_history_and_fencing() -> None:
+    """R3 B2: Completing assignment on prepare keeps closed token dead while allowing handoff to implement."""
+    clock = FakeClock(datetime(2026, 12, 16, 1, 0, tzinfo=UTC))
+    ids = SeqIds(3000)
+    backend = _make_backend(clock, ids)
+
+    ws_id, proj_id, plan_id, rev_id, actor_id, worker1, worker2, host_id = (
+        WorkspaceId(ids.new_id()),
+        ProjectId(ids.new_id()),
+        PlanId(ids.new_id()),
+        RevisionId(ids.new_id()),
+        PrincipalId(ids.new_id()),
+        WorkerId(ids.new_id()),
+        WorkerId(ids.new_id()),
+        HostId(ids.new_id()),
+    )
+    tree = "sha256:" + "a" * 64
+
+    spec, meta, bindings = _sample_specification(
+        plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
+    )
+    es = compile_revision_to_execution_spec(spec, meta)
+
+    # Case 1: complete_assignment=True on prepare -> new UoW -> advance (A3), claim by worker2, finish
+    with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
+        run, _, tasks = start_planned_run(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(plan_id),
+            plan_id=plan_id,
+            revision_id=rev_id,
+            spec=es,
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+            entity_bindings=bindings,
+        )
+        u1 = tasks[0]
+        a1, _, att1, _ = claim_assignment(
+            uow,
+            run_id=run.id,
+            task_id=u1.id,
+            worker_id=worker1,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        d1, rec1, _ = advance_task(uow, run_id=run.id, task_id=u1.id, ids=ids, now=clock.now())
+        assert (d1.action, d1.stage_id, d1.advance_rule) == ("run_stage", "prepare", "A1")
+        s1 = begin_stage(
+            uow,
+            assignment_id=a1.id,
+            fencing_token=a1.fencing_token,
+            stage_id="prepare",
+            stage_type="prepare_environment",
+            round_no=1,
+            ids=ids,
+            now=clock.now(),
+            decision_id=rec1.id,
+        )
+        record_stage_result(
+            uow,
+            assignment_id=a1.id,
+            fencing_token=a1.fencing_token,
+            stage_id="prepare",
+            stage_execution_id=s1.id,
+            round_no=1,
+            state=StageState.SUCCEEDED,
+            now=clock.now(),
+            result_payload={"ok": True},
+            output_digest=tree,
+            complete_assignment=True,
+        )
+        uow.commit()
+
+    with backend.uow(_meta(clock, 2)) as uow:
+        # Advance returns A3 run_stage(implement) and keeps status READY while unassigned
+        d2, rec2, t_after_adv = advance_task(uow, run_id=run.id, task_id=u1.id, ids=ids, now=clock.now())
+        assert (d2.action, d2.stage_id, d2.advance_rule) == ("run_stage", "implement", "A3")
+        assert t_after_adv.status is TaskStatus.READY
+        assert uow.repo(AssignmentRepository).active_for_task(u1.id) is None
+        assert schedule_ready_tasks(uow, run_id=run.id) == (u1.id,)
+
+        # Closed assignment a1 NEVER revives
+        with pytest.raises(Conflict) as dead_tok:
+            begin_stage(
+                uow,
+                assignment_id=a1.id,
+                fencing_token=a1.fencing_token,
+                stage_id="implement",
+                stage_type="agent_step",
+                round_no=1,
+                ids=ids,
+                now=clock.now(),
+                decision_id=rec2.id,
+            )
+        assert dead_tok.value.code is ErrorCode.LEASE_LOST
+
+        # Worker 2 claims task with strictly higher fencing_token and preserves att1 stage history
+        a2, _, att2, _ = claim_assignment(
+            uow,
+            run_id=run.id,
+            task_id=u1.id,
+            worker_id=worker2,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        assert a2.fencing_token == a1.fencing_token + 1
+        assert att2.id == att1.id
+        assert len(uow.repo(AttemptRepository).list_stages(att2.id)) == 1
+
+        # Fresh advance after claim binds decision to active state version -> implement -> checks -> accept
+        for exp_stage, st_type, payload, out_dig in (
+            ("implement", "agent_step", None, tree),
+            ("checks", "run_checks", {"checks": [{"check_key": "P1.1:V1", "outcome": "passed"}]}, None),
+        ):
+            d_st, rec_st, t_st = advance_task(uow, run_id=run.id, task_id=u1.id, ids=ids, now=clock.now())
+            assert (d_st.action, d_st.stage_id) == ("run_stage", exp_stage)
+            if exp_stage == "implement":
+                assert d_st.advance_rule == "A3"
+                assert t_st.status is TaskStatus.EXECUTING
+            s_st = begin_stage(
+                uow,
+                assignment_id=a2.id,
+                fencing_token=a2.fencing_token,
+                stage_id=exp_stage,
+                stage_type=st_type,
+                round_no=1,
+                ids=ids,
+                now=clock.now(),
+                decision_id=rec_st.id,
+            )
+            record_stage_result(
+                uow,
+                assignment_id=a2.id,
+                fencing_token=a2.fencing_token,
+                stage_id=exp_stage,
+                stage_execution_id=s_st.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+                result_payload=payload,
+                output_digest=out_dig,
+                ids=ids,
+            )
+        d5, _, t_acc = advance_task(uow, run_id=run.id, task_id=u1.id, ids=ids, now=clock.now())
+        assert d5.action == "accept"
+        assert t_acc.status is TaskStatus.ACCEPTED
+        assert uow.repo(AssignmentRepository).active_for_task(u1.id) is None
+        uow.commit()
+
+    # Case 2: without complete_assignment on prepare (U2 unblocked now) still completes across UoWs
+    with backend.uow(_meta(clock, 3)) as uow:
+        u2 = tasks[1]
+        a3, _, _, _ = claim_assignment(
+            uow,
+            run_id=run.id,
+            task_id=u2.id,
+            worker_id=worker1,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        _, ru1, _ = advance_task(uow, run_id=run.id, task_id=u2.id, ids=ids, now=clock.now())
+        su1 = begin_stage(
+            uow,
+            assignment_id=a3.id,
+            fencing_token=a3.fencing_token,
+            stage_id="prepare",
+            stage_type="prepare_environment",
+            round_no=1,
+            ids=ids,
+            now=clock.now(),
+            decision_id=ru1.id,
+        )
+        record_stage_result(
+            uow,
+            assignment_id=a3.id,
+            fencing_token=a3.fencing_token,
+            stage_id="prepare",
+            stage_execution_id=su1.id,
+            round_no=1,
+            state=StageState.SUCCEEDED,
+            now=clock.now(),
+            complete_assignment=False,
+        )
+        uow.commit()
+
+    with backend.uow(_meta(clock, 4)) as uow:
+        for exp_st, st_type, payload, out_dig in (
+            ("implement", "agent_step", None, tree),
+            ("checks", "run_checks", {"checks": [{"check_key": "P1.1:V1", "outcome": "passed"}]}, None),
+        ):
+            _, ru, _ = advance_task(uow, run_id=run.id, task_id=u2.id, ids=ids, now=clock.now())
+            su = begin_stage(
+                uow,
+                assignment_id=a3.id,
+                fencing_token=a3.fencing_token,
+                stage_id=exp_st,
+                stage_type=st_type,
+                round_no=1,
+                ids=ids,
+                now=clock.now(),
+                decision_id=ru.id,
+            )
+            record_stage_result(
+                uow,
+                assignment_id=a3.id,
+                fencing_token=a3.fencing_token,
+                stage_id=exp_st,
+                stage_execution_id=su.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+                result_payload=payload,
+                output_digest=out_dig,
+                ids=ids,
+            )
+        du4, _, u2_acc = advance_task(uow, run_id=run.id, task_id=u2.id, ids=ids, now=clock.now())
+        assert (du4.action, u2_acc.status) == ("accept", TaskStatus.ACCEPTED)
+        uow.commit()
+
+
+def test_r3_b2_inbox_and_m1_stale_decision_rejection() -> None:
+    """R3 B2-inbox & M1: inbox created_at ABI (wait_for G6 WAITING_OWNER) and stale decision blocked."""
+    clock = FakeClock(datetime(2026, 12, 16, 1, 10, tzinfo=UTC))
+    ids = SeqIds(3100)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+    worker_id = WorkerId(ids.new_id())
+    host_id = HostId(ids.new_id())
+
+    # Open inbox request projects created_at to orch-py AND invalidates prior run_stage decision
+    with backend.uow(_meta(clock, 1)) as uow:
+        ar, _, ats = run_adhoc(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=AdhocRequestInput(
+                request_id="r3-inbox-m1",
+                title="Inbox test",
+                instruction_text="Check inbox ABI",
+                write_scope=("docs/x.md",),
+            ),
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        assign, _, _, _ = claim_assignment(
+            uow,
+            run_id=ar.id,
+            task_id=ats[0].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        dec_prep, rec_prep, _ = advance_task(uow, run_id=ar.id, task_id=ats[0].id, ids=ids, now=clock.now())
+        assert (dec_prep.action, dec_prep.stage_id) == ("run_stage", "prepare")
+        req = open_decision_request(
+            uow,
+            run_id=ar.id,
+            task_id=ats[0].id,
+            prompt="Confirm before proceeding?",
+            options=("continue", "fail"),
+            ids=ids,
+            now=clock.now(),
+        )
+        # M1: Stale decision MUST be rejected without changing AWAITING_DECISION or creating AttemptStage
+        with pytest.raises(Conflict) as stale_exc:
+            begin_stage(
+                uow,
+                assignment_id=assign.id,
+                fencing_token=assign.fencing_token,
+                stage_id="prepare",
+                stage_type="prepare_environment",
+                round_no=1,
+                ids=ids,
+                now=clock.now(),
+                decision_id=rec_prep.id,
+            )
+        assert stale_exc.value.code is ErrorCode.VERSION_CONFLICT
+        assert uow.repo(RunTaskRepository).get(ats[0].id).status is TaskStatus.AWAITING_DECISION
+        assert uow.repo(AttemptRepository).list_stages_for_task(ats[0].id) == ()
+        assert uow.repo(InboxRepository).get_request(req.id).status is DecisionRequestStatus.OPEN
+        uow.commit()
+
+    # B2-inbox: In a fresh UoW, advance_task serializes created_at and returns wait_for (G6, WAITING_OWNER)
+    with backend.uow(_meta(clock, 2)) as uow:
+        dec_wait, _, t_wait = advance_task(uow, run_id=ar.id, task_id=ats[0].id, ids=ids, now=clock.now())
+        assert dec_wait.action == "wait_for"
+        assert dec_wait.advance_rule == "G6"
+        assert dec_wait.blocking_code == "WAITING_OWNER"
+        assert t_wait.status is TaskStatus.AWAITING_DECISION
+        assert uow.repo(AttemptRepository).list_stages_for_task(ats[0].id) == ()
+        uow.commit()
+
+
+def test_r3_b2_output_no_fabricated_output_or_green_verdict() -> None:
+    """R3 B2-output: empty results and unknown verdicts never become ready output or verdict_green."""
+    clock = FakeClock(datetime(2026, 12, 16, 1, 15, tzinfo=UTC))
+    ids = SeqIds(3150)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+    worker_id = WorkerId(ids.new_id())
+    host_id = HostId(ids.new_id())
+    tree = "sha256:" + "b" * 64
+
+    # 1. Adhoc: empty execute SUCCEEDED without output_digest MUST NOT accept (OUTPUT_MISSING)
+    with backend.uow(_meta(clock, 3)) as uow:
+        ar2, _, ats2 = run_adhoc(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=AdhocRequestInput(
+                request_id="r3-empty-adhoc",
+                title="Empty output",
+                instruction_text="Produce output",
+                write_scope=("docs/empty.md",),
+            ),
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        a2, _, _, _ = claim_assignment(
+            uow,
+            run_id=ar2.id,
+            task_id=ats2[0].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        for st_id, st_type in (("prepare", "prepare_environment"), ("execute", "agent_step")):
+            d_step, r_step, _ = advance_task(uow, run_id=ar2.id, task_id=ats2[0].id, ids=ids, now=clock.now())
+            assert (d_step.action, d_step.stage_id) == ("run_stage", st_id)
+            stg = begin_stage(
+                uow,
+                assignment_id=a2.id,
+                fencing_token=a2.fencing_token,
+                stage_id=st_id,
+                stage_type=st_type,
+                round_no=1,
+                ids=ids,
+                now=clock.now(),
+                decision_id=r_step.id,
+            )
+            record_stage_result(
+                uow,
+                assignment_id=a2.id,
+                fencing_token=a2.fencing_token,
+                stage_id=st_id,
+                stage_execution_id=stg.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+            )
+        dec_no_out, _, t_no_out = advance_task(
+            uow, run_id=ar2.id, task_id=ats2[0].id, ids=ids, now=clock.now()
+        )
+        assert dec_no_out.action == "escalate"
+        assert "OUTPUT_MISSING" in dec_no_out.reason_codes
+        assert t_no_out.status is not TaskStatus.ACCEPTED
+        uow.commit()
+
+    # 2. Review: missing verdict or unknown verdict becomes result_invalid (never verdict_green)
+    for req_id, payload, out_dig in (
+        ("r3-rev-empty", None, None),
+        ("r3-rev-unknown", {"verdict": "maybe"}, tree),
+        ("r3-rev-no-output", {"verdict": "green"}, None),
+    ):
+        with backend.uow(_meta(clock, 4)) as uow:
+            rr, _, _, rts = request_review(
+                uow,
+                workspace_id=ws_id,
+                project_id=proj_id,
+                scope_id=ScopeId(proj_id),
+                request=ReviewRequestInput(
+                    request_id=req_id,
+                    title="Review validation",
+                    target=ReviewTarget(repository="repo", working_tree=True, tree_digest=tree),
+                ),
+                created_by=actor_id,
+                ids=ids,
+                now=clock.now(),
+            )
+            ra, _, _, _ = claim_assignment(
+                uow,
+                run_id=rr.id,
+                task_id=rts[0].id,
+                worker_id=worker_id,
+                host_id=host_id,
+                ids=ids,
+                now=clock.now(),
+            )
+            _, rp, _ = advance_task(uow, run_id=rr.id, task_id=rts[0].id, ids=ids, now=clock.now())
+            sp = begin_stage(
+                uow,
+                assignment_id=ra.id,
+                fencing_token=ra.fencing_token,
+                stage_id="prepare",
+                stage_type="prepare_environment",
+                round_no=1,
+                ids=ids,
+                now=clock.now(),
+                decision_id=rp.id,
+            )
+            record_stage_result(
+                uow,
+                assignment_id=ra.id,
+                fencing_token=ra.fencing_token,
+                stage_id="prepare",
+                stage_execution_id=sp.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+            )
+            dr, rr_rec, _ = advance_task(uow, run_id=rr.id, task_id=rts[0].id, ids=ids, now=clock.now())
+            assert (dr.action, dr.stage_id) == ("run_stage", "review")
+            sr = begin_stage(
+                uow,
+                assignment_id=ra.id,
+                fencing_token=ra.fencing_token,
+                stage_id="review",
+                stage_type="agent_review",
+                round_no=1,
+                ids=ids,
+                now=clock.now(),
+                decision_id=rr_rec.id,
+            )
+            finished_rev = record_stage_result(
+                uow,
+                assignment_id=ra.id,
+                fencing_token=ra.fencing_token,
+                stage_id="review",
+                stage_execution_id=sr.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+                result_payload=payload,
+                output_digest=out_dig,
+            )
+            if payload != {"verdict": "green"}:
+                assert finished_rev.outcome_kind == "result_invalid"
+            dec_after, _, t_after = advance_task(
+                uow, run_id=rr.id, task_id=rts[0].id, ids=ids, now=clock.now()
+            )
+            assert dec_after.action != "accept"
+            assert t_after.status is not TaskStatus.ACCEPTED
+            uow.commit()
+
+    # Positive review path with real verdict + output_digest -> ACCEPTED (F7)
+    with backend.uow(_meta(clock, 5)) as uow:
+        rr_ok, _, _, rts_ok = request_review(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=ReviewRequestInput(
+                request_id="r3-rev-ok",
+                title="Valid review",
+                target=ReviewTarget(repository="repo", working_tree=True, tree_digest=tree),
+            ),
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        _, st_ok = _drive_task_via_orch(
+            uow,
+            run_id=rr_ok.id,
+            task_id=rts_ok[0].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=ids,
+            clock=clock,
+            output_digest=tree,
+            tree_digest=tree,
+            review_profile="reviewer",
+        )
+        assert st_ok is TaskStatus.ACCEPTED
+        uow.commit()
+
+
+def test_r3_m6_checks_validation_and_verified_acceptance_criteria() -> None:
+    """R3 M6: run_checks rejects missing/malformed/failed checks without false passed; AC1 requires proof."""
+    clock = FakeClock(datetime(2026, 12, 16, 1, 20, tzinfo=UTC))
+    ids = SeqIds(3200)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    plan_id = PlanId(ids.new_id())
+    rev_id = RevisionId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+    worker_id = WorkerId(ids.new_id())
+    host_id = HostId(ids.new_id())
+    tree = "sha256:" + "c" * 64
+
+    spec, meta, bindings = _sample_specification(
+        plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
+    )
+    es = compile_revision_to_execution_spec(spec, meta)
+
+    with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
+        run, _, tasks = start_planned_run(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(plan_id),
+            plan_id=plan_id,
+            revision_id=rev_id,
+            spec=es,
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+            entity_bindings=bindings,
+        )
+        by_key = {t.display_key: t for t in tasks}
+        u1 = by_key["P1.1/U1"]
+        a1, _, _, _ = claim_assignment(
+            uow,
+            run_id=run.id,
+            task_id=u1.id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        for st_id, st_type, out_dig in (
+            ("prepare", "prepare_environment", None),
+            ("implement", "agent_step", tree),
+        ):
+            _, r_s, _ = advance_task(uow, run_id=run.id, task_id=u1.id, ids=ids, now=clock.now())
+            stg = begin_stage(
+                uow,
+                assignment_id=a1.id,
+                fencing_token=a1.fencing_token,
+                stage_id=st_id,
+                stage_type=st_type,
+                round_no=1,
+                ids=ids,
+                now=clock.now(),
+                decision_id=r_s.id,
+            )
+            record_stage_result(
+                uow,
+                assignment_id=a1.id,
+                fencing_token=a1.fencing_token,
+                stage_id=st_id,
+                stage_execution_id=stg.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+                output_digest=out_dig,
+            )
+        d_chk, r_chk, _ = advance_task(uow, run_id=run.id, task_id=u1.id, ids=ids, now=clock.now())
+        assert (d_chk.action, d_chk.stage_id) == ("run_stage", "checks")
+        s_chk = begin_stage(
+            uow,
+            assignment_id=a1.id,
+            fencing_token=a1.fencing_token,
+            stage_id="checks",
+            stage_type="run_checks",
+            round_no=1,
+            ids=ids,
+            now=clock.now(),
+            decision_id=r_chk.id,
+        )
+
+        # (a) Missing checks with SUCCEEDED -> NOT_ACCEPTABLE, 0 rows written
+        with pytest.raises(PreconditionFailed) as no_chk_exc:
+            record_stage_result(
+                uow,
+                assignment_id=a1.id,
+                fencing_token=a1.fencing_token,
+                stage_id="checks",
+                stage_execution_id=s_chk.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+                result_payload=None,
+                ids=ids,
+            )
+        assert no_chk_exc.value.code is ErrorCode.NOT_ACCEPTABLE
+        assert uow.repo(CheckExecutionRepository).list_for_task(u1.id) == ()
+
+        # (b) Malformed dict checks={"P1.1:V1": "failed"} -> SCHEMA_INVALID, 0 rows written
+        with pytest.raises(ValidationFailed) as bad_fmt_exc:
+            record_stage_result(
+                uow,
+                assignment_id=a1.id,
+                fencing_token=a1.fencing_token,
+                stage_id="checks",
+                stage_execution_id=s_chk.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+                result_payload={"checks": {"P1.1:V1": "failed"}},
+                ids=ids,
+            )
+        assert bad_fmt_exc.value.code is ErrorCode.SCHEMA_INVALID
+        assert uow.repo(CheckExecutionRepository).list_for_task(u1.id) == ()
+
+        # (c) Explicit failed check with SUCCEEDED -> NOT_ACCEPTABLE, 0 passed rows written
+        with pytest.raises(PreconditionFailed) as fail_chk_exc:
+            record_stage_result(
+                uow,
+                assignment_id=a1.id,
+                fencing_token=a1.fencing_token,
+                stage_id="checks",
+                stage_execution_id=s_chk.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+                result_payload={"checks": [{"check_key": "P1.1:V1", "outcome": "failed"}]},
+                ids=ids,
+            )
+        assert fail_chk_exc.value.code is ErrorCode.NOT_ACCEPTABLE
+        assert uow.repo(CheckExecutionRepository).list_for_task(u1.id) == ()
+
+        # (d) Explicit passed check succeeds and records real CheckExecution row
+        record_stage_result(
+            uow,
+            assignment_id=a1.id,
+            fencing_token=a1.fencing_token,
+            stage_id="checks",
+            stage_execution_id=s_chk.id,
+            round_no=1,
+            state=StageState.SUCCEEDED,
+            now=clock.now(),
+            result_payload={"checks": [{"check_key": "P1.1:V1", "outcome": "passed"}]},
+            ids=ids,
+        )
+        recorded_checks = [
+            (c.check_key, c.outcome) for c in uow.repo(CheckExecutionRepository).list_for_task(u1.id)
+        ]
+        assert recorded_checks == [("P1.1:V1", "passed")]
+        d_acc, _, u1_done = advance_task(uow, run_id=run.id, task_id=u1.id, ids=ids, now=clock.now())
+        assert d_acc.action == "accept"
+        assert u1_done.status is TaskStatus.ACCEPTED
+
+        # Finish U2, P1.1#gate (with GREEN review, NO AC1), P1#gate (NO AC1)
+        for key, rev_prof in (("P1.1/U2", None), ("P1.1#gate", "reviewer"), ("P1#gate", None)):
+            _, st = _drive_task_via_orch(
+                uow,
+                run_id=run.id,
+                task_id=by_key[key].id,
+                worker_id=worker_id,
+                host_id=host_id,
+                ids=ids,
+                clock=clock,
+                output_digest=tree,
+                tree_digest=tree if rev_prof else None,
+                review_profile=rev_prof,
+            )
+            assert st is TaskStatus.ACCEPTED
+
+        # Passing bare satisfied_criteria=("AC1",) without gate/decision proof MUST fail!
+        with pytest.raises(PreconditionFailed) as bare_crit_exc:
+            run_plan_acceptance(
+                uow,
+                run_id=run.id,
+                decided_by=actor_id,
+                ids=ids,
+                now=clock.now(),
+                satisfied_criteria=("AC1",),
+                current_tree_digest=tree,
+            )
+        assert bare_crit_exc.value.code is ErrorCode.NOT_ACCEPTABLE
+        uow.commit()
+
+
+def test_r3_m8_entity_binding_swap_and_m9_atomic_budget_release() -> None:
+    """R3 M8: Reject swapped/foreign entity bindings; R3 M9: Failed budget release keeps reservation open."""
+    clock = FakeClock(datetime(2026, 12, 16, 1, 30, tzinfo=UTC))
+    ids = SeqIds(3300)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    plan_id = PlanId(ids.new_id())
+    rev_id = RevisionId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+
+    spec, meta, bindings = _sample_specification(
+        plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
+    )
+    es = compile_revision_to_execution_spec(spec, meta)
+
+    # M8: Reject swapped U1/U2, duplicated U1=U2, foreign UUID, and missing binding BEFORE persisting
+    with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
+        bad_binding_cases = [
+            # Swap U1 <-> U2 within the same revision
+            {**bindings, "P1.1/U1": bindings["P1.1/U2"], "P1.1/U2": bindings["P1.1/U1"]},
+            # Duplicate U2 into U1
+            {**bindings, "P1.1/U1": bindings["P1.1/U2"]},
+            # Foreign UUID not in revision
+            {**bindings, "P1.1/U1": (EntityId(ids.new_id()), "unit")},
+            # Missing U1 binding
+            {k: v for k, v in bindings.items() if k != "P1.1/U1"},
+        ]
+        for bad_bind in bad_binding_cases:
+            with pytest.raises(ValidationFailed) as bind_exc:
+                start_planned_run(
+                    uow,
+                    workspace_id=ws_id,
+                    project_id=proj_id,
+                    scope_id=ScopeId(plan_id),
+                    plan_id=plan_id,
+                    revision_id=rev_id,
+                    spec=es,
+                    created_by=actor_id,
+                    ids=ids,
+                    now=clock.now(),
+                    entity_bindings=bad_bind,
+                )
+            assert bind_exc.value.code is ErrorCode.INVALID_REFERENCE
+        assert uow.repo(RunRepository).list_active_for_project(proj_id) == ()
+
+        # Valid bindings for U1, U2, P1.1#gate, P1#gate succeed
+        ok_run, _, ok_tasks = start_planned_run(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(plan_id),
+            plan_id=plan_id,
+            revision_id=rev_id,
+            spec=es,
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+            entity_bindings=bindings,
+        )
+        assert len(ok_tasks) == 4
+        assert ok_run.status is RunStatus.RUNNING
+        uow.commit()
+
+    # M9: Mismatched released_tokens or released_cost_microusd caught in UoW + commit leaves reservation OPEN
+    with backend.uow(_meta(clock, 2)) as uow:
+        ar, _, ats = run_adhoc(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=AdhocRequestInput(
+                request_id="r3-m9-budget",
+                title="Budget atomicity",
+                instruction_text="Docs only",
+                write_scope=("docs/budget.md",),
+            ),
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        acct = BudgetAccount(
+            id=ids.new_id(),
+            workspace_id=ws_id,
+            project_id=proj_id,
+            run_id=ar.id,
+            max_tokens=100,
+            used_tokens=0,
+            reserved_tokens=0,
+            max_cost_microusd=100,
+            used_cost_microusd=0,
+            reserved_cost_microusd=0,
+        )
+        uow.repo(BudgetRepository).add_account(acct)
+        _, res = reserve_budget(
+            uow,
+            run_id=ar.id,
+            task_id=ats[0].id,
+            tokens=100,
+            cost_microusd=100,
+            ids=ids,
+            now=clock.now(),
+        )
+        with pytest.raises(ValidationFailed) as tok_err:
+            consume_budget(
+                uow,
+                run_id=ar.id,
+                tokens=0,
+                cost_microusd=0,
+                release_reservation_id=res.id,
+                released_tokens=99,
+            )
+        assert tok_err.value.code is ErrorCode.SCHEMA_INVALID
+        with pytest.raises(ValidationFailed) as cost_err:
+            consume_budget(
+                uow,
+                run_id=ar.id,
+                tokens=0,
+                cost_microusd=0,
+                release_reservation_id=res.id,
+                released_cost_microusd=99,
+            )
+        assert cost_err.value.code is ErrorCode.SCHEMA_INVALID
+        uow.commit()
+
+    # New UoW: reservation is STILL OPEN with intact counters, and can be validly released ONCE
+    with backend.uow(_meta(clock, 3)) as uow:
+        acct_live = uow.repo(BudgetRepository).get_for_run(ar.id)
+        assert acct_live is not None
+        assert acct_live.reserved_tokens == 100
+        assert acct_live.reserved_cost_microusd == 100
+        open_res = uow.repo(BudgetRepository).list_open_reservations(acct.id)
+        assert len(open_res) == 1
+        assert open_res[0].id == res.id
+
+        acct_done = consume_budget(
+            uow,
+            run_id=ar.id,
+            tokens=25,
+            cost_microusd=10,
+            release_reservation_id=res.id,
+            released_tokens=100,
+            released_cost_microusd=100,
+        )
+        assert acct_done.reserved_tokens == 0
+        assert acct_done.reserved_cost_microusd == 0
+        assert acct_done.used_tokens == 25
+        assert uow.repo(BudgetRepository).list_open_reservations(acct.id) == ()
+
+        with pytest.raises(PreconditionFailed) as second_rel:
+            consume_budget(uow, run_id=ar.id, tokens=0, cost_microusd=0, release_reservation_id=res.id)
+        assert second_rel.value.code is ErrorCode.INVALID_TRANSITION
+        uow.commit()
+
+
+def test_r3_b3_order_and_m12_schedule_notes() -> None:
+    """R3 B3-order & M12-schedule: pre-claimed adhoc blocked after plan start; autopilot checks deadline."""
+    clock = FakeClock(datetime(2026, 12, 16, 1, 40, tzinfo=UTC))
+    ids = SeqIds(3400)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    plan_id = PlanId(ids.new_id())
+    rev_id = RevisionId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+    worker_id = WorkerId(ids.new_id())
+    host_id = HostId(ids.new_id())
+
+    spec, meta, bindings = _sample_specification(
+        plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
+    )
+    es = compile_revision_to_execution_spec(spec, meta)
+
+    # B3-order: adhoc claimed BEFORE planned run starts is blocked at begin_stage once plan is active
+    with backend.uow(_meta(clock, 1)) as uow:
+        ar, _, ats = run_adhoc(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=AdhocRequestInput(
+                request_id="r3-b3-order",
+                title="Pre-claimed adhoc",
+                instruction_text="Touch src/a/**",
+                task_key=" P1.1/U1 ",
+                write_scope=("src/a/**",),
+            ),
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        a_adhoc, _, _, _ = claim_assignment(
+            uow,
+            run_id=ar.id,
+            task_id=ats[0].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        _, r_ad, _ = advance_task(uow, run_id=ar.id, task_id=ats[0].id, ids=ids, now=clock.now())
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
+        start_planned_run(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(plan_id),
+            plan_id=plan_id,
+            revision_id=rev_id,
+            spec=es,
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+            entity_bindings=bindings,
+        )
+        with pytest.raises(Forbidden) as bypass_exc:
+            begin_stage(
+                uow,
+                assignment_id=a_adhoc.id,
+                fencing_token=a_adhoc.fencing_token,
+                stage_id="prepare",
+                stage_type="prepare_environment",
+                round_no=1,
+                ids=ids,
+                now=clock.now(),
+                decision_id=r_ad.id,
+            )
+        assert bypass_exc.value.details.get("reason") == "plan_stage_bypass"
+        uow.commit()
+
+    # M12-schedule: Autopilot and autopilot_tick(now=...) exclude overdue runs before timeout_enforcer runs
+    proj2 = ProjectId(ids.new_id())
+    with backend.uow(_meta(clock, 2)) as uow:
+        exp_run, _, _ = run_adhoc(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj2,
+            scope_id=ScopeId(proj2),
+            request=AdhocRequestInput(
+                request_id="r3-m12-exp",
+                title="Expiring adhoc",
+                instruction_text="Docs",
+                write_scope=("docs/exp.md",),
+            ),
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+            deadline_at=clock.now() + timedelta(seconds=5),
+        )
+        uow.commit()
+
+    clock.advance(10)
+    with backend.uow(_meta(clock, 3)) as uow:
+        assert schedule_ready_tasks(uow, run_id=exp_run.id, now=clock.now()) == ()
+        assert exp_run.id not in autopilot_tick(uow, project_id=proj2, now=clock.now())
+    autopilot = Autopilot(backend.uow, clock=clock, ids=ids, projects=lambda: (proj2,))
+    assert autopilot.tick().processed == 0
+    with backend.uow(_meta(clock, 4)) as uow:
+        assert enforce_timeouts(uow, now=clock.now(), limit=1) == 1
+        uow.commit()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from typing import Any, cast
@@ -113,8 +113,15 @@ def _collect_gate_satisfied_criteria(uow: UnitOfWork, tasks: Sequence[RunTask]) 
     attempt_repo = uow.repo(AttemptRepository)
     found: set[str] = set()
     for task in tasks:
+        if task.status is not TaskStatus.ACCEPTED:
+            continue
         for stage in attempt_repo.list_stages_for_task(task.id):
-            if stage.state is not StageState.SUCCEEDED or stage.result_payload is None:
+            if (
+                stage.state is not StageState.SUCCEEDED
+                or stage.outcome_kind != "accepted"
+                or stage.result_payload is None
+                or stage.result_payload.get("accepted") is False
+            ):
                 continue
             if stage.stage_type not in {"acceptance_gate", "phase_gate", "plan_acceptance"}:
                 continue
@@ -125,6 +132,39 @@ def _collect_gate_satisfied_criteria(uow: UnitOfWork, tasks: Sequence[RunTask]) 
                     if val:
                         found.add(val)
     return found
+
+
+def _collect_decision_satisfied_criteria(
+    uow: UnitOfWork,
+    *,
+    run_id: RunId,
+    workspace_id: UUID,
+    criterion_decision_ids: Mapping[str, UUID],
+) -> set[str]:
+    if not criterion_decision_ids:
+        return set()
+    inbox = uow.repo(InboxRepository)
+    approved_options = {"accept", "approve", "accept_deviation", "satisfied"}
+    verified: set[str] = set()
+    for raw_crit, request_id in criterion_decision_ids.items():
+        crit = raw_crit.strip()
+        if not crit:
+            continue
+        try:
+            req = inbox.get_request(request_id)
+        except NotFound:
+            continue
+        if (
+            req.run_id != run_id
+            or req.workspace_id != workspace_id
+            or req.status is not DecisionRequestStatus.ANSWERED
+            or crit not in req.prompt
+        ):
+            continue
+        answer = inbox.get_answer_for_request(request_id)
+        if answer is not None and answer.chosen_option.strip().lower() in approved_options:
+            verified.add(crit)
+    return verified
 
 
 def record_review_verdict(  # noqa: PLR0913 - explicit review verdict fields
@@ -186,7 +226,7 @@ def record_review_verdict(  # noqa: PLR0913 - explicit review verdict fields
     return record
 
 
-def run_plan_acceptance(
+def run_plan_acceptance(  # noqa: PLR0913 - explicit plan acceptance parameters
     uow: UnitOfWork,
     *,
     run_id: RunId,
@@ -196,8 +236,10 @@ def run_plan_acceptance(
     required_criteria: Sequence[str] = (),
     satisfied_criteria: Sequence[str] = (),
     current_tree_digest: str | None = None,
+    criterion_decision_ids: Mapping[str, UUID] = {},
 ) -> tuple[PlanAcceptanceEvaluation, PlanAcceptanceRecord]:
     """Evaluate and persist ``PlanAcceptance`` for a planned run using proofs from its frozen spec."""
+    del satisfied_criteria  # Unbacked caller-supplied criterion names are never trusted as proof.
     run_repo = uow.repo(RunRepository)
     run = run_repo.get(run_id)
     if run.kind is not RunKind.PLAN or run.plan_id is None or run.revision_id is None:
@@ -211,7 +253,13 @@ def run_plan_acceptance(
     reviews_by_task = {t.id: _resolve_task_reviews(uow, t) for t in tasks}
     checks_by_task = {t.id: _resolve_task_check_proofs(uow, t) for t in tasks}
     gate_criteria = _collect_gate_satisfied_criteria(uow, tasks)
-    all_satisfied = tuple(dict.fromkeys((*satisfied_criteria, *sorted(gate_criteria))))
+    decision_criteria = _collect_decision_satisfied_criteria(
+        uow,
+        run_id=run_id,
+        workspace_id=run.workspace_id,
+        criterion_decision_ids=criterion_decision_ids,
+    )
+    all_satisfied = tuple(sorted(gate_criteria | decision_criteria))
 
     evaluation = evaluate_plan_acceptance(
         tasks=tasks,
@@ -423,35 +471,58 @@ def consume_budget(
     actual_released_tokens = 0
     actual_released_cost = 0
     if release_reservation_id is not None:
+        try:
+            existing = repo.get_reservation(release_reservation_id)
+        except NotFound as exc:
+            raise PreconditionFailed(
+                ErrorCode.INVALID_TRANSITION,
+                "budget reservation not found, does not belong to account/run, or is already released",
+                details={
+                    "reservation_id": str(release_reservation_id),
+                    "account_id": str(account.id),
+                    "run_id": str(run_id),
+                },
+            ) from exc
+        if existing.account_id != account.id or existing.run_id != run_id or existing.released:
+            raise PreconditionFailed(
+                ErrorCode.INVALID_TRANSITION,
+                "budget reservation not found, does not belong to account/run, or is already released",
+                details={
+                    "reservation_id": str(release_reservation_id),
+                    "account_id": str(account.id),
+                    "run_id": str(run_id),
+                },
+            )
+        if released_tokens and released_tokens != existing.tokens:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "released_tokens does not match reservation tokens",
+                details={"expected": existing.tokens, "actual": released_tokens},
+            )
+        if released_cost_microusd and released_cost_microusd != existing.cost_microusd:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "released_cost_microusd does not match reservation cost_microusd",
+                details={"expected": existing.cost_microusd, "actual": released_cost_microusd},
+            )
+        if (
+            account.reserved_tokens < existing.tokens
+            or account.reserved_cost_microusd < existing.cost_microusd
+        ):
+            raise Conflict(
+                ErrorCode.VERSION_CONFLICT,
+                "reserved budget counter underflow",
+                details={"account_id": str(account.id)},
+            )
         reservation = repo.release_reservation(
             release_reservation_id,
             account_id=account.id,
             run_id=run_id,
+            expected_tokens=existing.tokens,
+            expected_cost_microusd=existing.cost_microusd,
         )
-        if released_tokens and released_tokens != reservation.tokens:
-            raise ValidationFailed(
-                ErrorCode.SCHEMA_INVALID,
-                "released_tokens does not match reservation tokens",
-                details={"expected": reservation.tokens, "actual": released_tokens},
-            )
-        if released_cost_microusd and released_cost_microusd != reservation.cost_microusd:
-            raise ValidationFailed(
-                ErrorCode.SCHEMA_INVALID,
-                "released_cost_microusd does not match reservation cost_microusd",
-                details={"expected": reservation.cost_microusd, "actual": released_cost_microusd},
-            )
         actual_released_tokens = reservation.tokens
         actual_released_cost = reservation.cost_microusd
-
-    if (
-        account.reserved_tokens < actual_released_tokens
-        or account.reserved_cost_microusd < actual_released_cost
-    ):
-        raise Conflict(
-            ErrorCode.VERSION_CONFLICT,
-            "reserved budget counter underflow",
-            details={"account_id": str(account.id)},
-        )
 
     updated = replace(
         account,

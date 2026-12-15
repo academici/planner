@@ -53,8 +53,9 @@ class Autopilot:
         first_error: Exception | None = None
         for project_id in self._projects():
             try:
+                tick_now = self._clock.now()
                 with self._uow_factory(_meta(self._ids, self._clock)) as uow:
-                    ready_map = autopilot_tick(uow, project_id=project_id, limit=self._limit)
+                    ready_map = autopilot_tick(uow, project_id=project_id, limit=self._limit, now=tick_now)
                     uow.commit()
                 processed += sum(len(tasks) for tasks in ready_map.values())
             except Cancelled:

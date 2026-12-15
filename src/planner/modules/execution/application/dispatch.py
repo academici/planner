@@ -271,15 +271,30 @@ def claim_assignment(
         )
 
     next_token = task.fencing_epoch + 1
-    attempt_id = AttemptId(ids.new_id())
-    attempt = Attempt(
-        id=attempt_id,
-        run_id=run_id,
-        task_id=task_id,
-        attempt_no=task.attempt_count + 1,
-        state=AttemptState.RUNNING,
-        started_at=now,
-    )
+    attempt_repo = uow.repo(AttemptRepository)
+    existing_attempt: Attempt | None = None
+    if task.current_attempt_id is not None:
+        candidate = attempt_repo.get(task.current_attempt_id)
+        if candidate.state is AttemptState.RUNNING:
+            existing_attempt = candidate
+
+    if existing_attempt is not None:
+        attempt = existing_attempt
+        attempt_id = existing_attempt.id
+        next_attempt_count = task.attempt_count
+    else:
+        attempt_id = AttemptId(ids.new_id())
+        next_attempt_count = task.attempt_count + 1
+        attempt = Attempt(
+            id=attempt_id,
+            run_id=run_id,
+            task_id=task_id,
+            attempt_no=next_attempt_count,
+            state=AttemptState.RUNNING,
+            started_at=now,
+        )
+        attempt_repo.add(attempt)
+
     assignment = Assignment(
         id=ids.new_id(),
         workspace_id=run.workspace_id,
@@ -302,12 +317,11 @@ def claim_assignment(
         task,
         status=TaskStatus.ASSIGNED,
         current_attempt_id=attempt_id,
-        attempt_count=task.attempt_count + 1,
+        attempt_count=next_attempt_count,
         fencing_epoch=next_token,
         last_activity_at=now,
         row_version=task.row_version + 1,
     )
-    uow.repo(AttemptRepository).add(attempt)
     assign_repo.add(assignment, lease)
     task_repo.save(updated_task, expected_version=task.row_version)
     uow.record(
@@ -406,6 +420,92 @@ def _find_workflow_stage(workflow: Mapping[str, Any], stage_id: str) -> Mapping[
     return None
 
 
+def _validate_stage_decision(
+    uow: UnitOfWork,
+    *,
+    assignment: Assignment,
+    task: RunTask,
+    attempt: Attempt,
+    stage_id: str,
+    round_no: int,
+    decision_id: UUID | None,
+    expected_state_version: int | None,
+) -> DecisionRecord:
+    decisions = uow.repo(DecisionRecordRepository).list_for_task(task.id)
+    if not decisions:
+        raise PreconditionFailed(
+            ErrorCode.INVALID_TRANSITION,
+            "begin_stage requires an authoritative orch-py run_stage decision",
+            details={"task_id": str(task.id), "stage_id": stage_id},
+        )
+    latest = decisions[-1]
+    if decision_id is not None and latest.id != decision_id:
+        raise Conflict(
+            ErrorCode.VERSION_CONFLICT,
+            "supplied decision_id is stale or does not match the latest decision",
+            details={"supplied_decision_id": str(decision_id), "latest_decision_id": str(latest.id)},
+        )
+    if latest.run_id != assignment.run_id or latest.action != "run_stage":
+        raise PreconditionFailed(
+            ErrorCode.INVALID_TRANSITION,
+            f"latest orch-py decision action is {latest.action!r}, not 'run_stage'",
+            details={"decision_id": str(latest.id), "action": latest.action},
+        )
+    if latest.attempt_id is not None and latest.attempt_id != assignment.attempt_id:
+        raise Conflict(
+            ErrorCode.VERSION_CONFLICT,
+            "orch-py decision does not belong to the active attempt",
+            details={
+                "decision_id": str(latest.id),
+                "decision_attempt_id": str(latest.attempt_id),
+                "assignment_attempt_id": str(assignment.attempt_id),
+            },
+        )
+    expected_post_version = (
+        latest.resulting_state_version
+        if latest.resulting_state_version is not None
+        else latest.expected_state_version + 1
+    )
+    if task.row_version != expected_post_version:
+        raise Conflict(
+            ErrorCode.VERSION_CONFLICT,
+            "orch-py decision is stale: task state changed after the decision was recorded",
+            details={
+                "decision_id": str(latest.id),
+                "decision_state_version": expected_post_version,
+                "current_task_version": task.row_version,
+            },
+        )
+    if expected_state_version is not None and latest.expected_state_version != expected_state_version:
+        raise Conflict(
+            ErrorCode.VERSION_CONFLICT,
+            "decision expected_state_version mismatch",
+            details={"expected": expected_state_version, "actual": latest.expected_state_version},
+        )
+    if latest.decided_at < attempt.started_at:
+        raise Conflict(
+            ErrorCode.VERSION_CONFLICT,
+            "latest orch-py decision predates the active attempt",
+            details={"decision_id": str(latest.id)},
+        )
+    decided_round = latest.round_no if latest.round_no is not None else 1
+    if latest.stage_id != stage_id or decided_round != round_no:
+        raise PreconditionFailed(
+            ErrorCode.INVALID_TRANSITION,
+            (
+                f"stage ({stage_id!r}, round {round_no}) does not match orch-py decision "
+                f"({latest.stage_id!r}, round {decided_round})"
+            ),
+            details={
+                "requested_stage_id": stage_id,
+                "decided_stage_id": latest.stage_id,
+                "requested_round_no": round_no,
+                "decided_round_no": decided_round,
+            },
+        )
+    return latest
+
+
 def begin_stage(  # noqa: PLR0913 - explicit stage start parameters
     uow: UnitOfWork,
     *,
@@ -423,6 +523,7 @@ def begin_stage(  # noqa: PLR0913 - explicit stage start parameters
     assignment, _lease, task, run = _verify_live_fencing(
         uow, assignment_id=assignment_id, fencing_token=fencing_token, now=now
     )
+    enforce_adhoc_task_no_plan_bypass(uow, run=run, task=task)
     if task.status in TERMINAL_TASK_STATUSES:
         raise Conflict(
             ErrorCode.LEASE_LOST,
@@ -435,63 +536,33 @@ def begin_stage(  # noqa: PLR0913 - explicit stage start parameters
             "assignment attempt is not the task's active attempt",
             details={"assignment_id": str(assignment_id)},
         )
+    open_inbox = [
+        req for req in uow.repo(InboxRepository).list_open_for_run(task.run_id) if req.task_id == task.id
+    ]
+    blocked_statuses = {TaskStatus.AWAITING_DECISION, TaskStatus.BLOCKED, TaskStatus.MANUAL_PENDING}
+    if task.status in blocked_statuses or open_inbox:
+        raise Conflict(
+            ErrorCode.VERSION_CONFLICT,
+            "cannot start stage while task is blocked or awaiting an inbox decision",
+            details={
+                "task_id": str(task.id),
+                "status": task.status.value,
+                "open_requests": len(open_inbox),
+            },
+        )
 
     attempt_repo = uow.repo(AttemptRepository)
     attempt = attempt_repo.get(assignment.attempt_id)
-    decisions = uow.repo(DecisionRecordRepository).list_for_task(task.id)
-    if not decisions:
-        raise PreconditionFailed(
-            ErrorCode.INVALID_TRANSITION,
-            "begin_stage requires an authoritative orch-py run_stage decision",
-            details={"task_id": str(task.id), "stage_id": stage_id},
-        )
-    latest_decision = decisions[-1]
-    if decision_id is not None and latest_decision.id != decision_id:
-        raise Conflict(
-            ErrorCode.VERSION_CONFLICT,
-            "supplied decision_id is stale or does not match the latest decision",
-            details={"supplied_decision_id": str(decision_id), "latest_decision_id": str(latest_decision.id)},
-        )
-    if latest_decision.run_id != assignment.run_id or latest_decision.action != "run_stage":
-        raise PreconditionFailed(
-            ErrorCode.INVALID_TRANSITION,
-            f"latest orch-py decision action is {latest_decision.action!r}, not 'run_stage'",
-            details={"decision_id": str(latest_decision.id), "action": latest_decision.action},
-        )
-    if (
-        expected_state_version is not None
-        and latest_decision.expected_state_version != expected_state_version
-    ):
-        raise Conflict(
-            ErrorCode.VERSION_CONFLICT,
-            "decision expected_state_version mismatch",
-            details={
-                "expected": expected_state_version,
-                "actual": latest_decision.expected_state_version,
-            },
-        )
-    if latest_decision.decided_at < attempt.started_at:
-        raise Conflict(
-            ErrorCode.VERSION_CONFLICT,
-            "latest orch-py decision predates the active attempt",
-            details={"decision_id": str(latest_decision.id)},
-        )
-
-    decided_round = latest_decision.round_no if latest_decision.round_no is not None else 1
-    if latest_decision.stage_id != stage_id or decided_round != round_no:
-        raise PreconditionFailed(
-            ErrorCode.INVALID_TRANSITION,
-            (
-                f"stage ({stage_id!r}, round {round_no}) does not match orch-py decision "
-                f"({latest_decision.stage_id!r}, round {decided_round})"
-            ),
-            details={
-                "requested_stage_id": stage_id,
-                "decided_stage_id": latest_decision.stage_id,
-                "requested_round_no": round_no,
-                "decided_round_no": decided_round,
-            },
-        )
+    latest_decision = _validate_stage_decision(
+        uow,
+        assignment=assignment,
+        task=task,
+        attempt=attempt,
+        stage_id=stage_id,
+        round_no=round_no,
+        decision_id=decision_id,
+        expected_state_version=expected_state_version,
+    )
 
     bundle = uow.repo(ExecutionBundleRepository).get(assignment.run_id)
     stage_def = _find_workflow_stage(bundle.workflow_definition, stage_id)
@@ -597,12 +668,17 @@ def _derive_outcome_kind(
             return "checks_error" if error_code and "ERROR" in error_code.upper() else "checks_failed"
         return "not_acceptable" if stage_type in gate_types else "runtime_error"
     if stage_type == "agent_review":
+        raw_verdict = (result_payload or {}).get("verdict")
         verdict_map = {
             "green": "verdict_green",
             "attention": "verdict_attention",
             "red": "verdict_red",
         }
-        return verdict_map.get(str((result_payload or {}).get("verdict", "green")).lower(), "verdict_green")
+        return (
+            verdict_map.get(raw_verdict.strip().lower(), "result_invalid")
+            if isinstance(raw_verdict, str)
+            else "result_invalid"
+        )
     if stage_type in gate_types:
         return "not_acceptable" if (result_payload or {}).get("accepted") is False else "accepted"
     return "success"
@@ -621,9 +697,20 @@ def _record_stage_checks(
     if stage.stage_type != "run_checks":
         return
     check_repo = uow.repo(CheckExecutionRepository)
-    explicit_checks = None if result_payload is None else result_payload.get("checks")
-    if isinstance(explicit_checks, Sequence) and not isinstance(explicit_checks, (str, bytes)):
-        by_key: dict[str, str] = {}
+    has_checks_field = result_payload is not None and "checks" in result_payload
+    explicit_checks = None if not has_checks_field or result_payload is None else result_payload.get("checks")
+    if has_checks_field and (
+        not isinstance(explicit_checks, Sequence) or isinstance(explicit_checks, (str, bytes, Mapping))
+    ):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "run_checks result_payload.checks must be a list of check execution objects",
+            details={"field": "checks"},
+        )
+
+    validated: list[CheckExecution] = []
+    by_key: dict[str, str] = {}
+    if explicit_checks is not None:
         for idx, raw in enumerate(cast("Sequence[Any]", explicit_checks)):
             if not isinstance(raw, Mapping):
                 raise ValidationFailed(ErrorCode.SCHEMA_INVALID, f"checks[{idx}] must be an object")
@@ -640,7 +727,7 @@ def _record_stage_checks(
             rec_id = (
                 ids.new_id() if ids is not None else uuid5(_CHECK_UUID_NS, f"{stage.id}:{idx}:{check_key}")
             )
-            check_repo.add(
+            validated.append(
                 CheckExecution(
                     id=rec_id,
                     workspace_id=task.workspace_id,
@@ -654,34 +741,21 @@ def _record_stage_checks(
                 )
             )
             by_key[check_key] = outcome
-        if state is StageState.SUCCEEDED:
-            for req_key in task.checks:
-                if by_key.get(req_key) != "passed":
-                    raise PreconditionFailed(
-                        ErrorCode.NOT_ACCEPTABLE,
-                        f"run_checks cannot succeed while required check {req_key!r} is not passed",
-                        details={"check_key": req_key},
-                    )
-        return
 
-    if not task.checks:
-        return
-    derived_outcome = "passed" if state is StageState.SUCCEEDED else "failed"
-    for idx, check_key in enumerate(task.checks):
-        rec_id = ids.new_id() if ids is not None else uuid5(_CHECK_UUID_NS, f"{stage.id}:{idx}:{check_key}")
-        check_repo.add(
-            CheckExecution(
-                id=rec_id,
-                workspace_id=task.workspace_id,
-                run_id=task.run_id,
-                task_id=task.id,
-                revision_id=task.revision_id,
-                check_spec_id=None,
-                check_key=check_key,
-                outcome=derived_outcome,
-                recorded_at=now,
+    if state is StageState.SUCCEEDED and task.checks:
+        missing_or_failed = [req_key for req_key in task.checks if by_key.get(req_key) != "passed"]
+        if missing_or_failed:
+            raise PreconditionFailed(
+                ErrorCode.NOT_ACCEPTABLE,
+                (
+                    "run_checks cannot succeed without verified passed check results for: "
+                    f"{', '.join(missing_or_failed)}"
+                ),
+                details={"missing_checks": cast("list[JsonValue]", missing_or_failed)},
             )
-        )
+
+    for record in validated:
+        check_repo.add(record)
 
 
 def _resolve_target_stage(
@@ -791,16 +865,6 @@ def _resolve_target_stage(
     return current_stage
 
 
-def _attempt_state_for_completion(state: StageState) -> AttemptState:
-    if state is StageState.SUCCEEDED:
-        return AttemptState.SUCCEEDED
-    if state is StageState.TIMED_OUT:
-        return AttemptState.TIMED_OUT
-    if state is StageState.CANCELLED:
-        return AttemptState.CANCELLED
-    return AttemptState.FAILED
-
-
 def record_stage_result(  # noqa: PLR0913 - explicit stage result submission fields
     uow: UnitOfWork,
     *,
@@ -874,14 +938,12 @@ def record_stage_result(  # noqa: PLR0913 - explicit stage result submission fie
     attempt_repo.save_stage(finished_stage)
 
     attempt = attempt_repo.get(assignment.attempt_id)
-    if complete_assignment or output_digest is not None or result_payload is not None:
-        attempt_state = _attempt_state_for_completion(state) if complete_assignment else attempt.state
+    effective_output_digest = output_digest if current_stage.stage_type != "prepare_environment" else None
+    if effective_output_digest is not None or result_payload is not None:
         attempt_repo.save(
             replace(
                 attempt,
-                state=attempt_state,
-                finished_at=now if complete_assignment else attempt.finished_at,
-                output_digest=output_digest or attempt.output_digest,
+                output_digest=effective_output_digest or attempt.output_digest,
                 output_payload=result_payload if result_payload is not None else attempt.output_payload,
             )
         )
@@ -899,7 +961,8 @@ def record_stage_result(  # noqa: PLR0913 - explicit stage result submission fie
 
     updated_task = replace(
         task,
-        output_digest=output_digest or task.output_digest,
+        status=TaskStatus.READY if complete_assignment else task.status,
+        output_digest=effective_output_digest or task.output_digest,
         review_rounds=task.review_rounds + (1 if current_stage.stage_type == "agent_review" else 0),
         check_fix_rounds=task.check_fix_rounds
         + (1 if current_stage.stage_type == "run_checks" and state is StageState.FAILED else 0),
@@ -974,23 +1037,6 @@ def _build_orch_task_state(
                 }
             )
 
-    has_completed_producer = any(
-        entry["record"]["state"] == "completed"
-        and entry["record"]["stage_type"] in {"agent_step", "agent_review"}
-        for entry in history_wire
-    )
-    output_wire: dict[str, Any] | None = None
-    if attempt is not None and (
-        attempt.output_digest is not None or task.output_digest is not None or has_completed_producer
-    ):
-        output_wire = {
-            "id": str(attempt.id),
-            "source": "range" if run_kind == RunKind.REVIEW_REQUEST.value else "executor",
-            "mounts": [],
-            "changed_paths": [],
-            "outside_write_scope": [],
-        }
-
     check_records = uow.repo(CheckExecutionRepository).list_for_task(task.id)
     checks_wire = [
         {
@@ -1015,6 +1061,21 @@ def _build_orch_task_state(
         for idx, rev in enumerate(review_records, start=1)
     ]
 
+    has_persisted_output = attempt is not None and (
+        attempt.output_digest is not None
+        or task.output_digest is not None
+        or (run_kind == RunKind.REVIEW_REQUEST.value and bool(review_records))
+    )
+    output_wire: dict[str, Any] | None = None
+    if has_persisted_output and attempt is not None:
+        output_wire = {
+            "id": str(attempt.id),
+            "source": "range" if run_kind == RunKind.REVIEW_REQUEST.value else "executor",
+            "mounts": [],
+            "changed_paths": [],
+            "outside_write_scope": [],
+        }
+
     open_reqs = [
         req for req in uow.repo(InboxRepository).list_open_for_run(task.run_id) if req.task_id == task.id
     ]
@@ -1027,6 +1088,7 @@ def _build_orch_task_state(
             "state": req.status.value,
             "question_key": None,
             "payload": {},
+            "created_at": req.created_at.isoformat(),
         }
         for req in open_reqs
     ]
@@ -1148,6 +1210,21 @@ def advance_task(
         now=now.isoformat(),
         expected_state_version=expected_ver,
     )
+    assign_repo = uow.repo(AssignmentRepository)
+    active_assign = assign_repo.active_for_task(task_id)
+    if decision.action == "run_stage":
+        next_status = TaskStatus.EXECUTING if active_assign is not None else TaskStatus.READY
+    else:
+        next_status = _ACTION_TO_STATUS.get(decision.action, task.status)
+
+    next_attempt_id = None if decision.action in {"rework", "new_attempt"} else task.current_attempt_id
+    updated_task = replace(
+        task,
+        status=next_status,
+        current_attempt_id=next_attempt_id,
+        last_activity_at=now,
+        row_version=task.row_version + 1,
+    )
     record = DecisionRecord(
         id=ids.new_id(),
         run_id=run_id,
@@ -1161,21 +1238,13 @@ def advance_task(
         blocking_code=decision.blocking_code,
         decided_at=now,
         decision_payload=decision.raw,
+        attempt_id=task.current_attempt_id,
+        resulting_state_version=updated_task.row_version,
     )
     uow.repo(DecisionRecordRepository).add(record)
-
-    next_status = _ACTION_TO_STATUS.get(decision.action, task.status)
-    updated_task = replace(
-        task,
-        status=next_status,
-        last_activity_at=now,
-        row_version=task.row_version + 1,
-    )
     task_repo.save(updated_task, expected_version=task.row_version)
 
-    if decision.action in {"accept", "done", "fail"}:
-        assign_repo = uow.repo(AssignmentRepository)
-        active_assign = assign_repo.active_for_task(task_id)
+    if decision.action in {"accept", "done", "fail", "rework", "new_attempt"}:
         if active_assign is not None:
             assign_repo.save(
                 replace(
@@ -1186,11 +1255,12 @@ def advance_task(
                 ),
                 expected_version=active_assign.row_version,
             )
+        if task.current_attempt_id is not None:
             attempt_repo = uow.repo(AttemptRepository)
-            attempt = attempt_repo.get(active_assign.attempt_id)
+            attempt = attempt_repo.get(task.current_attempt_id)
             if attempt.state is AttemptState.RUNNING:
                 terminal_attempt_state = (
-                    AttemptState.FAILED if decision.action == "fail" else AttemptState.SUCCEEDED
+                    AttemptState.SUCCEEDED if decision.action in {"accept", "done"} else AttemptState.FAILED
                 )
                 attempt_repo.save(replace(attempt, state=terminal_attempt_state, finished_at=now))
 

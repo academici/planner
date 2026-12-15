@@ -526,6 +526,8 @@ class DecisionRecord:
     blocking_code: str | None
     decided_at: datetime
     decision_payload: Mapping[str, Any] = field(default_factory=dict[str, Any])
+    attempt_id: AttemptId | None = None
+    resulting_state_version: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "decision_payload", freeze_json(self.decision_payload))

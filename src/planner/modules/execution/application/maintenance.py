@@ -125,6 +125,7 @@ def autopilot_tick(
     *,
     project_id: ProjectId,
     limit: int = 10,
+    now: datetime | None = None,
 ) -> dict[RunId, tuple[TaskId, ...]]:
     """Evaluate active runs for ``project_id`` via ``orch_native.select_ready_tasks``."""
     active_runs = uow.repo(RunRepository).list_active_for_project(project_id)
@@ -132,7 +133,7 @@ def autopilot_tick(
     for run in active_runs:
         if run.emergency_stopped or run.status is not RunStatus.RUNNING:
             continue
-        ready = schedule_ready_tasks(uow, run_id=run.id, limit=limit)
+        ready = schedule_ready_tasks(uow, run_id=run.id, limit=limit, now=now)
         if ready:
             ready_by_run[run.id] = ready
     return ready_by_run

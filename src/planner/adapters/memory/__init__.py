@@ -887,7 +887,15 @@ class MemoryDecisionRecordRepository(_ExecutionTables):
 
     def list_for_task(self, task_id: TaskId) -> tuple[DecisionRecord, ...]:
         rows = [item for item in self._tables.decisions if item.task_id == task_id]
-        rows.sort(key=lambda d: (d.decided_at, str(d.id)))
+        rows.sort(
+            key=lambda d: (
+                d.resulting_state_version
+                if d.resulting_state_version is not None
+                else d.expected_state_version,
+                d.decided_at,
+                str(d.id),
+            )
+        )
         return tuple(rows)
 
 
@@ -924,7 +932,13 @@ class MemoryBudgetRepository(_ExecutionTables):
         return tuple(rows)
 
     def release_reservation(
-        self, reservation_id: UUID, *, account_id: UUID, run_id: RunId
+        self,
+        reservation_id: UUID,
+        *,
+        account_id: UUID,
+        run_id: RunId,
+        expected_tokens: int | None = None,
+        expected_cost_microusd: int | None = None,
     ) -> BudgetReservation:
         tables = self._writable()
         found = tables.reservations.get(reservation_id)
@@ -937,6 +951,18 @@ class MemoryBudgetRepository(_ExecutionTables):
                     "account_id": str(account_id),
                     "run_id": str(run_id),
                 },
+            )
+        if expected_tokens is not None and found.tokens != expected_tokens:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "released_tokens does not match reservation tokens",
+                details={"expected": found.tokens, "actual": expected_tokens},
+            )
+        if expected_cost_microusd is not None and found.cost_microusd != expected_cost_microusd:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "released_cost_microusd does not match reservation cost_microusd",
+                details={"expected": found.cost_microusd, "actual": expected_cost_microusd},
             )
         released = replace(found, released=True)
         tables.reservations[reservation_id] = released
@@ -962,6 +988,12 @@ class MemoryInboxRepository(_ExecutionTables):
 
     def add_answer(self, answer: DecisionAnswer) -> None:
         self._writable().inbox_answers.append(answer)
+
+    def get_answer_for_request(self, request_id: UUID) -> DecisionAnswer | None:
+        for answer in reversed(self._tables.inbox_answers):
+            if answer.request_id == request_id:
+                return answer
+        return None
 
     def list_open_for_run(self, run_id: RunId) -> tuple[DecisionRequest, ...]:
         rows = [

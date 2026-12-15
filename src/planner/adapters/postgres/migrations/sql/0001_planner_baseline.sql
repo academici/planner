@@ -3114,6 +3114,13 @@ CREATE TABLE planner_execution.run_tasks (
     spec_entity_id uuid,
     spec_entity_kind text,
     display_key text NOT NULL,
+    spec_entity_key text GENERATED ALWAYS AS (
+        CASE
+            WHEN (spec_entity_id IS NULL) THEN NULL::text
+            WHEN (right(display_key, 5) = ANY (ARRAY['#gate'::text, ':gate'::text])) THEN left(display_key, (length(display_key) - 5))
+            ELSE display_key
+        END
+    ) STORED,
     position integer NOT NULL,
     kind text NOT NULL,
     status text NOT NULL,
@@ -3229,7 +3236,9 @@ CREATE TABLE planner_execution.decision_records (
     reason_codes text[] DEFAULT '{}'::text[] NOT NULL,
     blocking_code text,
     decided_at timestamp with time zone NOT NULL,
-    decision_payload jsonb DEFAULT '{}'::jsonb NOT NULL
+    decision_payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    attempt_id uuid,
+    resulting_state_version bigint
 );
 
 CREATE TABLE planner_execution.budget_accounts (
@@ -3459,8 +3468,11 @@ ALTER TABLE ONLY planner_execution.run_tasks
 ALTER TABLE ONLY planner_execution.run_tasks
     ADD CONSTRAINT fk_run_tasks__runs_revision FOREIGN KEY (run_id, workspace_id, plan_id, revision_id) REFERENCES planner_execution.runs(id, workspace_id, plan_id, revision_id) ON DELETE RESTRICT;
 
+ALTER TABLE ONLY planner_planning.revision_members
+    ADD CONSTRAINT uq_revision_members__scope_entity_kind_key UNIQUE (workspace_id, plan_id, revision_id, entity_id, entity_kind, display_key);
+
 ALTER TABLE ONLY planner_execution.run_tasks
-    ADD CONSTRAINT fk_run_tasks__revision_members FOREIGN KEY (workspace_id, plan_id, revision_id, spec_entity_id, spec_entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_run_tasks__revision_members FOREIGN KEY (workspace_id, plan_id, revision_id, spec_entity_id, spec_entity_kind, spec_entity_key) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind, display_key) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.run_tasks
     ADD CONSTRAINT fk_run_tasks__carried_from FOREIGN KEY (carried_forward_from_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
@@ -3506,6 +3518,9 @@ ALTER TABLE ONLY planner_execution.assignment_leases
 
 ALTER TABLE ONLY planner_execution.decision_records
     ADD CONSTRAINT fk_decision_records__tasks FOREIGN KEY (run_id, task_id) REFERENCES planner_execution.run_tasks(run_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.decision_records
+    ADD CONSTRAINT fk_decision_records__attempts FOREIGN KEY (run_id, task_id, attempt_id) REFERENCES planner_execution.attempts(run_id, task_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.budget_accounts
     ADD CONSTRAINT fk_budget_accounts__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
