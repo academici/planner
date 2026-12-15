@@ -1,0 +1,15 @@
+{
+  "include": ["src", "tests"],
+  "exclude": ["**/__pycache__", "web"],
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "basic",
+  "strict": ["src"],
+  "reportMissingTypeStubs": "none",
+  "reportUnnecessaryTypeIgnoreComment": "error",
+  "reportImplicitOverride": "error",
+  "reportPrivateUsage": "error",
+  "executionEnvironments": [
+    { "root": "src" },
+    { "root": "tests", "extraPaths": ["src", "."], "reportPrivateUsage": "none" }
+  ]
+}
