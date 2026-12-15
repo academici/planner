@@ -7,22 +7,13 @@ failing closed with ``CapabilityUnavailable`` if ``orch_native`` is unavailable.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from importlib import import_module
 from typing import Any, cast
 
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import (
-    CapabilityUnavailable,
-    Conflict,
-    Forbidden,
-    InternalError,
-    NotFound,
-    PlannerError,
-    PreconditionFailed,
-    ValidationFailed,
-)
+from planner.kernel.errors import InternalError
+from planner.modules.runtimes.public import call_orch_fn, translate_orch_error
 
 __all__ = [
     "AdvanceDecision",
@@ -30,10 +21,8 @@ __all__ = [
     "decide_advance",
     "decide_advance_action",
     "select_ready_tasks",
+    "translate_orch_error",
 ]
-
-type _SelectReadyFn = Callable[[Mapping[str, Any], int | None], list[str]]
-type _DecideAdvanceFn = Callable[..., Mapping[str, Any]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,86 +49,9 @@ class AdvanceDecision:
     raw: Mapping[str, Any] = field(default_factory=dict[str, Any])
 
 
-def _load_fn(name: str) -> Callable[..., Any]:
-    try:
-        mod = import_module("orch_native")
-    except ModuleNotFoundError as exc:
-        raise CapabilityUnavailable(
-            ErrorCode.CAPABILITY_UNAVAILABLE,
-            f"orch_native (academici-orch) is required for {name}",
-            details={"reason": "orch_native_unavailable", "function": name},
-        ) from exc
-    fn = getattr(mod, name, None)
-    if not callable(fn):
-        raise CapabilityUnavailable(
-            ErrorCode.CAPABILITY_UNAVAILABLE,
-            f"orch_native.{name} is not callable",
-            details={"reason": "orch_native_invalid", "function": name},
-        )
-    return cast("Callable[..., Any]", fn)
-
-
-def _error_code_from_wire(raw_code: object, fallback: ErrorCode) -> ErrorCode:
-    if isinstance(raw_code, str):
-        try:
-            return ErrorCode(raw_code)
-        except ValueError:
-            return fallback
-    return fallback
-
-
-def _translate_orch_error(exc: Exception, *, operation: str) -> PlannerError:
-    envelope_obj = getattr(exc, "envelope", None)
-    if not isinstance(envelope_obj, Mapping):
-        return InternalError(
-            ErrorCode.INTERNAL_ERROR,
-            f"orch_native.{operation} raised an unexpected error",
-            details={"error_type": type(exc).__name__},
-        )
-    envelope = cast("Mapping[str, Any]", envelope_obj)
-    category = str(envelope.get("category", "internal"))
-    message = str(envelope.get("message", str(exc))) or f"orch {operation} error"
-    raw_details = envelope.get("details")
-    details: dict[str, Any] | None = (
-        dict(cast("Mapping[str, Any]", raw_details)) if isinstance(raw_details, Mapping) else None
-    )
-    raw_code = envelope.get("code")
-    if category == "validation":
-        return ValidationFailed(
-            _error_code_from_wire(raw_code, ErrorCode.SCHEMA_INVALID), message, details=details
-        )
-    if category == "conflict":
-        return Conflict(_error_code_from_wire(raw_code, ErrorCode.VERSION_CONFLICT), message, details=details)
-    if category == "precondition":
-        return PreconditionFailed(
-            _error_code_from_wire(raw_code, ErrorCode.INVALID_TRANSITION), message, details=details
-        )
-    if category == "forbidden":
-        return Forbidden(_error_code_from_wire(raw_code, ErrorCode.FORBIDDEN), message, details=details)
-    if category == "not_found":
-        return NotFound(_error_code_from_wire(raw_code, ErrorCode.NOT_FOUND), message, details=details)
-    if category == "capability":
-        return CapabilityUnavailable(
-            _error_code_from_wire(raw_code, ErrorCode.CAPABILITY_UNAVAILABLE), message, details=details
-        )
-    return InternalError(_error_code_from_wire(raw_code, ErrorCode.INTERNAL_ERROR), message, details=details)
-
-
 def select_ready_tasks(inputs: Mapping[str, Any], *, limit: int | None = None) -> tuple[str, ...]:
     """Select assignable task IDs exclusively through ``orch_native.select_ready_tasks``."""
-    fn = cast("_SelectReadyFn", _load_fn("select_ready_tasks"))
-    try:
-        chosen = fn(inputs, limit)
-    except PlannerError:
-        raise
-    except Exception as exc:
-        if hasattr(exc, "envelope"):
-            raise _translate_orch_error(exc, operation="select_ready_tasks") from exc
-        raise InternalError(
-            ErrorCode.INTERNAL_ERROR,
-            f"orch_native.select_ready_tasks failed: {type(exc).__name__}",
-            details={"error_type": type(exc).__name__},
-        ) from exc
+    chosen = cast("list[Any]", call_orch_fn("select_ready_tasks", inputs, limit))
     return tuple(str(item) for item in chosen)
 
 
@@ -151,25 +63,13 @@ def decide_advance_action(
     now: str,
 ) -> dict[str, Any]:
     """Compute raw ``ActionDecision`` exclusively through ``orch_native.decide_advance``."""
-    fn = cast("_DecideAdvanceFn", _load_fn("decide_advance"))
-    try:
-        result = fn(state, workflow, policy, now)
-    except PlannerError:
-        raise
-    except Exception as exc:
-        if hasattr(exc, "envelope"):
-            raise _translate_orch_error(exc, operation="decide_advance") from exc
-        raise InternalError(
-            ErrorCode.INTERNAL_ERROR,
-            f"orch_native.decide_advance failed: {type(exc).__name__}",
-            details={"error_type": type(exc).__name__},
-        ) from exc
-    if not isinstance(result, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+    result = call_orch_fn("decide_advance", state, workflow, policy, now)
+    if not isinstance(result, Mapping):
         raise InternalError(
             ErrorCode.INTERNAL_ERROR,
             "orch_native.decide_advance returned a non-mapping result",
         )
-    return dict(result)
+    return dict(cast("Mapping[str, Any]", result))
 
 
 def decide_advance(
@@ -181,25 +81,20 @@ def decide_advance(
     expected_state_version: int,
 ) -> AdvanceDecision:
     """Compute version-checked v1 ``AdvanceDecision`` exclusively through ``orch_native.decide_advance``."""
-    fn = cast("_DecideAdvanceFn", _load_fn("decide_advance"))
-    try:
-        raw = fn(state, workflow, policy, now, expected_state_version=expected_state_version)
-    except PlannerError:
-        raise
-    except Exception as exc:
-        if hasattr(exc, "envelope"):
-            raise _translate_orch_error(exc, operation="decide_advance") from exc
-        raise InternalError(
-            ErrorCode.INTERNAL_ERROR,
-            f"orch_native.decide_advance failed: {type(exc).__name__}",
-            details={"error_type": type(exc).__name__},
-        ) from exc
-    if not isinstance(raw, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+    raw = call_orch_fn(
+        "decide_advance",
+        state,
+        workflow,
+        policy,
+        now,
+        expected_state_version=expected_state_version,
+    )
+    if not isinstance(raw, Mapping):
         raise InternalError(
             ErrorCode.INTERNAL_ERROR,
             "orch_native.decide_advance returned a non-mapping result",
         )
-    raw_dict = dict(raw)
+    raw_dict = dict(cast("Mapping[str, Any]", raw))
     refs_raw = cast("list[Mapping[str, Any]]", raw_dict.get("cause_refs", []))
     stage_raw = raw_dict.get("stage_id")
     round_raw = raw_dict.get("round_no")

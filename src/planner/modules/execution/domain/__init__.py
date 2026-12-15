@@ -29,6 +29,7 @@ from .models import (
     Attempt,
     AttemptStage,
     AttemptState,
+    CheckExecution,
     DecisionRecord,
     EdgeKind,
     ExecutionBundle,
@@ -43,6 +44,8 @@ from .models import (
     TaskStatus,
     canonical_digest,
     default_workflow_for_run_kind,
+    freeze_json,
+    thaw_json,
 )
 from .orch_bridge import (
     AdvanceDecision,
@@ -76,6 +79,7 @@ __all__ = [
     "BudgetReservation",
     "CarryForwardRecord",
     "CauseRef",
+    "CheckExecution",
     "DecisionAnswer",
     "DecisionRecord",
     "DecisionRequest",
@@ -107,7 +111,9 @@ __all__ = [
     "decide_advance_action",
     "default_workflow_for_run_kind",
     "evaluate_plan_acceptance",
+    "freeze_json",
     "select_ready_tasks",
+    "thaw_json",
     "validate_carry_forward",
     "verify_review_tree_freshness",
 ]

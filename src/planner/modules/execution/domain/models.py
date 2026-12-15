@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Final
+from typing import Any, Final, cast, override
 from uuid import UUID
 
 from planner.kernel.error_codes import ErrorCode
@@ -41,6 +41,7 @@ __all__ = [
     "Attempt",
     "AttemptStage",
     "AttemptState",
+    "CheckExecution",
     "DecisionRecord",
     "EdgeKind",
     "ExecutionBundle",
@@ -55,13 +56,69 @@ __all__ = [
     "TaskStatus",
     "canonical_digest",
     "default_workflow_for_run_kind",
+    "freeze_json",
+    "thaw_json",
 ]
 
 _DIGEST_RE: Final = re.compile(r"sha256:[0-9a-f]{64}")
 
 
+class FrozenJsonMap(Mapping[str, Any]):
+    """Immutable, deepcopy-safe JSON mapping wrapper preventing nested in-place mutation."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self, data: Mapping[str, Any]) -> None:
+        self._data: dict[str, Any] = {str(k): freeze_json(v) for k, v in data.items()}
+
+    @override
+    def __getitem__(self, key: str) -> Any:
+        return self._data[key]
+
+    @override
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    @override
+    def __len__(self) -> int:
+        return len(self._data)
+
+    @override
+    def __repr__(self) -> str:
+        return f"FrozenJsonMap({self._data!r})"
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> FrozenJsonMap:
+        return FrozenJsonMap(thaw_json(self._data))
+
+
+def freeze_json(value: Any) -> Any:
+    """Recursively convert nested JSON mappings/lists into read-only ``FrozenJsonMap``/``tuple``."""
+    if isinstance(value, FrozenJsonMap):
+        return value
+    if isinstance(value, Mapping):
+        mapping = cast("Mapping[Any, Any]", value)
+        return FrozenJsonMap({str(k): v for k, v in mapping.items()})
+    if isinstance(value, (list, tuple)):
+        seq = cast("list[Any] | tuple[Any, ...]", value)
+        return tuple(freeze_json(item) for item in seq)
+    return value
+
+
+def thaw_json(value: Any) -> Any:
+    """Recursively convert nested mappings/tuples into plain JSON-serializable ``dict``/``list`` copies."""
+    if isinstance(value, Mapping):
+        mapping = cast("Mapping[Any, Any]", value)
+        return {str(k): thaw_json(v) for k, v in mapping.items()}
+    if isinstance(value, (list, tuple)):
+        seq = cast("list[Any] | tuple[Any, ...]", value)
+        return [thaw_json(item) for item in seq]
+    return value
+
+
 def canonical_digest(payload: object) -> str:
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    encoded = json.dumps(
+        thaw_json(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
@@ -201,10 +258,33 @@ class ExecutionBundle:
                     f"{field_name} must be sha256:<64 hex>",
                     details={"field": field_name},
                 )
-        validate_execution_spec(self.spec_document)
-        object.__setattr__(self, "spec_document", dict(self.spec_document))
-        object.__setattr__(self, "workflow_definition", dict(self.workflow_definition))
-        object.__setattr__(self, "config_snapshot", dict(self.config_snapshot))
+        spec_doc = thaw_json(self.spec_document)
+        workflow_doc = thaw_json(self.workflow_definition)
+        config_doc = thaw_json(self.config_snapshot)
+        validate_execution_spec(spec_doc)
+        if spec_doc.get("spec_digest") != self.spec_digest:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "ExecutionBundle spec_digest does not match spec_document.spec_digest",
+                details={"bundle_digest": self.spec_digest, "document_digest": spec_doc.get("spec_digest")},
+            )
+        expected_spec_digest = canonical_digest({k: v for k, v in spec_doc.items() if k != "spec_digest"})
+        if expected_spec_digest != self.spec_digest:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "ExecutionSpec spec_digest does not match canonical spec content",
+                details={"expected": expected_spec_digest, "actual": self.spec_digest},
+            )
+        expected_config_digest = canonical_digest(config_doc)
+        if expected_config_digest != self.config_digest:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "ExecutionBundle config_digest does not match canonical config_snapshot",
+                details={"expected": expected_config_digest, "actual": self.config_digest},
+            )
+        object.__setattr__(self, "spec_document", freeze_json(spec_doc))
+        object.__setattr__(self, "workflow_definition", freeze_json(workflow_doc))
+        object.__setattr__(self, "config_snapshot", freeze_json(config_doc))
 
     @classmethod
     def from_spec(
@@ -353,7 +433,7 @@ class Attempt:
 
     def __post_init__(self) -> None:
         if self.output_payload is not None:
-            object.__setattr__(self, "output_payload", dict(self.output_payload))
+            object.__setattr__(self, "output_payload", freeze_json(self.output_payload))
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,10 +451,37 @@ class AttemptStage:
     finished_at: datetime | None = None
     result_payload: Mapping[str, Any] | None = None
     error_code: str | None = None
+    seq: int = 1
+    mode: str = "normal"
+    outcome_kind: str | None = None
+    decision_id: UUID | None = None
 
     def __post_init__(self) -> None:
         if self.result_payload is not None:
-            object.__setattr__(self, "result_payload", dict(self.result_payload))
+            object.__setattr__(self, "result_payload", freeze_json(self.result_payload))
+
+
+@dataclass(frozen=True, slots=True)
+class CheckExecution:
+    """Recorded check execution proof linked to a task and optional specification check entity."""
+
+    id: UUID
+    workspace_id: WorkspaceId
+    run_id: RunId
+    task_id: TaskId
+    revision_id: RevisionId | None
+    check_spec_id: EntityId | None
+    check_key: str
+    outcome: str
+    recorded_at: datetime
+
+    def __post_init__(self) -> None:
+        if self.outcome not in {"passed", "failed", "error"}:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                f"invalid check execution outcome {self.outcome!r}",
+                details={"field": "outcome"},
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,10 +528,16 @@ class DecisionRecord:
     decision_payload: Mapping[str, Any] = field(default_factory=dict[str, Any])
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "decision_payload", dict(self.decision_payload))
+        object.__setattr__(self, "decision_payload", freeze_json(self.decision_payload))
 
 
-def default_workflow_for_run_kind(kind: RunKind, *, review_required: bool = False) -> dict[str, Any]:
+def default_workflow_for_run_kind(
+    kind: RunKind,
+    *,
+    review_required: bool = False,
+    has_checks: bool = False,
+    has_gate_checks: bool = False,
+) -> dict[str, Any]:
     """Build a canonical declarative ``WorkflowDefinition`` for ``orch_native.decide_advance``."""
     if kind is RunKind.REVIEW_REQUEST:
         return {
@@ -460,6 +573,44 @@ def default_workflow_for_run_kind(kind: RunKind, *, review_required: bool = Fals
             ],
         }
     if kind is RunKind.ADHOC:
+        adhoc_stages: list[dict[str, Any]] = [
+            {
+                "id": "prepare",
+                "stage_type": "prepare_environment",
+                "for_kinds": ["adhoc"],
+                "role": None,
+                "optional": False,
+                "params": {},
+                "when": None,
+                "skip_when": None,
+                "on": {},
+            },
+            {
+                "id": "execute",
+                "stage_type": "agent_step",
+                "for_kinds": ["adhoc"],
+                "role": "executor",
+                "optional": False,
+                "params": {},
+                "when": None,
+                "skip_when": None,
+                "on": {},
+            },
+        ]
+        if has_checks:
+            adhoc_stages.append(
+                {
+                    "id": "checks",
+                    "stage_type": "run_checks",
+                    "for_kinds": ["adhoc"],
+                    "role": None,
+                    "optional": False,
+                    "params": {"scope": "task"},
+                    "when": None,
+                    "skip_when": None,
+                    "on": {},
+                }
+            )
         return {
             "id": "ad-hoc",
             "version": "1",
@@ -467,36 +618,13 @@ def default_workflow_for_run_kind(kind: RunKind, *, review_required: bool = Fals
             "description": "Direct ad-hoc ExecutionSpec workflow without quick-fix hacks",
             "applies_to": ["code", "docs", "research", "review"],
             "requires_roles": ["executor"],
-            "stages": [
-                {
-                    "id": "prepare",
-                    "stage_type": "prepare_environment",
-                    "for_kinds": ["adhoc"],
-                    "role": None,
-                    "optional": False,
-                    "params": {},
-                    "when": None,
-                    "skip_when": None,
-                    "on": {},
-                },
-                {
-                    "id": "execute",
-                    "stage_type": "agent_step",
-                    "for_kinds": ["adhoc"],
-                    "role": "executor",
-                    "optional": False,
-                    "params": {},
-                    "when": None,
-                    "skip_when": None,
-                    "on": {},
-                },
-            ],
+            "stages": adhoc_stages,
         }
     stages: list[dict[str, Any]] = [
         {
             "id": "prepare",
             "stage_type": "prepare_environment",
-            "for_kinds": ["unit", "item"],
+            "for_kinds": ["unit", "item", "item_gate", "phase_gate", "plan_acceptance"],
             "role": None,
             "optional": False,
             "params": {},
@@ -521,12 +649,26 @@ def default_workflow_for_run_kind(kind: RunKind, *, review_required: bool = Fals
             "for_kinds": ["unit", "item"],
             "role": None,
             "optional": False,
-            "params": {},
+            "params": {"scope": "task"},
             "when": None,
             "skip_when": None,
             "on": {},
         },
     ]
+    if has_gate_checks:
+        stages.append(
+            {
+                "id": "gate-checks",
+                "stage_type": "run_checks",
+                "for_kinds": ["item_gate", "phase_gate"],
+                "role": None,
+                "optional": False,
+                "params": {"scope": "gate"},
+                "when": None,
+                "skip_when": None,
+                "on": {},
+            }
+        )
     if review_required:
         stages.append(
             {
@@ -536,23 +678,36 @@ def default_workflow_for_run_kind(kind: RunKind, *, review_required: bool = Fals
                 "role": "reviewer",
                 "optional": False,
                 "params": {},
-                "when": None,
+                "when": {"Single": {"ReviewModeIs": "required"}},
                 "skip_when": None,
                 "on": {},
             }
         )
-    stages.append(
-        {
-            "id": "accept",
-            "stage_type": "acceptance_gate",
-            "for_kinds": ["unit", "item", "item_gate", "phase_gate", "plan_acceptance"],
-            "role": None,
-            "optional": False,
-            "params": {},
-            "when": None,
-            "skip_when": None,
-            "on": {},
-        }
+    stages.extend(
+        [
+            {
+                "id": "gate",
+                "stage_type": "phase_gate",
+                "for_kinds": ["item_gate", "phase_gate"],
+                "role": None,
+                "optional": False,
+                "params": {},
+                "when": None,
+                "skip_when": None,
+                "on": {},
+            },
+            {
+                "id": "plan-acceptance",
+                "stage_type": "plan_acceptance",
+                "for_kinds": ["plan_acceptance"],
+                "role": None,
+                "optional": False,
+                "params": {},
+                "when": None,
+                "skip_when": None,
+                "on": {},
+            },
+        ]
     )
     return {
         "id": "reviewed-development",

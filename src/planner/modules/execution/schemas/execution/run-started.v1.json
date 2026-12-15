@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:execution:event:run-started:v1",
+  "title": "RunStarted event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "kind", "spec_digest"],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["plan", "adhoc", "review_request", "plan_audit"]
+    },
+    "spec_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

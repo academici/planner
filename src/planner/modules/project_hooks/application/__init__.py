@@ -64,13 +64,37 @@ def check_review_gate(
     current_tree_digest: str,
     mode: HookMode = HookMode.STRICT,
     review_required: bool = True,
+    expected_profile: str | None = None,
 ) -> ProjectHookDecision:
-    reviews = uow.repo(ReviewRepository).list_for_run(run_id)
+    review_repo = uow.repo(ReviewRepository)
+    tasks = uow.repo(RunTaskRepository).list_for_run(run_id)
+    valid_task_ids = {t.id for t in tasks}
+    reviews = tuple(
+        rec
+        for rec in review_repo.list_for_run(run_id)
+        if rec.run_id == run_id and rec.task_id in valid_task_ids
+    )
+    review_req = review_repo.get_request_by_run(run_id)
+    expected_tree_digest: str | None = None
+    resolved_profile = expected_profile
+    if review_req is not None:
+        expected_tree_digest = review_req.tree_digest
+        if resolved_profile is None:
+            resolved_profile = review_req.profile
+    elif resolved_profile is None:
+        required_profiles = {
+            t.review_profile for t in tasks if t.review_mode == "required" and t.review_profile
+        }
+        if len(required_profiles) == 1:
+            resolved_profile = next(iter(required_profiles))
+
     return evaluate_review_gate(
         mode=mode,
         reviews=reviews,
         current_tree_digest=current_tree_digest,
         review_required=review_required,
+        expected_profile=resolved_profile,
+        expected_tree_digest=expected_tree_digest,
     )
 
 

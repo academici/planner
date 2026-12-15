@@ -6,22 +6,12 @@ Zero Python routing logic: every role route decision delegates exclusively to
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from importlib import import_module
 from typing import Any, cast
 
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import (
-    CapabilityUnavailable,
-    Conflict,
-    Forbidden,
-    InternalError,
-    NotFound,
-    PlannerError,
-    PreconditionFailed,
-    ValidationFailed,
-)
+from planner.kernel.errors import InternalError
 
 from .capability import Capability, RuntimeCapabilities
 from .catalog import (
@@ -34,6 +24,7 @@ from .catalog import (
     RouteKey,
     RuntimeInstallation,
 )
+from .orch_abi import call_orch_fn, translate_orch_error
 
 __all__ = [
     "RouteAdmission",
@@ -42,19 +33,7 @@ __all__ = [
     "RouteRequest",
     "route_role",
     "route_role_raw",
-]
-
-type _RouteRoleFn = Callable[
-    [
-        Mapping[str, Any],
-        Mapping[str, Any],
-        Mapping[str, Any],
-        Mapping[str, Mapping[str, Any]],
-        Mapping[str, Mapping[str, Any]],
-        Iterable[str],
-        Mapping[str, Any] | None,
-    ],
-    Mapping[str, Any],
+    "translate_orch_error",
 ]
 
 
@@ -153,71 +132,6 @@ class RouteDecision:
     raw: Mapping[str, Any] = field(default_factory=dict[str, Any])
 
 
-def _load_route_role() -> _RouteRoleFn:
-    try:
-        mod = import_module("orch_native")
-    except ModuleNotFoundError as exc:
-        raise CapabilityUnavailable(
-            ErrorCode.CAPABILITY_UNAVAILABLE,
-            "orch_native (academici-orch) is required for role routing",
-            details={"reason": "orch_native_unavailable"},
-        ) from exc
-    fn = getattr(mod, "route_role", None)
-    if not callable(fn):
-        raise CapabilityUnavailable(
-            ErrorCode.CAPABILITY_UNAVAILABLE,
-            "orch_native.route_role is not callable",
-            details={"reason": "orch_native_invalid"},
-        )
-    return cast("_RouteRoleFn", fn)
-
-
-def _error_code_from_wire(raw_code: object, fallback: ErrorCode) -> ErrorCode:
-    if isinstance(raw_code, str):
-        try:
-            return ErrorCode(raw_code)
-        except ValueError:
-            return fallback
-    return fallback
-
-
-def _translate_orch_error(exc: Exception) -> PlannerError:
-    envelope_obj = getattr(exc, "envelope", None)
-    if not isinstance(envelope_obj, Mapping):
-        return InternalError(
-            ErrorCode.INTERNAL_ERROR,
-            "orch_native.route_role raised an unexpected error",
-            details={"error_type": type(exc).__name__},
-        )
-    envelope = cast("Mapping[str, Any]", envelope_obj)
-    category = str(envelope.get("category", "internal"))
-    message = str(envelope.get("message", str(exc))) or "orch route_role error"
-    raw_details = envelope.get("details")
-    details: dict[str, Any] | None = (
-        dict(cast("Mapping[str, Any]", raw_details)) if isinstance(raw_details, Mapping) else None
-    )
-    raw_code = envelope.get("code")
-    if category == "validation":
-        return ValidationFailed(
-            _error_code_from_wire(raw_code, ErrorCode.SCHEMA_INVALID), message, details=details
-        )
-    if category == "conflict":
-        return Conflict(_error_code_from_wire(raw_code, ErrorCode.VERSION_CONFLICT), message, details=details)
-    if category == "precondition":
-        return PreconditionFailed(
-            _error_code_from_wire(raw_code, ErrorCode.INVALID_TRANSITION), message, details=details
-        )
-    if category == "forbidden":
-        return Forbidden(_error_code_from_wire(raw_code, ErrorCode.FORBIDDEN), message, details=details)
-    if category == "not_found":
-        return NotFound(_error_code_from_wire(raw_code, ErrorCode.NOT_FOUND), message, details=details)
-    if category == "capability":
-        return CapabilityUnavailable(
-            _error_code_from_wire(raw_code, ErrorCode.CAPABILITY_UNAVAILABLE), message, details=details
-        )
-    return InternalError(_error_code_from_wire(raw_code, ErrorCode.INTERNAL_ERROR), message, details=details)
-
-
 def route_role_raw(
     request: Mapping[str, Any],
     config: Mapping[str, Any],
@@ -228,25 +142,22 @@ def route_role_raw(
     host: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Call ``orch_native.route_role`` directly and translate native errors."""
-    fn = _load_route_role()
-    try:
-        result = fn(request, config, catalog, capabilities, installations, list(registered), host)
-    except PlannerError:
-        raise
-    except Exception as exc:
-        if hasattr(exc, "envelope"):
-            raise _translate_orch_error(exc) from exc
-        raise InternalError(
-            ErrorCode.INTERNAL_ERROR,
-            f"orch_native.route_role failed: {type(exc).__name__}",
-            details={"error_type": type(exc).__name__},
-        ) from exc
-    if not isinstance(result, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+    result = call_orch_fn(
+        "route_role",
+        request,
+        config,
+        catalog,
+        capabilities,
+        installations,
+        list(registered),
+        host,
+    )
+    if not isinstance(result, Mapping):
         raise InternalError(
             ErrorCode.INTERNAL_ERROR,
             "orch_native.route_role returned a non-mapping result",
         )
-    return dict(result)
+    return dict(cast("Mapping[str, Any]", result))
 
 
 def route_role(

@@ -96,6 +96,14 @@ SELECT id, workspace_id, host_id, runtime_id, adapter_version, capability, statu
  ORDER BY verified_at, id
 """
 
+_SELECT_CAPABILITY_VERIFICATIONS_FOR_VERSION: Final = """
+SELECT id, workspace_id, host_id, runtime_id, adapter_version, capability, status,
+       evidence_digest, details, verified_at
+  FROM planner_runtimes.capability_verifications
+ WHERE workspace_id = %s AND host_id = %s AND runtime_id = %s AND adapter_version = %s
+ ORDER BY verified_at, id
+"""
+
 _UPSERT_MODEL_CATALOG: Final = """
 INSERT INTO planner_runtimes.model_catalogs
     (workspace_id, catalog_version, digest, document, updated_at)
@@ -281,10 +289,21 @@ class PostgresCapabilityVerificationRepository:
             )
 
     def for_host_runtime(
-        self, workspace_id: WorkspaceId, host_id: HostId, runtime_id: str
+        self,
+        workspace_id: WorkspaceId,
+        host_id: HostId,
+        runtime_id: str,
+        *,
+        adapter_version: str | None = None,
     ) -> tuple[CapabilityVerificationRecord, ...]:
         with self._conn.cursor() as cur:
-            cur.execute(_SELECT_CAPABILITY_VERIFICATIONS, (workspace_id, host_id, runtime_id))
+            if adapter_version is not None:
+                cur.execute(
+                    _SELECT_CAPABILITY_VERIFICATIONS_FOR_VERSION,
+                    (workspace_id, host_id, runtime_id, adapter_version),
+                )
+            else:
+                cur.execute(_SELECT_CAPABILITY_VERIFICATIONS, (workspace_id, host_id, runtime_id))
             return tuple(_row_to_verification(row) for row in cur.fetchall())
 
 

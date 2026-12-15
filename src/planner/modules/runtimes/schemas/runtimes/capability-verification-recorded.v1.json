@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:runtimes:event:capability-verification-recorded:v1",
+  "title": "CapabilityVerificationRecorded event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verification_id", "host_id", "runtime_id", "capability", "status"],
+  "properties": {
+    "verification_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "host_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "runtime_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "capability": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": ["native", "adapted", "unsupported", "unknown"]
+    }
+  }
+}

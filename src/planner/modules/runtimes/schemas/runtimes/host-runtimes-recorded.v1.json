@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:runtimes:event:host-runtimes-recorded:v1",
+  "title": "HostRuntimesRecorded event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["host_id", "runtime_ids"],
+  "properties": {
+    "host_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "runtime_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

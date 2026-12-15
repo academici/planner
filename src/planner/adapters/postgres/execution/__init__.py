@@ -10,6 +10,7 @@ import psycopg
 from planner.adapters.postgres.execution.governance_repos import (
     PostgresBudgetRepository,
     PostgresCarryForwardRepository,
+    PostgresCheckExecutionRepository,
     PostgresInboxRepository,
     PostgresPlanAcceptanceRepository,
     PostgresReviewRepository,
@@ -27,6 +28,7 @@ from planner.modules.execution.ports import (
     AttemptRepository,
     BudgetRepository,
     CarryForwardRepository,
+    CheckExecutionRepository,
     DecisionRecordRepository,
     ExecutionBundleRepository,
     InboxRepository,
@@ -42,6 +44,7 @@ __all__ = [
     "PostgresAttemptRepository",
     "PostgresBudgetRepository",
     "PostgresCarryForwardRepository",
+    "PostgresCheckExecutionRepository",
     "PostgresDecisionRecordRepository",
     "PostgresExecutionBundleRepository",
     "PostgresInboxRepository",
@@ -63,6 +66,7 @@ REPOSITORIES: Mapping[type, Callable[[psycopg.Connection], object]] = MappingPro
         InboxRepository: PostgresInboxRepository,
         ReviewRepository: PostgresReviewRepository,
         CarryForwardRepository: PostgresCarryForwardRepository,
+        CheckExecutionRepository: PostgresCheckExecutionRepository,
         PlanAcceptanceRepository: PostgresPlanAcceptanceRepository,
     }
 )

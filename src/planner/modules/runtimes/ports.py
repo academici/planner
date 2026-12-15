@@ -38,7 +38,12 @@ class HostRuntimeRepository(Protocol):
 class CapabilityVerificationRepository(Protocol):
     def record(self, item: CapabilityVerificationRecord) -> None: ...
     def for_host_runtime(
-        self, workspace_id: WorkspaceId, host_id: HostId, runtime_id: str
+        self,
+        workspace_id: WorkspaceId,
+        host_id: HostId,
+        runtime_id: str,
+        *,
+        adapter_version: str | None = None,
     ) -> tuple[CapabilityVerificationRecord, ...]: ...
 
 

@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Any, Final, cast
 from uuid import UUID
 
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import PreconditionFailed, ValidationFailed
 from planner.kernel.ids import PlanId, PrincipalId, ProjectId, RevisionId, RunId, TaskId, WorkspaceId
 
-from .models import RunTask, TaskStatus
+from .models import TERMINAL_TASK_STATUSES, CheckExecution, RunTask, TaskStatus
 
 __all__ = [
     "BudgetAccount",
@@ -28,9 +30,13 @@ __all__ = [
     "ReviewVerdict",
     "check_budget_available",
     "evaluate_plan_acceptance",
+    "extract_spec_acceptance_requirements",
     "validate_carry_forward",
     "verify_review_tree_freshness",
 ]
+
+_DIGEST_RE: Final = re.compile(r"sha256:[0-9a-f]{64}")
+_CRITERION_RE: Final = re.compile(r"^- Criterion \[([^\]]+)\]", flags=re.MULTILINE)
 
 
 class ReviewVerdict(StrEnum):
@@ -162,17 +168,31 @@ class ReviewRecord:
     summary: str
     recorded_at: datetime
 
+    def __post_init__(self) -> None:
+        if not _DIGEST_RE.fullmatch(self.tree_digest):
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "review tree_digest must be sha256:<64 hex>",
+                details={"field": "tree_digest"},
+            )
+        if not self.profile.strip():
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "review profile must be non-empty")
+        if self.open_blockers < 0:
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "open_blockers must be non-negative")
+
 
 def verify_review_tree_freshness(
     review: ReviewRecord,
     *,
     current_tree_digest: str,
+    expected_profile: str | None = None,
 ) -> bool:
-    """A review verdict confirms the current tree only if the tree digest has not changed."""
+    """A review verdict confirms the current tree only if digest, verdict, blockers, and profile match."""
     return (
         review.tree_digest == current_tree_digest
         and review.verdict is ReviewVerdict.GREEN
         and review.open_blockers == 0
+        and (expected_profile is None or review.profile == expected_profile)
     )
 
 
@@ -193,6 +213,18 @@ class CarryForwardRecord:
 
 def validate_carry_forward(source: RunTask, target: RunTask) -> str:
     """Validate that ``source`` can safely be carried forward into ``target``; returns ``output_digest``."""
+    if source.id == target.id:
+        raise PreconditionFailed(
+            ErrorCode.NOT_ACCEPTABLE,
+            "cannot carry forward a task into itself",
+            details={"task_id": str(source.id)},
+        )
+    if target.status in TERMINAL_TASK_STATUSES:
+        raise PreconditionFailed(
+            ErrorCode.NOT_ACCEPTABLE,
+            "cannot carry forward into a terminal target task",
+            details={"target_task_id": str(target.id), "status": target.status.value},
+        )
     if source.status is not TaskStatus.ACCEPTED:
         raise PreconditionFailed(
             ErrorCode.NOT_ACCEPTABLE,
@@ -205,14 +237,43 @@ def validate_carry_forward(source: RunTask, target: RunTask) -> str:
             "source task has no verified output_digest for carry-forward",
             details={"source_task_id": str(source.id)},
         )
-    if source.spec_entity_id is not None and target.spec_entity_id != source.spec_entity_id:
+    if (
+        source.plan_id is None
+        or target.plan_id is None
+        or source.revision_id is None
+        or target.revision_id is None
+        or source.workspace_id != target.workspace_id
+        or source.plan_id != target.plan_id
+    ):
         raise PreconditionFailed(
             ErrorCode.NOT_ACCEPTABLE,
-            "carry-forward requires matching specification entity identity",
+            "carry-forward requires planned tasks belonging to compatible revisions of the same plan",
             details={
-                "source_entity_id": str(source.spec_entity_id),
+                "source_plan_id": None if source.plan_id is None else str(source.plan_id),
+                "target_plan_id": None if target.plan_id is None else str(target.plan_id),
+            },
+        )
+    if (
+        source.spec_entity_id is None
+        or target.spec_entity_id is None
+        or source.spec_entity_kind is None
+        or target.spec_entity_kind is None
+        or target.spec_entity_id != source.spec_entity_id
+        or target.spec_entity_kind != source.spec_entity_kind
+    ):
+        raise PreconditionFailed(
+            ErrorCode.NOT_ACCEPTABLE,
+            "carry-forward requires non-null matching specification entity identity",
+            details={
+                "source_entity_id": None if source.spec_entity_id is None else str(source.spec_entity_id),
                 "target_entity_id": None if target.spec_entity_id is None else str(target.spec_entity_id),
             },
+        )
+    if source.kind is not target.kind:
+        raise PreconditionFailed(
+            ErrorCode.NOT_ACCEPTABLE,
+            "carry-forward requires matching task kind",
+            details={"source_kind": source.kind.value, "target_kind": target.kind.value},
         )
     if source.task_digest != target.task_digest:
         raise PreconditionFailed(
@@ -223,15 +284,54 @@ def validate_carry_forward(source: RunTask, target: RunTask) -> str:
     return source.output_digest
 
 
+def extract_spec_acceptance_requirements(
+    spec_document: Mapping[str, Any],
+) -> tuple[dict[str, tuple[str, ...]], dict[str, str], tuple[str, ...], tuple[str, ...]]:
+    """Extract required checks, review profiles, criteria, and task keys from frozen ``ExecutionSpec``."""
+    checks_by_key: dict[str, tuple[str, ...]] = {}
+    review_profile_by_key: dict[str, str] = {}
+    criteria: list[str] = []
+    seen_criteria: set[str] = set()
+    task_keys: list[str] = []
+
+    raw_tasks = cast("Sequence[Mapping[str, Any]]", spec_document.get("tasks", ()))
+    for task_obj in raw_tasks:
+        tkey = str(task_obj.get("task_key", ""))
+        if not tkey:
+            continue
+        task_keys.append(tkey)
+        raw_checks = cast("Sequence[str]", task_obj.get("checks", ()))
+        if raw_checks:
+            checks_by_key[tkey] = tuple(str(c) for c in raw_checks)
+        if task_obj.get("review_required") is True:
+            reviewer_profile: str | None = None
+            raw_steps = cast("Sequence[Mapping[str, Any]]", task_obj.get("steps", ()))
+            for step in raw_steps:
+                if step.get("kind") == "agent_review" and step.get("profile"):
+                    reviewer_profile = str(step["profile"])
+                    break
+            review_profile_by_key[tkey] = reviewer_profile or str(task_obj.get("profile", "reviewer"))
+        instruction = task_obj.get("instruction_text")
+        if isinstance(instruction, str):
+            for match in _CRITERION_RE.findall(instruction):
+                crit = match.strip()
+                if crit and crit not in seen_criteria:
+                    seen_criteria.add(crit)
+                    criteria.append(crit)
+
+    return checks_by_key, review_profile_by_key, tuple(criteria), tuple(task_keys)
+
+
 @dataclass(frozen=True, slots=True)
 class PlanAcceptanceEvaluation:
-    """Result of checking a planned run's tasks, reviews, and criteria for PlanAcceptance."""
+    """Result of checking a planned run's tasks, checks, reviews, and criteria for PlanAcceptance."""
 
     accepted: bool
     missing_task_keys: tuple[str, ...]
     unreviewed_task_keys: tuple[str, ...]
     missing_criteria: tuple[str, ...]
     reasons: tuple[str, ...]
+    missing_checks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,34 +351,80 @@ def evaluate_plan_acceptance(
     *,
     tasks: Sequence[RunTask],
     reviews_by_task: Mapping[TaskId, Sequence[ReviewRecord]],
+    checks_by_task: Mapping[TaskId, Sequence[CheckExecution]] = {},
+    spec_document: Mapping[str, Any] | None = None,
     required_criteria: Sequence[str] = (),
     satisfied_criteria: Sequence[str] = (),
     current_tree_digest: str | None = None,
 ) -> PlanAcceptanceEvaluation:
-    """Verify PlanAcceptance invariants across all tasks, required reviews, and criteria."""
+    """Verify PlanAcceptance invariants across tasks, checks, required reviews, and criteria."""
     missing_tasks: list[str] = []
     unreviewed_tasks: list[str] = []
+    missing_checks: list[str] = []
     reasons: list[str] = []
+
+    spec_checks_by_key: dict[str, tuple[str, ...]] = {}
+    spec_review_profile_by_key: dict[str, str] = {}
+    spec_criteria: tuple[str, ...] = ()
+    spec_task_keys: tuple[str, ...] = ()
+    if spec_document is not None:
+        (
+            spec_checks_by_key,
+            spec_review_profile_by_key,
+            spec_criteria,
+            spec_task_keys,
+        ) = extract_spec_acceptance_requirements(spec_document)
+
+    tasks_by_key = {t.display_key: t for t in tasks}
+    for req_key in spec_task_keys:
+        if req_key not in tasks_by_key:
+            missing_tasks.append(req_key)
+            reasons.append(f"spec task {req_key} is missing from run")
 
     for task in tasks:
         if task.status is not TaskStatus.ACCEPTED:
             missing_tasks.append(task.display_key)
             reasons.append(f"task {task.display_key} is {task.status.value}, not accepted")
             continue
-        if task.review_mode == "required":
-            task_reviews = reviews_by_task.get(task.id, ())
-            valid = any(
-                rec.verdict is ReviewVerdict.GREEN
-                and rec.open_blockers == 0
-                and (current_tree_digest is None or rec.tree_digest == current_tree_digest)
-                for rec in task_reviews
-            )
-            if not valid:
-                unreviewed_tasks.append(task.display_key)
-                reasons.append(f"task {task.display_key} lacks a fresh green review")
 
+        req_checks = tuple(dict.fromkeys((*task.checks, *spec_checks_by_key.get(task.display_key, ()))))
+        if req_checks:
+            executed = checks_by_task.get(task.id, ())
+            latest_by_check: dict[str, str] = {}
+            for rec in executed:
+                latest_by_check[rec.check_key] = rec.outcome
+            for chk_key in req_checks:
+                if latest_by_check.get(chk_key) != "passed":
+                    missing_checks.append(f"{task.display_key}:{chk_key}")
+                    reasons.append(f"task {task.display_key} lacks passed check proof for {chk_key}")
+
+        review_required = task.review_mode == "required" or task.display_key in spec_review_profile_by_key
+        if review_required:
+            expected_profile = spec_review_profile_by_key.get(task.display_key) or task.review_profile
+            expected_digest = current_tree_digest or task.output_digest
+            if expected_digest is None:
+                unreviewed_tasks.append(task.display_key)
+                reasons.append(f"task {task.display_key} requires current_tree_digest to verify fresh review")
+            else:
+                task_reviews = reviews_by_task.get(task.id, ())
+                valid = any(
+                    verify_review_tree_freshness(
+                        rec,
+                        current_tree_digest=expected_digest,
+                        expected_profile=expected_profile,
+                    )
+                    for rec in task_reviews
+                )
+                if not valid:
+                    unreviewed_tasks.append(task.display_key)
+                    reasons.append(
+                        f"task {task.display_key} lacks a fresh green review matching profile "
+                        f"{expected_profile!r} and digest {expected_digest}"
+                    )
+
+    all_required_criteria = tuple(dict.fromkeys((*spec_criteria, *required_criteria)))
     satisfied = set(satisfied_criteria)
-    missing_criteria = tuple(c for c in required_criteria if c not in satisfied)
+    missing_criteria = tuple(c for c in all_required_criteria if c not in satisfied)
     reasons.extend(f"acceptance criterion {crit} is not satisfied" for crit in missing_criteria)
 
     return PlanAcceptanceEvaluation(
@@ -287,4 +433,5 @@ def evaluate_plan_acceptance(
         unreviewed_task_keys=tuple(unreviewed_tasks),
         missing_criteria=missing_criteria,
         reasons=tuple(reasons),
+        missing_checks=tuple(missing_checks),
     )

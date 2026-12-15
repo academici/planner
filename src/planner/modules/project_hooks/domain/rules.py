@@ -198,17 +198,33 @@ def evaluate_review_gate(
     reviews: Sequence[ReviewRecord],
     current_tree_digest: str,
     review_required: bool = True,
+    expected_profile: str | None = None,
+    expected_tree_digest: str | None = None,
 ) -> ProjectHookDecision:
-    """Require a fresh green review matching ``current_tree_digest`` with zero open blockers."""
+    """Require a fresh green review matching target tree digest, profile, and zero open blockers."""
     if mode is HookMode.OFF or not review_required:
         return ProjectHookDecision(HookVerdict.ALLOW, HookSurface.REVIEW_GATE)
-    if any(verify_review_tree_freshness(rec, current_tree_digest=current_tree_digest) for rec in reviews):
+    if expected_tree_digest is not None and current_tree_digest != expected_tree_digest:
+        return _emit_decision(
+            HookSurface.REVIEW_GATE,
+            mode,
+            "REVIEW_RECEIPT_STALE",
+            "Current tree digest does not match the review request target tree digest.",
+        )
+    if any(
+        verify_review_tree_freshness(
+            rec,
+            current_tree_digest=current_tree_digest,
+            expected_profile=expected_profile,
+        )
+        for rec in reviews
+    ):
         return ProjectHookDecision(HookVerdict.ALLOW, HookSurface.REVIEW_GATE)
     return _emit_decision(
         HookSurface.REVIEW_GATE,
         mode,
         "REVIEW_RECEIPT_STALE",
-        "Review receipt is missing, stale for current tree digest, or has open blockers.",
+        "Review receipt is missing, stale for current tree digest, wrong profile, or has open blockers.",
     )
 
 
@@ -232,7 +248,10 @@ def build_session_context(
         )
     if open_decisions:
         lines.append(f"Pending inbox decisions: {len(open_decisions)}")
-        lines.extend(f"  ? {req.id}: {req.prompt[:120]}" for req in open_decisions[:5])
+        lines.extend(
+            f"  ? decision={req.id} task={req.task_id} status={req.status.value} options={len(req.options)}"
+            for req in open_decisions[:5]
+        )
     text = "\n".join(lines).encode("utf-8")[:MAX_SESSION_CONTEXT_BYTES].decode("utf-8", errors="ignore")
     return ProjectHookDecision(
         verdict=HookVerdict.CONTEXT,

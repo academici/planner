@@ -146,14 +146,18 @@ def get_host_capabilities(
     runtimes = host_repo.for_host(workspace_id, host_id)
     out: dict[str, RuntimeCapabilities] = {}
     for rt in runtimes:
-        verifications = ver_repo.for_host_runtime(workspace_id, host_id, rt.runtime_id)
+        verifications = ver_repo.for_host_runtime(
+            workspace_id, host_id, rt.runtime_id, adapter_version=rt.adapter_version
+        )
         cap_map: dict[Capability, CapabilityStatus] = {}
         for cap_name in rt.capabilities:
             try:
                 cap_map[Capability(cap_name)] = CapabilityStatus.NATIVE
             except ValueError:
                 continue
-        for ver in verifications:
+        matching_verifications = [ver for ver in verifications if ver.adapter_version == rt.adapter_version]
+        matching_verifications.sort(key=lambda ver: (ver.verified_at, str(ver.id)))
+        for ver in matching_verifications:
             cap_map[ver.capability] = ver.status
         out[rt.runtime_id] = RuntimeCapabilities(
             runtime_id=rt.runtime_id,

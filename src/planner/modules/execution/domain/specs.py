@@ -103,6 +103,10 @@ class AdhocRequestInput:
                 "legacy 'quick-fix' binding is removed; specify a real agent profile",
                 details={"field": "profile", "profile": self.profile},
             )
+        normalized_key = self.task_key.strip()
+        if not normalized_key:
+            normalized_key = "adhoc-1"
+        object.__setattr__(self, "task_key", normalized_key)
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:execution:event:task-advanced:v1",
+  "title": "TaskAdvanced event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "task_id", "action", "advance_rule"],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1
+    },
+    "advance_rule": {
+      "type": "string"
+    }
+  }
+}

@@ -10,6 +10,7 @@ from .application import (
     record_host_runtimes,
     set_project_runtime_policy,
 )
+from .application.schemas import load_runtimes_schemas
 from .domain import (
     Capability,
     CapabilityStatus,
@@ -37,8 +38,11 @@ from .domain import (
     SelfLoad,
     SelfLoadKind,
     SelfLoadView,
+    call_orch_fn,
+    load_orch_fn,
     route_role,
     route_role_raw,
+    translate_orch_error,
 )
 from .ports import (
     CapabilityVerificationRepository,
@@ -78,12 +82,16 @@ __all__ = [
     "SelfLoad",
     "SelfLoadKind",
     "SelfLoadView",
+    "call_orch_fn",
     "explain_routing",
     "get_host_capabilities",
     "list_host_runtimes",
+    "load_orch_fn",
+    "load_runtimes_schemas",
     "record_capability_verification",
     "record_host_runtimes",
     "route_role",
     "route_role_raw",
     "set_project_runtime_policy",
+    "translate_orch_error",
 ]

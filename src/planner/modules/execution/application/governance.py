@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
+from typing import Any, cast
 from uuid import UUID
 
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import Conflict, PreconditionFailed, ValidationFailed
+from planner.kernel.errors import Conflict, NotFound, PreconditionFailed, ValidationFailed
 from planner.kernel.id_generator import IdGenerator
 from planner.kernel.ids import PrincipalId, RunId, TaskId
+from planner.kernel.json_types import JsonValue
 from planner.kernel.ports_uow import UnitOfWork
 from planner.modules.execution.domain.events import (
     DecisionAnswered,
@@ -32,11 +34,22 @@ from planner.modules.execution.domain.governance import (
     check_budget_available,
     evaluate_plan_acceptance,
     validate_carry_forward,
+    verify_review_tree_freshness,
 )
-from planner.modules.execution.domain.models import RunKind, RunStatus, TaskStatus
+from planner.modules.execution.domain.models import (
+    CheckExecution,
+    RunKind,
+    RunStatus,
+    RunTask,
+    StageState,
+    TaskStatus,
+)
 from planner.modules.execution.ports import (
+    AttemptRepository,
     BudgetRepository,
     CarryForwardRepository,
+    CheckExecutionRepository,
+    ExecutionBundleRepository,
     InboxRepository,
     PlanAcceptanceRepository,
     ReviewRepository,
@@ -55,6 +68,65 @@ __all__ = [
 ]
 
 
+def _resolve_task_check_proofs(
+    uow: UnitOfWork,
+    task: RunTask,
+) -> tuple[CheckExecution, ...]:
+    """Return check executions recorded on ``task`` (or its verified carry-forward ancestor)."""
+    check_repo = uow.repo(CheckExecutionRepository)
+    task_repo = uow.repo(RunTaskRepository)
+    visited: set[TaskId] = set()
+    current = task
+    collected: list[CheckExecution] = []
+    while current.id not in visited:
+        visited.add(current.id)
+        rows = check_repo.list_for_task(current.id)
+        if rows:
+            collected.extend(rows)
+        if current.carried_forward_from_task_id is None:
+            break
+        current = task_repo.get(current.carried_forward_from_task_id)
+    return tuple(collected)
+
+
+def _resolve_task_reviews(
+    uow: UnitOfWork,
+    task: RunTask,
+) -> tuple[ReviewRecord, ...]:
+    review_repo = uow.repo(ReviewRepository)
+    task_repo = uow.repo(RunTaskRepository)
+    visited: set[TaskId] = set()
+    current = task
+    collected: list[ReviewRecord] = []
+    while current.id not in visited:
+        visited.add(current.id)
+        rows = review_repo.list_for_task(current.id)
+        if rows:
+            collected.extend(rows)
+        if current.carried_forward_from_task_id is None:
+            break
+        current = task_repo.get(current.carried_forward_from_task_id)
+    return tuple(collected)
+
+
+def _collect_gate_satisfied_criteria(uow: UnitOfWork, tasks: Sequence[RunTask]) -> set[str]:
+    attempt_repo = uow.repo(AttemptRepository)
+    found: set[str] = set()
+    for task in tasks:
+        for stage in attempt_repo.list_stages_for_task(task.id):
+            if stage.state is not StageState.SUCCEEDED or stage.result_payload is None:
+                continue
+            if stage.stage_type not in {"acceptance_gate", "phase_gate", "plan_acceptance"}:
+                continue
+            raw_criteria = stage.result_payload.get("satisfied_criteria")
+            if isinstance(raw_criteria, Sequence) and not isinstance(raw_criteria, (str, bytes)):
+                for crit in cast("Sequence[Any]", raw_criteria):
+                    val = str(crit).strip()
+                    if val:
+                        found.add(val)
+    return found
+
+
 def record_review_verdict(  # noqa: PLR0913 - explicit review verdict fields
     uow: UnitOfWork,
     *,
@@ -68,6 +140,37 @@ def record_review_verdict(  # noqa: PLR0913 - explicit review verdict fields
     ids: IdGenerator,
     now: datetime,
 ) -> ReviewRecord:
+    """Persist a review verdict bound to the owning run, task, expected profile, and target digest."""
+    run = uow.repo(RunRepository).get(run_id)
+    task = uow.repo(RunTaskRepository).get(task_id)
+    if task.run_id != run.id:
+        raise ValidationFailed(
+            ErrorCode.INVALID_REFERENCE,
+            "review verdict task does not belong to run",
+            details={"run_id": str(run_id), "task_id": str(task_id), "task_run_id": str(task.run_id)},
+        )
+    review_repo = uow.repo(ReviewRepository)
+    review_req = review_repo.get_request_by_run(run_id)
+    if review_req is not None:
+        if tree_digest != review_req.tree_digest:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "review verdict tree_digest does not match requested target tree_digest",
+                details={"expected": review_req.tree_digest, "actual": tree_digest},
+            )
+        if profile != review_req.profile:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "review verdict profile does not match requested review profile",
+                details={"expected": review_req.profile, "actual": profile},
+            )
+    elif task.review_profile is not None and profile != task.review_profile:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "review verdict profile does not match task review_profile",
+            details={"expected": task.review_profile, "actual": profile},
+        )
+
     record = ReviewRecord(
         id=ids.new_id(),
         run_id=run_id,
@@ -79,7 +182,7 @@ def record_review_verdict(  # noqa: PLR0913 - explicit review verdict fields
         summary=summary,
         recorded_at=now,
     )
-    uow.repo(ReviewRepository).add_review(record)
+    review_repo.add_review(record)
     return record
 
 
@@ -94,7 +197,7 @@ def run_plan_acceptance(
     satisfied_criteria: Sequence[str] = (),
     current_tree_digest: str | None = None,
 ) -> tuple[PlanAcceptanceEvaluation, PlanAcceptanceRecord]:
-    """Evaluate and persist ``PlanAcceptance`` for a planned run; fail closed on missing criteria/reviews."""
+    """Evaluate and persist ``PlanAcceptance`` for a planned run using proofs from its frozen spec."""
     run_repo = uow.repo(RunRepository)
     run = run_repo.get(run_id)
     if run.kind is not RunKind.PLAN or run.plan_id is None or run.revision_id is None:
@@ -103,14 +206,20 @@ def run_plan_acceptance(
             "PlanAcceptance applies only to planned runs",
             details={"run_id": str(run_id), "kind": run.kind.value},
         )
+    bundle = uow.repo(ExecutionBundleRepository).get(run_id)
     tasks = uow.repo(RunTaskRepository).list_for_run(run_id)
-    review_repo = uow.repo(ReviewRepository)
-    reviews_by_task = {t.id: review_repo.list_for_task(t.id) for t in tasks}
+    reviews_by_task = {t.id: _resolve_task_reviews(uow, t) for t in tasks}
+    checks_by_task = {t.id: _resolve_task_check_proofs(uow, t) for t in tasks}
+    gate_criteria = _collect_gate_satisfied_criteria(uow, tasks)
+    all_satisfied = tuple(dict.fromkeys((*satisfied_criteria, *sorted(gate_criteria))))
+
     evaluation = evaluate_plan_acceptance(
         tasks=tasks,
         reviews_by_task=reviews_by_task,
+        checks_by_task=checks_by_task,
+        spec_document=bundle.spec_document,
         required_criteria=required_criteria,
-        satisfied_criteria=satisfied_criteria,
+        satisfied_criteria=all_satisfied,
         current_tree_digest=current_tree_digest,
     )
     record = PlanAcceptanceRecord(
@@ -147,11 +256,64 @@ def carry_forward_task_result(
     ids: IdGenerator,
     now: datetime,
 ) -> CarryForwardRecord:
-    """Carry forward an accepted task result across revisions when contract digest & entity match."""
+    """Carry forward an accepted planned task result across compatible revisions of the same plan."""
     task_repo = uow.repo(RunTaskRepository)
+    run_repo = uow.repo(RunRepository)
     source = task_repo.get(source_task_id)
     target = task_repo.get(target_task_id)
+    source_run = run_repo.get(source.run_id)
+    target_run = run_repo.get(target.run_id)
+    if (
+        source_run.kind is not RunKind.PLAN
+        or target_run.kind is not RunKind.PLAN
+        or source_run.workspace_id != target_run.workspace_id
+        or source_run.project_id != target_run.project_id
+        or source_run.plan_id is None
+        or source_run.plan_id != target_run.plan_id
+    ):
+        raise PreconditionFailed(
+            ErrorCode.NOT_ACCEPTABLE,
+            "carry-forward is only permitted between planned runs of the same plan",
+            details={
+                "source_run_kind": source_run.kind.value,
+                "target_run_kind": target_run.kind.value,
+            },
+        )
+
     output_digest = validate_carry_forward(source, target)
+
+    if target.checks:
+        proofs = _resolve_task_check_proofs(uow, source)
+        latest_by_check: dict[str, str] = {}
+        for chk in proofs:
+            latest_by_check[chk.check_key] = chk.outcome
+        missing = [ck for ck in target.checks if latest_by_check.get(ck) != "passed"]
+        if missing:
+            raise PreconditionFailed(
+                ErrorCode.NOT_ACCEPTABLE,
+                f"source task lacks passed check proofs required by target: {', '.join(missing)}",
+                details={
+                    "missing_checks": cast("list[JsonValue]", missing),
+                    "source_task_id": str(source.id),
+                },
+            )
+
+    if target.review_mode == "required":
+        reviews = _resolve_task_reviews(uow, source)
+        valid_review = any(
+            verify_review_tree_freshness(
+                rec,
+                current_tree_digest=output_digest,
+                expected_profile=target.review_profile,
+            )
+            for rec in reviews
+        )
+        if not valid_review:
+            raise PreconditionFailed(
+                ErrorCode.NOT_ACCEPTABLE,
+                "source task lacks a verified green review matching target review profile and output_digest",
+                details={"source_task_id": str(source.id), "review_profile": target.review_profile},
+            )
 
     record = CarryForwardRecord(
         id=ids.new_id(),
@@ -197,10 +359,17 @@ def reserve_budget(
     now: datetime,
 ) -> tuple[BudgetAccount, BudgetReservation]:
     """Reserve token/USD budget atomically, failing with ``BUDGET_EXHAUSTED`` if insufficient."""
+    task = uow.repo(RunTaskRepository).get(task_id)
+    if task.run_id != run_id:
+        raise ValidationFailed(
+            ErrorCode.INVALID_REFERENCE,
+            "budget reservation task does not belong to run",
+            details={"run_id": str(run_id), "task_id": str(task_id)},
+        )
     repo = uow.repo(BudgetRepository)
     account = repo.get_for_run(run_id)
     if account is None:
-        raise PreconditionFailed(ErrorCode.NOT_FOUND, "no budget account configured for run")
+        raise NotFound(ErrorCode.NOT_FOUND, "no budget account configured for run")
     check_budget_available(account, tokens=tokens, cost_microusd=cost_microusd)
     updated = replace(
         account,
@@ -233,24 +402,66 @@ def consume_budget(
     released_tokens: int = 0,
     released_cost_microusd: int = 0,
 ) -> BudgetAccount:
-    """Commit actual token/USD consumption against a run's budget account."""
+    """Commit token/USD consumption against a run's budget account, releasing reservations atomically."""
+    if tokens < 0 or cost_microusd < 0 or released_tokens < 0 or released_cost_microusd < 0:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "budget consumption and release amounts must be non-negative",
+        )
+    if release_reservation_id is None and (released_tokens > 0 or released_cost_microusd > 0):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "releasing reserved budget requires an active release_reservation_id",
+            details={"field": "release_reservation_id"},
+        )
+
     repo = uow.repo(BudgetRepository)
     account = repo.get_for_run(run_id)
     if account is None:
-        raise PreconditionFailed(ErrorCode.NOT_FOUND, "no budget account configured for run")
-    next_reserved_tokens = max(0, account.reserved_tokens - released_tokens)
-    next_reserved_cost = max(0, account.reserved_cost_microusd - released_cost_microusd)
+        raise NotFound(ErrorCode.NOT_FOUND, "no budget account configured for run")
+
+    actual_released_tokens = 0
+    actual_released_cost = 0
+    if release_reservation_id is not None:
+        reservation = repo.release_reservation(
+            release_reservation_id,
+            account_id=account.id,
+            run_id=run_id,
+        )
+        if released_tokens and released_tokens != reservation.tokens:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "released_tokens does not match reservation tokens",
+                details={"expected": reservation.tokens, "actual": released_tokens},
+            )
+        if released_cost_microusd and released_cost_microusd != reservation.cost_microusd:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "released_cost_microusd does not match reservation cost_microusd",
+                details={"expected": reservation.cost_microusd, "actual": released_cost_microusd},
+            )
+        actual_released_tokens = reservation.tokens
+        actual_released_cost = reservation.cost_microusd
+
+    if (
+        account.reserved_tokens < actual_released_tokens
+        or account.reserved_cost_microusd < actual_released_cost
+    ):
+        raise Conflict(
+            ErrorCode.VERSION_CONFLICT,
+            "reserved budget counter underflow",
+            details={"account_id": str(account.id)},
+        )
+
     updated = replace(
         account,
         used_tokens=account.used_tokens + tokens,
-        reserved_tokens=next_reserved_tokens,
+        reserved_tokens=account.reserved_tokens - actual_released_tokens,
         used_cost_microusd=account.used_cost_microusd + cost_microusd,
-        reserved_cost_microusd=next_reserved_cost,
+        reserved_cost_microusd=account.reserved_cost_microusd - actual_released_cost,
         row_version=account.row_version + 1,
     )
     repo.save_account(updated, expected_version=account.row_version)
-    if release_reservation_id is not None:
-        repo.release_reservation(release_reservation_id)
     return updated
 
 
@@ -264,12 +475,18 @@ def open_decision_request(
     ids: IdGenerator,
     now: datetime,
 ) -> DecisionRequest:
-    """Create an open inbox decision request and move the task to ``AWAITING_DECISION``."""
+    """Create an open inbox decision request and move the owning task to ``AWAITING_DECISION``."""
     if not prompt.strip() or not options:
         raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "decision request requires prompt and options")
     run = uow.repo(RunRepository).get(run_id)
     task_repo = uow.repo(RunTaskRepository)
     task = task_repo.get(task_id)
+    if task.run_id != run.id or task.workspace_id != run.workspace_id:
+        raise ValidationFailed(
+            ErrorCode.INVALID_REFERENCE,
+            "decision request task does not belong to run",
+            details={"run_id": str(run_id), "task_id": str(task_id), "task_run_id": str(task.run_id)},
+        )
     request = DecisionRequest(
         id=ids.new_id(),
         workspace_id=run.workspace_id,
@@ -316,7 +533,7 @@ def answer_decision_request(
     inbox = uow.repo(InboxRepository)
     req = inbox.get_request(request_id)
     if req.status is not DecisionRequestStatus.OPEN:
-        raise Conflict(
+        raise PreconditionFailed(
             ErrorCode.INVALID_TRANSITION,
             f"decision request {request_id} is already {req.status.value}",
         )
@@ -326,6 +543,15 @@ def answer_decision_request(
             f"chosen_option {chosen_option!r} is not among {list(req.options)}",
             details={"field": "chosen_option"},
         )
+    task_repo = uow.repo(RunTaskRepository)
+    task = task_repo.get(req.task_id)
+    if task.run_id != req.run_id:
+        raise ValidationFailed(
+            ErrorCode.INVALID_REFERENCE,
+            "decision request task no longer matches run",
+            details={"request_id": str(request_id), "run_id": str(req.run_id), "task_id": str(req.task_id)},
+        )
+
     answer = DecisionAnswer(
         id=ids.new_id(),
         request_id=request_id,
@@ -343,8 +569,6 @@ def answer_decision_request(
     inbox.save_request(updated_req, expected_version=req.row_version)
     inbox.add_answer(answer)
 
-    task_repo = uow.repo(RunTaskRepository)
-    task = task_repo.get(req.task_id)
     next_status = TaskStatus.FAILED if chosen_option == "fail" else TaskStatus.READY
     task_repo.save(
         replace(task, status=next_status, last_activity_at=now, row_version=task.row_version + 1),

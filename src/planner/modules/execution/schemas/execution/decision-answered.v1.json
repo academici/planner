@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:execution:event:decision-answered:v1",
+  "title": "DecisionAnswered event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "task_id", "request_id", "chosen_option"],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "chosen_option": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

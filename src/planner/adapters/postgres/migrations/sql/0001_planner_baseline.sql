@@ -3058,7 +3058,7 @@ ALTER TABLE ONLY planner_runtimes.model_catalogs
 ALTER TABLE ONLY planner_runtimes.project_runtime_policies
     ADD CONSTRAINT fk_project_runtime_policies__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
 
-CREATE INDEX ix_capability_verifications__host_runtime ON planner_runtimes.capability_verifications USING btree (workspace_id, host_id, runtime_id, verified_at);
+CREATE INDEX ix_capability_verifications__host_runtime ON planner_runtimes.capability_verifications USING btree (workspace_id, host_id, runtime_id, adapter_version, verified_at);
 
 -- Execution module schema (runs, frozen ExecutionBundles, tasks, edges, attempts, fenced leases, decisions, governance).
 CREATE SCHEMA planner_execution;
@@ -3136,7 +3136,10 @@ CREATE TABLE planner_execution.run_tasks (
     row_version bigint DEFAULT 1 NOT NULL,
     CONSTRAINT ck_run_tasks__kind CHECK ((kind = ANY (ARRAY['adhoc'::text, 'unit'::text, 'item'::text, 'item_gate'::text, 'phase_gate'::text, 'group_review'::text, 'plan_acceptance'::text, 'integration'::text, 'followup'::text, 'plan_audit'::text]))),
     CONSTRAINT ck_run_tasks__status CHECK ((status = ANY (ARRAY['blocked'::text, 'ready'::text, 'assigned'::text, 'executing'::text, 'checking'::text, 'manual_pending'::text, 'reviewing'::text, 'rework_required'::text, 'awaiting_decision'::text, 'integrating'::text, 'accepted'::text, 'failed'::text, 'skipped'::text, 'cancelled'::text, 'superseded'::text]))),
+    CONSTRAINT ck_run_tasks__plan_pair CHECK (((plan_id IS NULL) = (revision_id IS NULL))),
     CONSTRAINT ck_run_tasks__entity_pair CHECK (((spec_entity_id IS NULL) = (spec_entity_kind IS NULL))),
+    CONSTRAINT ck_run_tasks__entity_requires_plan CHECK (((spec_entity_id IS NULL) OR ((plan_id IS NOT NULL) AND (revision_id IS NOT NULL)))),
+    CONSTRAINT ck_run_tasks__plan_entity_required CHECK ((((kind = ANY (ARRAY['unit'::text, 'item'::text, 'item_gate'::text, 'phase_gate'::text])) AND (plan_id IS NOT NULL) AND (revision_id IS NOT NULL) AND (spec_entity_id IS NOT NULL) AND (spec_entity_kind IS NOT NULL)) OR ((kind = ANY (ARRAY['adhoc'::text, 'plan_audit'::text])) AND (spec_entity_id IS NULL) AND (spec_entity_kind IS NULL)) OR (kind = ANY (ARRAY['group_review'::text, 'plan_acceptance'::text, 'integration'::text, 'followup'::text])))),
     CONSTRAINT ck_run_tasks__fencing_epoch CHECK ((fencing_epoch >= 0)),
     CONSTRAINT ck_run_tasks__row_version CHECK ((row_version >= 1))
 );
@@ -3178,7 +3181,13 @@ CREATE TABLE planner_execution.attempt_stages (
     finished_at timestamp with time zone,
     result_payload jsonb,
     error_code text,
+    seq integer DEFAULT 1 NOT NULL,
+    mode text DEFAULT 'normal'::text NOT NULL,
+    outcome_kind text,
+    decision_id uuid,
     CONSTRAINT ck_attempt_stages__fencing CHECK ((fencing_token >= 1)),
+    CONSTRAINT ck_attempt_stages__round_no CHECK ((round_no >= 1)),
+    CONSTRAINT ck_attempt_stages__seq CHECK ((seq >= 1)),
     CONSTRAINT ck_attempt_stages__state CHECK ((state = ANY (ARRAY['running'::text, 'succeeded'::text, 'failed'::text, 'cancelled'::text, 'timed_out'::text])))
 );
 
@@ -3246,7 +3255,8 @@ CREATE TABLE planner_execution.budget_reservations (
     tokens bigint NOT NULL,
     cost_microusd bigint NOT NULL,
     released boolean DEFAULT false NOT NULL,
-    created_at timestamp with time zone NOT NULL
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT ck_budget_reservations__non_negative CHECK (((tokens >= 0) AND (cost_microusd >= 0)))
 );
 
 CREATE TABLE planner_execution.decision_requests (
@@ -3346,11 +3356,23 @@ CREATE TABLE planner_execution.check_executions (
 ALTER TABLE ONLY planner_execution.runs
     ADD CONSTRAINT pk_runs PRIMARY KEY (id);
 
+ALTER TABLE ONLY planner_execution.runs
+    ADD CONSTRAINT uq_runs__id_workspace UNIQUE (id, workspace_id);
+
+ALTER TABLE ONLY planner_execution.runs
+    ADD CONSTRAINT uq_runs__id_workspace_plan_rev UNIQUE (id, workspace_id, plan_id, revision_id);
+
 ALTER TABLE ONLY planner_execution.execution_bundles
     ADD CONSTRAINT pk_execution_bundles PRIMARY KEY (run_id);
 
 ALTER TABLE ONLY planner_execution.run_tasks
     ADD CONSTRAINT pk_run_tasks PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.run_tasks
+    ADD CONSTRAINT uq_run_tasks__run_task UNIQUE (run_id, id);
+
+ALTER TABLE ONLY planner_execution.run_tasks
+    ADD CONSTRAINT uq_run_tasks__workspace_run_task UNIQUE (workspace_id, run_id, id);
 
 ALTER TABLE ONLY planner_execution.run_task_edges
     ADD CONSTRAINT pk_run_task_edges PRIMARY KEY (run_id, dependent_task_id, prerequisite_task_id, kind);
@@ -3358,8 +3380,14 @@ ALTER TABLE ONLY planner_execution.run_task_edges
 ALTER TABLE ONLY planner_execution.attempts
     ADD CONSTRAINT pk_attempts PRIMARY KEY (id);
 
+ALTER TABLE ONLY planner_execution.attempts
+    ADD CONSTRAINT uq_attempts__run_task_attempt UNIQUE (run_id, task_id, id);
+
 ALTER TABLE ONLY planner_execution.attempt_stages
     ADD CONSTRAINT pk_attempt_stages PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.attempt_stages
+    ADD CONSTRAINT uq_attempt_stages__attempt_seq UNIQUE (attempt_id, seq);
 
 ALTER TABLE ONLY planner_execution.assignments
     ADD CONSTRAINT pk_assignments PRIMARY KEY (id);
@@ -3373,8 +3401,14 @@ ALTER TABLE ONLY planner_execution.assignment_leases
 ALTER TABLE ONLY planner_execution.decision_records
     ADD CONSTRAINT pk_decision_records PRIMARY KEY (id);
 
+ALTER TABLE ONLY planner_execution.decision_records
+    ADD CONSTRAINT uq_decision_records__run_task_id UNIQUE (run_id, task_id, id);
+
 ALTER TABLE ONLY planner_execution.budget_accounts
     ADD CONSTRAINT pk_budget_accounts PRIMARY KEY (id);
+
+ALTER TABLE ONLY planner_execution.budget_accounts
+    ADD CONSTRAINT uq_budget_accounts__id_run UNIQUE (id, run_id);
 
 ALTER TABLE ONLY planner_execution.budget_reservations
     ADD CONSTRAINT pk_budget_reservations PRIMARY KEY (id);
@@ -3420,7 +3454,10 @@ ALTER TABLE ONLY planner_execution.execution_bundles
     ADD CONSTRAINT fk_execution_bundles__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.run_tasks
-    ADD CONSTRAINT fk_run_tasks__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_run_tasks__runs FOREIGN KEY (run_id, workspace_id) REFERENCES planner_execution.runs(id, workspace_id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.run_tasks
+    ADD CONSTRAINT fk_run_tasks__runs_revision FOREIGN KEY (run_id, workspace_id, plan_id, revision_id) REFERENCES planner_execution.runs(id, workspace_id, plan_id, revision_id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.run_tasks
     ADD CONSTRAINT fk_run_tasks__revision_members FOREIGN KEY (workspace_id, plan_id, revision_id, spec_entity_id, spec_entity_kind) REFERENCES planner_planning.revision_members(workspace_id, plan_id, revision_id, entity_id, entity_kind) ON DELETE RESTRICT;
@@ -3432,28 +3469,31 @@ ALTER TABLE ONLY planner_execution.run_task_edges
     ADD CONSTRAINT fk_run_task_edges__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.run_task_edges
-    ADD CONSTRAINT fk_run_task_edges__dependent FOREIGN KEY (dependent_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_run_task_edges__dependent FOREIGN KEY (run_id, dependent_task_id) REFERENCES planner_execution.run_tasks(run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.run_task_edges
-    ADD CONSTRAINT fk_run_task_edges__prerequisite FOREIGN KEY (prerequisite_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_run_task_edges__prerequisite FOREIGN KEY (run_id, prerequisite_task_id) REFERENCES planner_execution.run_tasks(run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.attempts
     ADD CONSTRAINT fk_attempts__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.attempts
-    ADD CONSTRAINT fk_attempts__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_attempts__tasks FOREIGN KEY (run_id, task_id) REFERENCES planner_execution.run_tasks(run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.attempt_stages
-    ADD CONSTRAINT fk_attempt_stages__attempts FOREIGN KEY (attempt_id) REFERENCES planner_execution.attempts(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_attempt_stages__attempts FOREIGN KEY (run_id, task_id, attempt_id) REFERENCES planner_execution.attempts(run_id, task_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.attempt_stages
+    ADD CONSTRAINT fk_attempt_stages__decision_records FOREIGN KEY (run_id, task_id, decision_id) REFERENCES planner_execution.decision_records(run_id, task_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.assignments
-    ADD CONSTRAINT fk_assignments__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_assignments__runs FOREIGN KEY (run_id, workspace_id) REFERENCES planner_execution.runs(id, workspace_id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.assignments
-    ADD CONSTRAINT fk_assignments__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_assignments__tasks FOREIGN KEY (workspace_id, run_id, task_id) REFERENCES planner_execution.run_tasks(workspace_id, run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.assignments
-    ADD CONSTRAINT fk_assignments__attempts FOREIGN KEY (attempt_id) REFERENCES planner_execution.attempts(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_assignments__attempts FOREIGN KEY (run_id, task_id, attempt_id) REFERENCES planner_execution.attempts(run_id, task_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.assignments
     ADD CONSTRAINT fk_assignments__workers FOREIGN KEY (workspace_id, worker_id) REFERENCES planner_workspace.workers(workspace_id, id) ON DELETE RESTRICT;
@@ -3465,7 +3505,7 @@ ALTER TABLE ONLY planner_execution.assignment_leases
     ADD CONSTRAINT fk_assignment_leases__assignments FOREIGN KEY (assignment_id, fencing_token) REFERENCES planner_execution.assignments(id, fencing_token) ON DELETE CASCADE;
 
 ALTER TABLE ONLY planner_execution.decision_records
-    ADD CONSTRAINT fk_decision_records__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_decision_records__tasks FOREIGN KEY (run_id, task_id) REFERENCES planner_execution.run_tasks(run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.budget_accounts
     ADD CONSTRAINT fk_budget_accounts__projects FOREIGN KEY (workspace_id, project_id) REFERENCES planner_workspace.projects(workspace_id, id) ON DELETE RESTRICT;
@@ -3474,10 +3514,13 @@ ALTER TABLE ONLY planner_execution.budget_accounts
     ADD CONSTRAINT fk_budget_accounts__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.budget_reservations
-    ADD CONSTRAINT fk_budget_reservations__accounts FOREIGN KEY (account_id) REFERENCES planner_execution.budget_accounts(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_budget_reservations__accounts FOREIGN KEY (account_id, run_id) REFERENCES planner_execution.budget_accounts(id, run_id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.budget_reservations
+    ADD CONSTRAINT fk_budget_reservations__tasks FOREIGN KEY (run_id, task_id) REFERENCES planner_execution.run_tasks(run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.decision_requests
-    ADD CONSTRAINT fk_decision_requests__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_decision_requests__tasks FOREIGN KEY (workspace_id, run_id, task_id) REFERENCES planner_execution.run_tasks(workspace_id, run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.decision_answers
     ADD CONSTRAINT fk_decision_answers__requests FOREIGN KEY (request_id) REFERENCES planner_execution.decision_requests(id) ON DELETE RESTRICT;
@@ -3486,7 +3529,7 @@ ALTER TABLE ONLY planner_execution.decision_answers
     ADD CONSTRAINT fk_decision_answers__principals FOREIGN KEY (answered_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.review_requests
-    ADD CONSTRAINT fk_review_requests__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_review_requests__runs FOREIGN KEY (run_id, workspace_id) REFERENCES planner_execution.runs(id, workspace_id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.review_requests
     ADD CONSTRAINT fk_review_requests__plans FOREIGN KEY (workspace_id, project_id, plan_id) REFERENCES planner_planning.plans(workspace_id, project_id, id) ON DELETE RESTRICT;
@@ -3495,16 +3538,16 @@ ALTER TABLE ONLY planner_execution.review_requests
     ADD CONSTRAINT fk_review_requests__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.reviews
-    ADD CONSTRAINT fk_reviews__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_reviews__tasks FOREIGN KEY (run_id, task_id) REFERENCES planner_execution.run_tasks(run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.result_carry_forwards
-    ADD CONSTRAINT fk_result_carry_forwards__target FOREIGN KEY (target_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_result_carry_forwards__target FOREIGN KEY (workspace_id, target_run_id, target_task_id) REFERENCES planner_execution.run_tasks(workspace_id, run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.result_carry_forwards
-    ADD CONSTRAINT fk_result_carry_forwards__source FOREIGN KEY (source_task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_result_carry_forwards__source FOREIGN KEY (workspace_id, source_run_id, source_task_id) REFERENCES planner_execution.run_tasks(workspace_id, run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.acceptance_decisions
-    ADD CONSTRAINT fk_acceptance_decisions__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_acceptance_decisions__runs FOREIGN KEY (run_id, workspace_id, plan_id, revision_id) REFERENCES planner_execution.runs(id, workspace_id, plan_id, revision_id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.acceptance_decisions
     ADD CONSTRAINT fk_acceptance_decisions__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
@@ -3513,14 +3556,17 @@ ALTER TABLE ONLY planner_execution.acceptance_decisions
     ADD CONSTRAINT fk_acceptance_decisions__principals FOREIGN KEY (decided_by) REFERENCES planner_access.principals(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.check_executions
-    ADD CONSTRAINT fk_check_executions__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_check_executions__tasks FOREIGN KEY (workspace_id, run_id, task_id) REFERENCES planner_execution.run_tasks(workspace_id, run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.check_executions
     ADD CONSTRAINT fk_check_executions__check_specs FOREIGN KEY (revision_id, check_spec_id) REFERENCES planner_planning.check_specs(revision_id, check_id) ON DELETE RESTRICT;
 
 CREATE UNIQUE INDEX uq_runs__project_idempotency ON planner_execution.runs USING btree (project_id, idempotency_key) WHERE (idempotency_key IS NOT NULL);
 CREATE UNIQUE INDEX uq_assignments__task_active ON planner_execution.assignments USING btree (task_id) WHERE (state = 'active'::text);
+CREATE UNIQUE INDEX uq_attempt_stages__decision_id ON planner_execution.attempt_stages USING btree (decision_id) WHERE (decision_id IS NOT NULL);
+CREATE UNIQUE INDEX uq_attempt_stages__attempt_running ON planner_execution.attempt_stages USING btree (attempt_id) WHERE (state = 'running'::text);
 CREATE INDEX ix_runs__project_status ON planner_execution.runs USING btree (project_id, status);
+CREATE INDEX ix_runs__active_deadline ON planner_execution.runs USING btree (deadline_at, id) WHERE ((deadline_at IS NOT NULL) AND (status = ANY (ARRAY['created'::text, 'ready'::text, 'running'::text, 'paused'::text, 'waiting'::text])));
 CREATE INDEX ix_run_tasks__run_position ON planner_execution.run_tasks USING btree (run_id, position);
 CREATE INDEX ix_assignment_leases__expires_at ON planner_execution.assignment_leases USING btree (expires_at);
 
@@ -3558,6 +3604,8 @@ CREATE TABLE planner_context.context_manifests (
     row_version bigint DEFAULT 1 NOT NULL,
     CONSTRAINT ck_context_manifests__state CHECK ((state = ANY (ARRAY['draft'::text, 'final'::text]))),
     CONSTRAINT ck_context_manifests__plan_pair CHECK (((plan_id IS NULL) = (revision_id IS NULL))),
+    CONSTRAINT ck_context_manifests__task_requires_run CHECK (((task_id IS NULL) OR (run_id IS NOT NULL))),
+    CONSTRAINT ck_context_manifests__attempt_requires_task CHECK (((attempt_id IS NULL) OR ((run_id IS NOT NULL) AND (task_id IS NOT NULL)))),
     CONSTRAINT ck_context_manifests__draft_digest CHECK ((draft_digest ~ '^sha256:[0-9a-f]{64}$'::text)),
     CONSTRAINT ck_context_manifests__finalization_digest CHECK (((finalization_digest IS NULL) OR (finalization_digest ~ '^sha256:[0-9a-f]{64}$'::text))),
     CONSTRAINT ck_context_manifests__final_fields CHECK (((state = 'draft'::text) OR ((finalization_digest IS NOT NULL) AND (prompt_digest IS NOT NULL) AND (finalized_at IS NOT NULL))))
@@ -3576,13 +3624,13 @@ ALTER TABLE ONLY planner_context.context_manifests
     ADD CONSTRAINT fk_context_manifests__plan_revisions FOREIGN KEY (workspace_id, plan_id, revision_id) REFERENCES planner_planning.plan_revisions(workspace_id, plan_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_context.context_manifests
-    ADD CONSTRAINT fk_context_manifests__runs FOREIGN KEY (run_id) REFERENCES planner_execution.runs(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_context_manifests__runs FOREIGN KEY (run_id, workspace_id) REFERENCES planner_execution.runs(id, workspace_id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_context.context_manifests
-    ADD CONSTRAINT fk_context_manifests__tasks FOREIGN KEY (task_id) REFERENCES planner_execution.run_tasks(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_context_manifests__tasks FOREIGN KEY (workspace_id, run_id, task_id) REFERENCES planner_execution.run_tasks(workspace_id, run_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_context.context_manifests
-    ADD CONSTRAINT fk_context_manifests__attempts FOREIGN KEY (attempt_id) REFERENCES planner_execution.attempts(id) ON DELETE RESTRICT;
+    ADD CONSTRAINT fk_context_manifests__attempts FOREIGN KEY (run_id, task_id, attempt_id) REFERENCES planner_execution.attempts(run_id, task_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_context.context_manifests
     ADD CONSTRAINT fk_context_manifests__prompt_file_version FOREIGN KEY (workspace_id, prompt_file_version_id) REFERENCES planner_artifacts.file_versions(workspace_id, id) ON DELETE RESTRICT;

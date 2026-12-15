@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:execution:event:lease-expired:v1",
+  "title": "LeaseExpired event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "task_id", "assignment_id", "fencing_token"],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "assignment_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "fencing_token": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

@@ -11,8 +11,17 @@ import psycopg
 
 from planner.adapters.postgres.core.jsonb import require_aware
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import Conflict, NotFound
-from planner.kernel.ids import PlanId, PrincipalId, ProjectId, RevisionId, RunId, TaskId, WorkspaceId
+from planner.kernel.errors import Conflict, NotFound, PreconditionFailed
+from planner.kernel.ids import (
+    EntityId,
+    PlanId,
+    PrincipalId,
+    ProjectId,
+    RevisionId,
+    RunId,
+    TaskId,
+    WorkspaceId,
+)
 from planner.modules.execution.domain.governance import (
     BudgetAccount,
     BudgetReservation,
@@ -25,10 +34,12 @@ from planner.modules.execution.domain.governance import (
     ReviewRequestRecord,
     ReviewVerdict,
 )
+from planner.modules.execution.domain.models import CheckExecution
 
 __all__ = [
     "PostgresBudgetRepository",
     "PostgresCarryForwardRepository",
+    "PostgresCheckExecutionRepository",
     "PostgresInboxRepository",
     "PostgresPlanAcceptanceRepository",
     "PostgresReviewRepository",
@@ -140,12 +151,69 @@ class PostgresBudgetRepository:
                 ),
             )
 
-    def release_reservation(self, reservation_id: UUID) -> None:
+    def _row_to_reservation(self, row: tuple[Any, ...]) -> BudgetReservation:
+        return BudgetReservation(
+            id=cast("UUID", row[0]),
+            account_id=cast("UUID", row[1]),
+            run_id=RunId(cast("UUID", row[2])),
+            task_id=TaskId(cast("UUID", row[3])),
+            tokens=int(row[4]),
+            cost_microusd=int(row[5]),
+            released=bool(row[6]),
+            created_at=cast("datetime", row[7]),
+        )
+
+    def get_reservation(self, reservation_id: UUID) -> BudgetReservation:
+        sql = """
+        SELECT id, account_id, run_id, task_id, tokens, cost_microusd, released, created_at
+          FROM planner_execution.budget_reservations
+         WHERE id = %s
+        """
         with self._conn.cursor() as cur:
-            cur.execute(
-                "UPDATE planner_execution.budget_reservations SET released = true WHERE id = %s",
-                (reservation_id,),
-            )
+            cur.execute(sql, (reservation_id,))
+            row = cur.fetchone()
+            if row is None:
+                raise NotFound(
+                    ErrorCode.NOT_FOUND,
+                    "budget reservation not found",
+                    details={"reservation_id": str(reservation_id)},
+                )
+            return self._row_to_reservation(row)
+
+    def list_open_reservations(self, account_id: UUID) -> tuple[BudgetReservation, ...]:
+        sql = """
+        SELECT id, account_id, run_id, task_id, tokens, cost_microusd, released, created_at
+          FROM planner_execution.budget_reservations
+         WHERE account_id = %s AND released = false
+         ORDER BY created_at, id
+        """
+        with self._conn.cursor() as cur:
+            cur.execute(sql, (account_id,))
+            return tuple(self._row_to_reservation(row) for row in cur.fetchall())
+
+    def release_reservation(
+        self, reservation_id: UUID, *, account_id: UUID, run_id: RunId
+    ) -> BudgetReservation:
+        sql = """
+        UPDATE planner_execution.budget_reservations
+           SET released = true
+         WHERE id = %s AND account_id = %s AND run_id = %s AND released = false
+         RETURNING id, account_id, run_id, task_id, tokens, cost_microusd, released, created_at
+        """
+        with self._conn.cursor() as cur:
+            cur.execute(sql, (reservation_id, account_id, run_id))
+            row = cur.fetchone()
+            if row is None:
+                raise PreconditionFailed(
+                    ErrorCode.INVALID_TRANSITION,
+                    "budget reservation not found, does not belong to account/run, or is already released",
+                    details={
+                        "reservation_id": str(reservation_id),
+                        "account_id": str(account_id),
+                        "run_id": str(run_id),
+                    },
+                )
+            return self._row_to_reservation(row)
 
 
 class PostgresInboxRepository:
@@ -505,3 +573,65 @@ class PostgresPlanAcceptanceRepository:
             cur.execute(sql, (plan_id,))
             row = cur.fetchone()
             return None if row is None else self._row_to_record(row)
+
+
+class PostgresCheckExecutionRepository:
+    def __init__(self, conn: psycopg.Connection) -> None:
+        self._conn = conn
+
+    def _row_to_check(self, row: tuple[Any, ...]) -> CheckExecution:
+        return CheckExecution(
+            id=cast("UUID", row[0]),
+            workspace_id=WorkspaceId(cast("UUID", row[1])),
+            run_id=RunId(cast("UUID", row[2])),
+            task_id=TaskId(cast("UUID", row[3])),
+            revision_id=None if row[4] is None else RevisionId(cast("UUID", row[4])),
+            check_spec_id=None if row[5] is None else EntityId(cast("UUID", row[5])),
+            check_key=cast("str", row[6]),
+            outcome=cast("str", row[7]),
+            recorded_at=cast("datetime", row[8]),
+        )
+
+    def add(self, record: CheckExecution) -> None:
+        sql = """
+        INSERT INTO planner_execution.check_executions
+            (id, workspace_id, run_id, task_id, revision_id, check_spec_id, check_key, outcome, recorded_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """
+        with self._conn.cursor() as cur:
+            cur.execute(
+                sql,
+                (
+                    record.id,
+                    record.workspace_id,
+                    record.run_id,
+                    record.task_id,
+                    record.revision_id,
+                    record.check_spec_id,
+                    record.check_key,
+                    record.outcome,
+                    require_aware(record.recorded_at),
+                ),
+            )
+
+    def list_for_task(self, task_id: TaskId) -> tuple[CheckExecution, ...]:
+        sql = """
+        SELECT id, workspace_id, run_id, task_id, revision_id, check_spec_id, check_key, outcome, recorded_at
+          FROM planner_execution.check_executions
+         WHERE task_id = %s
+         ORDER BY recorded_at, id
+        """
+        with self._conn.cursor() as cur:
+            cur.execute(sql, (task_id,))
+            return tuple(self._row_to_check(row) for row in cur.fetchall())
+
+    def list_for_run(self, run_id: RunId) -> tuple[CheckExecution, ...]:
+        sql = """
+        SELECT id, workspace_id, run_id, task_id, revision_id, check_spec_id, check_key, outcome, recorded_at
+          FROM planner_execution.check_executions
+         WHERE run_id = %s
+         ORDER BY recorded_at, id
+        """
+        with self._conn.cursor() as cur:
+            cur.execute(sql, (run_id,))
+            return tuple(self._row_to_check(row) for row in cur.fetchall())

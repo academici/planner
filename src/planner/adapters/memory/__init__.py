@@ -20,7 +20,14 @@ from uuid import UUID
 
 from planner.adapters.memory.core.state import MemoryBackendState
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import Conflict, Forbidden, InternalError, NotFound, ValidationFailed
+from planner.kernel.errors import (
+    Conflict,
+    Forbidden,
+    InternalError,
+    NotFound,
+    PreconditionFailed,
+    ValidationFailed,
+)
 from planner.kernel.ids import (
     AttemptId,
     ContextManifestId,
@@ -53,6 +60,7 @@ from planner.modules.execution.domain.models import (
     AssignmentState,
     Attempt,
     AttemptStage,
+    CheckExecution,
     DecisionRecord,
     ExecutionBundle,
     Run,
@@ -60,12 +68,14 @@ from planner.modules.execution.domain.models import (
     RunTask,
     RunTaskEdge,
     TaskStatus,
+    thaw_json,
 )
 from planner.modules.execution.ports import (
     AssignmentRepository,
     AttemptRepository,
     BudgetRepository,
     CarryForwardRepository,
+    CheckExecutionRepository,
     DecisionRecordRepository,
     ExecutionBundleRepository,
     InboxRepository,
@@ -116,6 +126,7 @@ __all__ = [
     "MemoryBudgetRepository",
     "MemoryCapabilityVerificationRepository",
     "MemoryCarryForwardRepository",
+    "MemoryCheckExecutionRepository",
     "MemoryContextManifestRepository",
     "MemoryContextState",
     "MemoryDecisionAuditRepository",
@@ -446,12 +457,20 @@ class MemoryCapabilityVerificationRepository(_RuntimesTables):
         self._writable().verifications.append(item)
 
     def for_host_runtime(
-        self, workspace_id: WorkspaceId, host_id: HostId, runtime_id: str
+        self,
+        workspace_id: WorkspaceId,
+        host_id: HostId,
+        runtime_id: str,
+        *,
+        adapter_version: str | None = None,
     ) -> tuple[CapabilityVerificationRecord, ...]:
         rows = [
             item
             for item in self._tables.verifications
-            if item.workspace_id == workspace_id and item.host_id == host_id and item.runtime_id == runtime_id
+            if item.workspace_id == workspace_id
+            and item.host_id == host_id
+            and item.runtime_id == runtime_id
+            and (adapter_version is None or item.adapter_version == adapter_version)
         ]
         rows.sort(key=lambda r: (r.verified_at, str(r.id)))
         return tuple(rows)
@@ -524,23 +543,29 @@ class MemoryContextManifestRepository:
                 "context manifest not found",
                 details={"kind": "context_manifest", "ref": str(manifest_id)},
             )
-        return found
+        return deepcopy(found)
 
     def add(self, manifest: StoredContextManifest) -> None:
         tables = self._writable()
         if manifest.id in tables.manifests:
             raise Conflict(ErrorCode.ALREADY_EXISTS, "context manifest already exists")
-        tables.manifests[manifest.id] = manifest
+        tables.manifests[manifest.id] = deepcopy(manifest)
 
     def save_finalized(self, manifest: StoredContextManifest, *, expected_version: int) -> None:
         tables = self._writable()
-        current = self.get(manifest.id)
+        current = self._tables.manifests.get(manifest.id)
+        if current is None:
+            raise NotFound(
+                ErrorCode.NOT_FOUND,
+                "context manifest not found",
+                details={"kind": "context_manifest", "ref": str(manifest.id)},
+            )
         if current.row_version != expected_version:
             raise Conflict(
                 ErrorCode.VERSION_CONFLICT,
                 f"manifest version conflict: expected {expected_version}, actual {current.row_version}",
             )
-        tables.manifests[manifest.id] = manifest
+        tables.manifests[manifest.id] = deepcopy(manifest)
 
     def list_for_run(self, run_id: RunId) -> tuple[StoredContextManifest, ...]:
         rows = [item for item in self._tables.manifests.values() if item.run_id == run_id]
@@ -592,6 +617,7 @@ class MemoryExecutionState:
     reviews: list[ReviewRecord] = field(default_factory=list[ReviewRecord])
     carry_forwards: list[CarryForwardRecord] = field(default_factory=list[CarryForwardRecord])
     acceptances: list[PlanAcceptanceRecord] = field(default_factory=list[PlanAcceptanceRecord])
+    check_executions: list[CheckExecution] = field(default_factory=list[CheckExecution])
 
 
 def execution_state(state: MemoryBackendState) -> MemoryExecutionState:
@@ -650,6 +676,16 @@ class MemoryRunRepository(_ExecutionTables):
         rows.sort(key=lambda r: (r.created_at, str(r.id)))
         return tuple(rows[:limit])
 
+    def list_overdue(self, *, now: datetime, limit: int = 100) -> tuple[Run, ...]:
+        active = {RunStatus.CREATED, RunStatus.READY, RunStatus.RUNNING, RunStatus.PAUSED, RunStatus.WAITING}
+        rows = [
+            item
+            for item in self._tables.runs.values()
+            if item.status in active and item.deadline_at is not None and item.deadline_at <= now
+        ]
+        rows.sort(key=lambda r: (r.deadline_at or now, str(r.id)))
+        return tuple(rows[:limit])
+
     def find_by_idempotency(self, project_id: ProjectId, idempotency_key: str) -> Run | None:
         return next(
             (
@@ -662,17 +698,32 @@ class MemoryRunRepository(_ExecutionTables):
 
 
 class MemoryExecutionBundleRepository(_ExecutionTables):
+    @staticmethod
+    def _clone(bundle: ExecutionBundle) -> ExecutionBundle:
+        return ExecutionBundle(
+            run_id=bundle.run_id,
+            spec_id=bundle.spec_id,
+            spec_digest=bundle.spec_digest,
+            spec_document=thaw_json(bundle.spec_document),
+            workflow_definition=thaw_json(bundle.workflow_definition),
+            config_snapshot=thaw_json(bundle.config_snapshot),
+            config_digest=bundle.config_digest,
+            policy_digest=bundle.policy_digest,
+            resource_pins=bundle.resource_pins,
+            created_at=bundle.created_at,
+        )
+
     def get(self, run_id: RunId) -> ExecutionBundle:
         found = self._tables.bundles.get(run_id)
         if found is None:
             raise NotFound(ErrorCode.NOT_FOUND, "execution bundle not found")
-        return found
+        return self._clone(found)
 
     def add(self, bundle: ExecutionBundle) -> None:
         tables = self._writable()
         if bundle.run_id in tables.bundles:
             raise Conflict(ErrorCode.ALREADY_EXISTS, "execution bundle already exists")
-        tables.bundles[bundle.run_id] = bundle
+        tables.bundles[bundle.run_id] = self._clone(bundle)
 
 
 class MemoryRunTaskRepository(_ExecutionTables):
@@ -741,15 +792,38 @@ class MemoryAttemptRepository(_ExecutionTables):
     def save(self, attempt: Attempt) -> None:
         self._writable().attempts[attempt.id] = attempt
 
+    def get_stage(self, stage_id: UUID) -> AttemptStage:
+        found = self._tables.stages.get(stage_id)
+        if found is None:
+            raise NotFound(ErrorCode.NOT_FOUND, "attempt stage not found")
+        return found
+
     def add_stage(self, stage: AttemptStage) -> None:
-        self._writable().stages[stage.id] = stage
+        tables = self._writable()
+        for existing in tables.stages.values():
+            if existing.attempt_id == stage.attempt_id and existing.seq == stage.seq:
+                raise Conflict(ErrorCode.VERSION_CONFLICT, "duplicate stage seq for attempt")
+            if (
+                existing.attempt_id == stage.attempt_id
+                and existing.state.value == "running"
+                and stage.state.value == "running"
+            ):
+                raise Conflict(ErrorCode.VERSION_CONFLICT, "attempt already has a running stage")
+            if stage.decision_id is not None and existing.decision_id == stage.decision_id:
+                raise Conflict(ErrorCode.VERSION_CONFLICT, "decision has already been executed")
+        tables.stages[stage.id] = stage
 
     def save_stage(self, stage: AttemptStage) -> None:
         self._writable().stages[stage.id] = stage
 
     def list_stages(self, attempt_id: AttemptId) -> tuple[AttemptStage, ...]:
         rows = [item for item in self._tables.stages.values() if item.attempt_id == attempt_id]
-        rows.sort(key=lambda s: (s.started_at, str(s.id)))
+        rows.sort(key=lambda s: (s.seq, s.started_at, str(s.id)))
+        return tuple(rows)
+
+    def list_stages_for_task(self, task_id: TaskId) -> tuple[AttemptStage, ...]:
+        rows = [item for item in self._tables.stages.values() if item.task_id == task_id]
+        rows.sort(key=lambda s: (s.started_at, s.seq, str(s.id)))
         return tuple(rows)
 
 
@@ -834,11 +908,39 @@ class MemoryBudgetRepository(_ExecutionTables):
     def add_reservation(self, reservation: BudgetReservation) -> None:
         self._writable().reservations[reservation.id] = reservation
 
-    def release_reservation(self, reservation_id: UUID) -> None:
+    def get_reservation(self, reservation_id: UUID) -> BudgetReservation:
+        found = self._tables.reservations.get(reservation_id)
+        if found is None:
+            raise NotFound(ErrorCode.NOT_FOUND, "budget reservation not found")
+        return found
+
+    def list_open_reservations(self, account_id: UUID) -> tuple[BudgetReservation, ...]:
+        rows = [
+            item
+            for item in self._tables.reservations.values()
+            if item.account_id == account_id and not item.released
+        ]
+        rows.sort(key=lambda r: (r.created_at, str(r.id)))
+        return tuple(rows)
+
+    def release_reservation(
+        self, reservation_id: UUID, *, account_id: UUID, run_id: RunId
+    ) -> BudgetReservation:
         tables = self._writable()
         found = tables.reservations.get(reservation_id)
-        if found is not None:
-            tables.reservations[reservation_id] = replace(found, released=True)
+        if found is None or found.account_id != account_id or found.run_id != run_id or found.released:
+            raise PreconditionFailed(
+                ErrorCode.INVALID_TRANSITION,
+                "budget reservation not found, does not belong to account/run, or is already released",
+                details={
+                    "reservation_id": str(reservation_id),
+                    "account_id": str(account_id),
+                    "run_id": str(run_id),
+                },
+            )
+        released = replace(found, released=True)
+        tables.reservations[reservation_id] = released
+        return released
 
 
 class MemoryInboxRepository(_ExecutionTables):
@@ -913,6 +1015,21 @@ class MemoryPlanAcceptanceRepository(_ExecutionTables):
         return rows[-1] if rows else None
 
 
+class MemoryCheckExecutionRepository(_ExecutionTables):
+    def add(self, record: CheckExecution) -> None:
+        self._writable().check_executions.append(record)
+
+    def list_for_task(self, task_id: TaskId) -> tuple[CheckExecution, ...]:
+        rows = [item for item in self._tables.check_executions if item.task_id == task_id]
+        rows.sort(key=lambda r: (r.recorded_at, str(r.id)))
+        return tuple(rows)
+
+    def list_for_run(self, run_id: RunId) -> tuple[CheckExecution, ...]:
+        rows = [item for item in self._tables.check_executions if item.run_id == run_id]
+        rows.sort(key=lambda r: (r.recorded_at, str(r.id)))
+        return tuple(rows)
+
+
 EXECUTION_REPOSITORIES: Mapping[type, Callable[[MemoryBackendState], object]] = MappingProxyType(
     {
         RunRepository: MemoryRunRepository,
@@ -925,6 +1042,7 @@ EXECUTION_REPOSITORIES: Mapping[type, Callable[[MemoryBackendState], object]] = 
         InboxRepository: MemoryInboxRepository,
         ReviewRepository: MemoryReviewRepository,
         CarryForwardRepository: MemoryCarryForwardRepository,
+        CheckExecutionRepository: MemoryCheckExecutionRepository,
         PlanAcceptanceRepository: MemoryPlanAcceptanceRepository,
     }
 )

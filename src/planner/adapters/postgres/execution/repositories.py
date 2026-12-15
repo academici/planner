@@ -46,6 +46,7 @@ from planner.modules.execution.domain.models import (
     StageState,
     TaskKind,
     TaskStatus,
+    thaw_json,
 )
 
 __all__ = [
@@ -230,6 +231,16 @@ class PostgresRunRepository:
             cur.execute(sql, (limit,))
             return tuple(_row_to_run(row) for row in cur.fetchall())
 
+    def list_overdue(self, *, now: datetime, limit: int = 100) -> tuple[Run, ...]:
+        sql = (
+            _RUN_COLS + " WHERE status IN ('created', 'ready', 'running', 'paused', 'waiting') "
+            "AND deadline_at IS NOT NULL AND deadline_at <= %s "
+            "ORDER BY deadline_at, id LIMIT %s"
+        )
+        with self._conn.cursor() as cur:
+            cur.execute(sql, (require_aware(now), limit))
+            return tuple(_row_to_run(row) for row in cur.fetchall())
+
     def find_by_idempotency(self, project_id: ProjectId, idempotency_key: str) -> Run | None:
         sql = _RUN_COLS + " WHERE project_id = %s AND idempotency_key = %s"
         with self._conn.cursor() as cur:
@@ -302,9 +313,9 @@ class PostgresExecutionBundleRepository:
                     bundle.run_id,
                     bundle.spec_id,
                     bundle.spec_digest,
-                    to_jsonb(dict(bundle.spec_document)),
-                    to_jsonb(dict(bundle.workflow_definition)),
-                    to_jsonb(dict(bundle.config_snapshot)),
+                    to_jsonb(thaw_json(bundle.spec_document)),
+                    to_jsonb(thaw_json(bundle.workflow_definition)),
+                    to_jsonb(thaw_json(bundle.config_snapshot)),
                     bundle.config_digest,
                     bundle.policy_digest,
                     to_jsonb(pins_json),
@@ -498,7 +509,7 @@ class PostgresAttemptRepository:
                     require_aware(attempt.started_at),
                     None if attempt.finished_at is None else require_aware(attempt.finished_at),
                     attempt.output_digest,
-                    None if attempt.output_payload is None else to_jsonb(dict(attempt.output_payload)),
+                    None if attempt.output_payload is None else to_jsonb(thaw_json(attempt.output_payload)),
                 ),
             )
 
@@ -515,17 +526,56 @@ class PostgresAttemptRepository:
                     attempt.state.value,
                     None if attempt.finished_at is None else require_aware(attempt.finished_at),
                     attempt.output_digest,
-                    None if attempt.output_payload is None else to_jsonb(dict(attempt.output_payload)),
+                    None if attempt.output_payload is None else to_jsonb(thaw_json(attempt.output_payload)),
                     attempt.id,
                 ),
             )
+
+    def _row_to_stage(self, row: tuple[Any, ...]) -> AttemptStage:
+        return AttemptStage(
+            id=cast("UUID", row[0]),
+            run_id=RunId(cast("UUID", row[1])),
+            task_id=TaskId(cast("UUID", row[2])),
+            attempt_id=AttemptId(cast("UUID", row[3])),
+            stage_id=cast("str", row[4]),
+            stage_type=cast("str", row[5]),
+            round_no=int(row[6]),
+            state=StageState(cast("str", row[7])),
+            fencing_token=int(row[8]),
+            started_at=cast("datetime", row[9]),
+            finished_at=cast("datetime | None", row[10]),
+            result_payload=cast("Mapping[str, Any] | None", row[11]),
+            error_code=cast("str | None", row[12]),
+            seq=int(row[13]),
+            mode=cast("str", row[14]),
+            outcome_kind=cast("str | None", row[15]),
+            decision_id=cast("UUID | None", row[16]),
+        )
+
+    def get_stage(self, stage_id: UUID) -> AttemptStage:
+        sql = """
+        SELECT id, run_id, task_id, attempt_id, stage_id, stage_type, round_no, state,
+               fencing_token, started_at, finished_at, result_payload, error_code,
+               seq, mode, outcome_kind, decision_id
+          FROM planner_execution.attempt_stages
+         WHERE id = %s
+        """
+        with self._conn.cursor() as cur:
+            cur.execute(sql, (stage_id,))
+            row = cur.fetchone()
+            if row is None:
+                raise NotFound(
+                    ErrorCode.NOT_FOUND, "attempt stage not found", details={"stage_id": str(stage_id)}
+                )
+            return self._row_to_stage(row)
 
     def add_stage(self, stage: AttemptStage) -> None:
         sql = """
         INSERT INTO planner_execution.attempt_stages
             (id, run_id, task_id, attempt_id, stage_id, stage_type, round_no, state,
-             fencing_token, started_at, finished_at, result_payload, error_code)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+             fencing_token, started_at, finished_at, result_payload, error_code,
+             seq, mode, outcome_kind, decision_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         with self._conn.cursor() as cur:
             cur.execute(
@@ -542,15 +592,20 @@ class PostgresAttemptRepository:
                     stage.fencing_token,
                     require_aware(stage.started_at),
                     None if stage.finished_at is None else require_aware(stage.finished_at),
-                    None if stage.result_payload is None else to_jsonb(dict(stage.result_payload)),
+                    None if stage.result_payload is None else to_jsonb(thaw_json(stage.result_payload)),
                     stage.error_code,
+                    stage.seq,
+                    stage.mode,
+                    stage.outcome_kind,
+                    stage.decision_id,
                 ),
             )
 
     def save_stage(self, stage: AttemptStage) -> None:
         sql = """
         UPDATE planner_execution.attempt_stages
-           SET state = %s, finished_at = %s, result_payload = %s, error_code = %s
+           SET state = %s, finished_at = %s, result_payload = %s, error_code = %s,
+               outcome_kind = %s
          WHERE id = %s
         """
         with self._conn.cursor() as cur:
@@ -559,8 +614,9 @@ class PostgresAttemptRepository:
                 (
                     stage.state.value,
                     None if stage.finished_at is None else require_aware(stage.finished_at),
-                    None if stage.result_payload is None else to_jsonb(dict(stage.result_payload)),
+                    None if stage.result_payload is None else to_jsonb(thaw_json(stage.result_payload)),
                     stage.error_code,
+                    stage.outcome_kind,
                     stage.id,
                 ),
             )
@@ -568,31 +624,28 @@ class PostgresAttemptRepository:
     def list_stages(self, attempt_id: AttemptId) -> tuple[AttemptStage, ...]:
         sql = """
         SELECT id, run_id, task_id, attempt_id, stage_id, stage_type, round_no, state,
-               fencing_token, started_at, finished_at, result_payload, error_code
+               fencing_token, started_at, finished_at, result_payload, error_code,
+               seq, mode, outcome_kind, decision_id
           FROM planner_execution.attempt_stages
          WHERE attempt_id = %s
-         ORDER BY started_at, id
+         ORDER BY seq, started_at, id
         """
         with self._conn.cursor() as cur:
             cur.execute(sql, (attempt_id,))
-            return tuple(
-                AttemptStage(
-                    id=cast("UUID", row[0]),
-                    run_id=RunId(cast("UUID", row[1])),
-                    task_id=TaskId(cast("UUID", row[2])),
-                    attempt_id=AttemptId(cast("UUID", row[3])),
-                    stage_id=cast("str", row[4]),
-                    stage_type=cast("str", row[5]),
-                    round_no=int(row[6]),
-                    state=StageState(cast("str", row[7])),
-                    fencing_token=int(row[8]),
-                    started_at=cast("datetime", row[9]),
-                    finished_at=cast("datetime | None", row[10]),
-                    result_payload=cast("Mapping[str, Any] | None", row[11]),
-                    error_code=cast("str | None", row[12]),
-                )
-                for row in cur.fetchall()
-            )
+            return tuple(self._row_to_stage(row) for row in cur.fetchall())
+
+    def list_stages_for_task(self, task_id: TaskId) -> tuple[AttemptStage, ...]:
+        sql = """
+        SELECT id, run_id, task_id, attempt_id, stage_id, stage_type, round_no, state,
+               fencing_token, started_at, finished_at, result_payload, error_code,
+               seq, mode, outcome_kind, decision_id
+          FROM planner_execution.attempt_stages
+         WHERE task_id = %s
+         ORDER BY started_at, seq, id
+        """
+        with self._conn.cursor() as cur:
+            cur.execute(sql, (task_id,))
+            return tuple(self._row_to_stage(row) for row in cur.fetchall())
 
 
 class PostgresAssignmentRepository:
@@ -803,7 +856,7 @@ class PostgresDecisionRecordRepository:
                     list(record.reason_codes),
                     record.blocking_code,
                     require_aware(record.decided_at),
-                    to_jsonb(dict(record.decision_payload)),
+                    to_jsonb(thaw_json(record.decision_payload)),
                 ),
             )
 

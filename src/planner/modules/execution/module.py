@@ -11,6 +11,7 @@ from .ports import (
     AttemptRepository,
     BudgetRepository,
     CarryForwardRepository,
+    CheckExecutionRepository,
     DecisionRecordRepository,
     ExecutionBundleRepository,
     InboxRepository,
@@ -41,6 +42,7 @@ MODULE = ModuleManifest(
         InboxRepository,
         ReviewRepository,
         CarryForwardRepository,
+        CheckExecutionRepository,
         PlanAcceptanceRepository,
     ),
     events=(

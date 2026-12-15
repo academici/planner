@@ -8,6 +8,7 @@ from .application import (
     finalize_context_manifest,
     get_context_manifest,
 )
+from .application.schemas import load_context_schemas
 from .domain import (
     ASSEMBLER_VERSION,
     ESTIMATOR_ID,
@@ -47,6 +48,7 @@ __all__ = [
     "explain_context",
     "finalize_context_manifest",
     "get_context_manifest",
+    "load_context_schemas",
     "sha256_text",
     "verify_finalization",
     "verify_finalization_raw",

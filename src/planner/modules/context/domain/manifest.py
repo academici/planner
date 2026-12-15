@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import ValidationFailed
@@ -108,6 +108,15 @@ class DraftBlockInput:
     atomic_group: str | None = None
     content_stored: bool = True
     research_query_ids: tuple[str, ...] = ()
+    reason: str | None = None
+
+    def resolved_reason(self) -> str:
+        if self.reason is not None:
+            cleaned = self.reason.strip()
+            if not cleaned:
+                raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "block reason must be non-empty")
+            return cleaned
+        return "mandatory" if self.mandatory else "optional_material"
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +157,7 @@ class HostInputRequest:
             "source_ref": self.source_ref or f"repo:{self.mount}/{self.path}",
             "follow_symlinks": self.follow_symlinks,
             "skip_if_resolved_in": list(self.skip_if_resolved_in),
+            "research": None,
         }
 
 
@@ -184,8 +194,22 @@ class StoredContextManifest:
                 ErrorCode.SCHEMA_INVALID,
                 "context manifest plan_id and revision_id must either both be set or both be null",
             )
-        object.__setattr__(self, "manifest_document", dict(self.manifest_document))
-        object.__setattr__(self, "block_texts", dict(self.block_texts))
+        doc_copy = cast("dict[str, Any]", json.loads(json.dumps(dict(self.manifest_document))))
+        disallowed_refs: set[str] = set()
+        raw_blocks = doc_copy.get("blocks", ())
+        if isinstance(raw_blocks, list):
+            for entry_obj in cast("list[object]", raw_blocks):
+                if isinstance(entry_obj, Mapping):
+                    entry = cast("Mapping[str, Any]", entry_obj)
+                    if entry.get("content_stored") is False:
+                        ref = entry.get("block_ref")
+                        if isinstance(ref, str):
+                            disallowed_refs.add(ref)
+        sanitized_texts = {
+            str(k): str(v) for k, v in self.block_texts.items() if str(k) not in disallowed_refs
+        }
+        object.__setattr__(self, "manifest_document", doc_copy)
+        object.__setattr__(self, "block_texts", sanitized_texts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,7 +257,9 @@ def build_phase_a_draft(  # noqa: PLR0913 - explicit Phase-A draft parameters
         ref = f"d:{ordinal}"
         tokens = estimate_tokens(block.text)
         digest = sha256_text(block.text)
-        block_texts[ref] = block.text
+        reason = block.resolved_reason()
+        if block.content_stored:
+            block_texts[ref] = block.text
         wire_blocks.append(
             {
                 "ordinal": ordinal,
@@ -249,7 +275,7 @@ def build_phase_a_draft(  # noqa: PLR0913 - explicit Phase-A draft parameters
                 "tokens_estimate": tokens,
                 "content_digest": digest,
                 "included": None,
-                "reason": "mandatory" if block.mandatory else None,
+                "reason": reason,
                 "detail": None,
                 "atomic_group": block.atomic_group,
                 "content_stored": block.content_stored,
@@ -262,16 +288,66 @@ def build_phase_a_draft(  # noqa: PLR0913 - explicit Phase-A draft parameters
         bc.value: {"tokens": None, "limit": class_limits.get(bc)}
         for bc in (BudgetClass.CORE, BudgetClass.TASK, BudgetClass.SUPPORTING, BudgetClass.RETRIEVAL)
     }
-    draft_basis = {
-        "assembler_version": ASSEMBLER_VERSION,
-        "estimator_id": ESTIMATOR_ID,
-        "total_limit": total_limit,
-        "budgets": budgets,
-        "blocks": wire_blocks,
+    trace = dict(skills_trace)
+    skills_budget = int(trace.get("skills_budget", 0))
+    non_explicit_skill_tokens = sum(
+        int(b["tokens_estimate"])
+        for b in wire_blocks
+        if b["block_type"] == BlockType.SKILLS.value
+        and b["reason"] not in {"explicit_plan", "explicit_profile"}
+    )
+    skills_remaining = int(trace.get("skills_remaining", max(0, skills_budget - non_explicit_skill_tokens)))
+    repo_max_files = int(trace.get("repo_max_files", 8))
+    resume_raw = trace.get("resume")
+    resume_j: dict[str, Any] | None = (
+        dict(cast("Mapping[str, Any]", resume_raw)) if isinstance(resume_raw, Mapping) else None
+    )
+    trace["skills_budget"] = skills_budget
+    trace["skills_remaining"] = skills_remaining
+    trace["repo_max_files"] = repo_max_files
+    if resume_j is not None:
+        trace["resume"] = resume_j
+
+    d_blocks_meta = [
+        {
+            "block_ref": b["block_ref"],
+            "ordinal": b["ordinal"],
+            "block_type": b["block_type"],
+            "budget_class": b["budget_class"],
+            "mandatory": b["mandatory"],
+            "source_kind": b["source_kind"],
+            "source_ref": b["source_ref"],
+            "source_version": b["source_version"],
+            "trust": b["trust"],
+            "atomic_group": b["atomic_group"],
+            "tokens_estimate": b["tokens_estimate"],
+            "content_digest": b["content_digest"],
+            "reason": b["reason"],
+        }
+        for b in wire_blocks
+        if b["block_ref"].startswith("d:")
+    ]
+    draft_meta: dict[str, Any] = {
+        "manifest_id": str(manifest_id),
+        "blocks": d_blocks_meta,
+        "conditional": [],
         "host_inputs": wire_host_inputs,
-        "skills_trace": dict(skills_trace),
+        "budget": {
+            "total_limit": total_limit,
+            "class_limits": {
+                "core": class_limits.get(BudgetClass.CORE),
+                "retrieval": class_limits.get(BudgetClass.RETRIEVAL),
+                "supporting": class_limits.get(BudgetClass.SUPPORTING),
+                "task": class_limits.get(BudgetClass.TASK),
+            },
+            "skills_budget": skills_budget,
+            "skills_remaining": skills_remaining,
+            "estimator_id": ESTIMATOR_ID,
+        },
+        "repo_max_files": repo_max_files,
+        "resume": resume_j,
     }
-    draft_digest = canonical_json_digest(draft_basis)
+    draft_digest = canonical_json_digest(draft_meta)
     manifest_doc: dict[str, Any] = {
         "id": str(manifest_id),
         "state": ManifestState.DRAFT.value,
@@ -285,7 +361,7 @@ def build_phase_a_draft(  # noqa: PLR0913 - explicit Phase-A draft parameters
         "budgets": budgets,
         "blocks": wire_blocks,
         "host_facts": None,
-        "skills_trace": dict(skills_trace),
+        "skills_trace": trace,
         "diagnostics": [],
         "estimator_id": ESTIMATOR_ID,
         "assembler_version": ASSEMBLER_VERSION,

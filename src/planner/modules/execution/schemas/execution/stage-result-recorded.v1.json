@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:execution:event:stage-result-recorded:v1",
+  "title": "StageResultRecorded event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "task_id", "attempt_id", "stage_id", "state", "fencing_token"],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "attempt_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "stage_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "state": {
+      "type": "string",
+      "enum": ["succeeded", "failed", "cancelled", "timed_out"]
+    },
+    "fencing_token": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

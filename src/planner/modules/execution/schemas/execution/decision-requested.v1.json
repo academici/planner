@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:execution:event:decision-requested:v1",
+  "title": "DecisionRequested event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "task_id", "request_id"],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}

@@ -111,6 +111,13 @@ class PostgresContextManifestRepository:
             return _row_to_manifest(row)
 
     def add(self, manifest: StoredContextManifest) -> None:
+        raw_blocks = manifest.manifest_document.get("blocks", ())
+        disallowed = {
+            str(entry["block_ref"])
+            for entry in cast("Sequence[Mapping[str, Any]]", raw_blocks)
+            if entry.get("content_stored") is False and "block_ref" in entry
+        }
+        safe_texts = {k: v for k, v in manifest.block_texts.items() if k not in disallowed}
         with self._conn.cursor() as cur:
             cur.execute(
                 _INSERT,
@@ -129,7 +136,7 @@ class PostgresContextManifestRepository:
                     manifest.assembler_version,
                     manifest.total_limit,
                     to_jsonb(dict(manifest.manifest_document)),
-                    to_jsonb(dict(manifest.block_texts)),
+                    to_jsonb(safe_texts),
                     to_jsonb([dict(item) for item in manifest.host_rows]),
                     manifest.finalization_digest,
                     manifest.prompt_digest,

@@ -26,6 +26,7 @@ from .catalog import (
     RuntimeInstallation,
 )
 from .host_registry import HostModelAvailability, HostRuntimeRecord, ProjectRuntimePolicy
+from .orch_abi import call_orch_fn, load_orch_fn, translate_orch_error
 from .orch_bridge import (
     RouteAdmission,
     RouteDecision,
@@ -62,6 +63,9 @@ __all__ = [
     "SelfLoad",
     "SelfLoadKind",
     "SelfLoadView",
+    "call_orch_fn",
+    "load_orch_fn",
     "route_role",
     "route_role_raw",
+    "translate_orch_error",
 ]

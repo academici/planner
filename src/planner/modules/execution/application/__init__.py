@@ -29,6 +29,7 @@ from .runs import (
     run_adhoc,
     start_planned_run,
 )
+from .schemas import load_execution_schemas
 
 __all__ = [
     "advance_task",
@@ -44,6 +45,7 @@ __all__ = [
     "expire_leases",
     "finalize_stage_context",
     "heartbeat_assignment",
+    "load_execution_schemas",
     "open_decision_request",
     "pause_run",
     "record_review_verdict",

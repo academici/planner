@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:execution:event:task-stalled:v1",
+  "title": "TaskStalled event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "task_id", "idle_seconds"],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "idle_seconds": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

@@ -8,7 +8,14 @@ from datetime import datetime
 from typing import Any
 
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import Conflict, Forbidden, PreconditionFailed, ValidationFailed
+from planner.kernel.errors import (
+    Conflict,
+    Forbidden,
+    InternalError,
+    NotFound,
+    PreconditionFailed,
+    ValidationFailed,
+)
 from planner.kernel.id_generator import IdGenerator
 from planner.kernel.ids import (
     EntityId,
@@ -21,7 +28,7 @@ from planner.kernel.ids import (
     TaskId,
     WorkspaceId,
 )
-from planner.kernel.path_globs import globs_overlap
+from planner.kernel.path_globs import bare, globs_overlap
 from planner.kernel.ports_uow import UnitOfWork
 from planner.modules.execution.domain.events import RunStarted
 from planner.modules.execution.domain.governance import ReviewRequestRecord
@@ -56,13 +63,18 @@ from planner.modules.execution.ports import (
     RunTaskRepository,
 )
 from planner.modules.planning.public import (
+    ENTITY_ID_PREFIX,
     ExecutionSpec,
     ExecutionTaskSpec,
+    get_revision_meta,
+    resolve_entity,
     validate_execution_spec,
 )
 
 __all__ = [
     "cancel_run",
+    "enforce_adhoc_task_no_plan_bypass",
+    "has_adhoc_plan_conflict",
     "pause_run",
     "request_review",
     "resume_run",
@@ -70,15 +82,29 @@ __all__ = [
     "start_planned_run",
 ]
 
+_PLANNED_ENTITY_KIND_BY_TASK_KIND: Mapping[TaskKind, str] = {
+    TaskKind.UNIT: "unit",
+    TaskKind.ITEM: "item",
+    TaskKind.ITEM_GATE: "item",
+    TaskKind.PHASE_GATE: "phase",
+}
+
+
+def _normalize_task_key(raw: str) -> str:
+    return raw.strip().casefold()
+
 
 def _parse_scope_entries(patterns: Sequence[str]) -> tuple[dict[str, str], ...]:
     entries: list[dict[str, str]] = []
     for raw in patterns:
-        if ":" in raw and not raw.startswith(":"):
-            mount, pattern = raw.split(":", 1)
-            entries.append({"mount": mount, "pattern": pattern})
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        if ":" in cleaned and not cleaned.startswith(":"):
+            mount, pattern = cleaned.split(":", 1)
+            entries.append({"mount": mount.strip(), "pattern": bare(pattern.strip())})
         else:
-            entries.append({"mount": "repo", "pattern": raw})
+            entries.append({"mount": "repo", "pattern": bare(cleaned)})
     return tuple(entries)
 
 
@@ -94,9 +120,98 @@ def _scopes_intersect_plan(
         return True
     for left in adhoc_scope:
         for right in plan_scope:
-            if left["mount"] == right["mount"] and globs_overlap(left["pattern"], right["pattern"]):
+            if left["mount"] == right["mount"] and globs_overlap(
+                bare(left["pattern"]), bare(right["pattern"])
+            ):
                 return True
     return False
+
+
+def _find_adhoc_plan_conflict(
+    uow: UnitOfWork,
+    *,
+    project_id: ProjectId,
+    task_key: str,
+    work_kind: str,
+    adhoc_scope: Sequence[Mapping[str, str]],
+) -> tuple[RunId, str, str] | None:
+    """Return ``(plan_run_id, conflicting_task_key, detail_message)`` if ad-hoc work conflicts with a plan."""
+    active_runs = uow.repo(RunRepository).list_active_for_project(project_id)
+    planned_runs = [run for run in active_runs if run.kind is RunKind.PLAN]
+    if not planned_runs:
+        return None
+
+    task_repo = uow.repo(RunTaskRepository)
+    norm_key = _normalize_task_key(task_key)
+    is_read_only = work_kind in {"research", "review"} and not adhoc_scope
+
+    for run in planned_runs:
+        for task in task_repo.list_for_run(run.id):
+            if task.status in TERMINAL_TASK_STATUSES:
+                continue
+            if norm_key == _normalize_task_key(task.display_key):
+                return (
+                    run.id,
+                    task.display_key,
+                    f"ad-hoc run cannot bypass mandatory planned task {task.display_key}",
+                )
+            if not is_read_only and _scopes_intersect_plan(adhoc_scope, task.declared_write_scope):
+                return (
+                    run.id,
+                    task.display_key,
+                    f"ad-hoc write scope overlaps unfinished mandatory planned task {task.display_key}",
+                )
+    return None
+
+
+def has_adhoc_plan_conflict(
+    uow: UnitOfWork,
+    *,
+    project_id: ProjectId,
+    task: RunTask,
+) -> bool:
+    """Return True if an existing ad-hoc task conflicts with any active planned run in ``project_id``."""
+    scope = () if task.declared_write_scope is None else task.declared_write_scope
+    return (
+        _find_adhoc_plan_conflict(
+            uow,
+            project_id=project_id,
+            task_key=task.display_key,
+            work_kind=task.work_kind,
+            adhoc_scope=scope,
+        )
+        is not None
+    )
+
+
+def enforce_adhoc_task_no_plan_bypass(
+    uow: UnitOfWork,
+    *,
+    run: Run,
+    task: RunTask,
+) -> None:
+    """Re-verify at dispatch/claim time that an ad-hoc task does not bypass any active planned run."""
+    if run.kind is not RunKind.ADHOC:
+        return
+    scope = () if task.declared_write_scope is None else task.declared_write_scope
+    conflict = _find_adhoc_plan_conflict(
+        uow,
+        project_id=run.project_id,
+        task_key=task.display_key,
+        work_kind=task.work_kind,
+        adhoc_scope=scope,
+    )
+    if conflict is not None:
+        plan_run_id, plan_task_key, message = conflict
+        raise Forbidden(
+            ErrorCode.FORBIDDEN,
+            message,
+            details={
+                "reason": "plan_stage_bypass",
+                "plan_run_id": str(plan_run_id),
+                "task_key": plan_task_key,
+            },
+        )
 
 
 def _enforce_no_plan_stage_bypass(
@@ -106,49 +221,132 @@ def _enforce_no_plan_stage_bypass(
     req: AdhocRequestInput,
 ) -> None:
     """Prevent ad-hoc runs from bypassing mandatory unfinished stages of active planned runs."""
-    active_runs = uow.repo(RunRepository).list_active_for_project(project_id)
-    planned_runs = [run for run in active_runs if run.kind is RunKind.PLAN]
-    if not planned_runs:
-        return
-
-    task_repo = uow.repo(RunTaskRepository)
     adhoc_scope = _parse_scope_entries(req.write_scope)
-    is_read_only = req.work_kind in {"research", "review"} and not adhoc_scope
-
-    for run in planned_runs:
-        for task in task_repo.list_for_run(run.id):
-            if task.status in TERMINAL_TASK_STATUSES:
-                continue
-            if req.task_key == task.display_key:
-                raise Forbidden(
-                    ErrorCode.FORBIDDEN,
-                    f"ad-hoc run cannot bypass mandatory planned task {task.display_key}",
-                    details={
-                        "reason": "plan_stage_bypass",
-                        "plan_run_id": str(run.id),
-                        "task_key": task.display_key,
-                    },
-                )
-            if not is_read_only and _scopes_intersect_plan(adhoc_scope, task.declared_write_scope):
-                raise Forbidden(
-                    ErrorCode.FORBIDDEN,
-                    f"ad-hoc write scope overlaps unfinished mandatory planned task {task.display_key}",
-                    details={
-                        "reason": "plan_stage_bypass",
-                        "plan_run_id": str(run.id),
-                        "task_key": task.display_key,
-                    },
-                )
+    conflict = _find_adhoc_plan_conflict(
+        uow,
+        project_id=project_id,
+        task_key=req.task_key,
+        work_kind=req.work_kind,
+        adhoc_scope=adhoc_scope,
+    )
+    if conflict is not None:
+        plan_run_id, plan_task_key, message = conflict
+        raise Forbidden(
+            ErrorCode.FORBIDDEN,
+            message,
+            details={
+                "reason": "plan_stage_bypass",
+                "plan_run_id": str(plan_run_id),
+                "task_key": plan_task_key,
+            },
+        )
 
 
-def _task_kind_from_spec(task: ExecutionTaskSpec, *, run_kind: RunKind) -> TaskKind:
+def _gate_base_key(task_key: str) -> str | None:
+    for suffix in ("#gate", ":gate"):
+        if task_key.endswith(suffix):
+            return task_key[: -len(suffix)]
+    return None
+
+
+def _resolve_entity_binding(
+    task_key: str,
+    entity_bindings: Mapping[str, tuple[EntityId, str]],
+) -> tuple[EntityId, str] | None:
+    direct = entity_bindings.get(task_key)
+    if direct is not None:
+        return direct
+    base = _gate_base_key(task_key)
+    if base is not None:
+        return entity_bindings.get(base)
+    return None
+
+
+def _task_kind_from_spec(
+    task: ExecutionTaskSpec,
+    *,
+    run_kind: RunKind,
+    entity_kind: str | None = None,
+) -> TaskKind:
     if run_kind in {RunKind.ADHOC, RunKind.REVIEW_REQUEST}:
         return TaskKind.ADHOC
-    if task.task_key.startswith("IG-") or task.task_key.endswith(":gate"):
-        return TaskKind.ITEM_GATE
-    if task.task_key.startswith("PG-"):
+    steps = task.steps or ()
+    has_agent_step = any(step.kind == "agent_step" for step in steps)
+    has_gate_step = any(step.kind in {"acceptance_gate", "agent_review", "run_checks"} for step in steps)
+    base_gate = _gate_base_key(task.task_key)
+    is_gate = (
+        base_gate is not None
+        or task.task_key.startswith(("IG-", "PG-"))
+        or (bool(steps) and not has_agent_step and has_gate_step)
+    )
+    if is_gate:
+        if entity_kind == "phase" or task.task_key.startswith("PG-"):
+            return TaskKind.PHASE_GATE
+        if entity_kind == "item" or task.task_key.startswith("IG-"):
+            return TaskKind.ITEM_GATE
+        if base_gate is not None and "." in base_gate:
+            return TaskKind.ITEM_GATE
         return TaskKind.PHASE_GATE
+    if entity_kind == "item":
+        return TaskKind.ITEM
     return TaskKind.UNIT
+
+
+def _resolve_task_review_profile(task_spec: ExecutionTaskSpec) -> str | None:
+    if not task_spec.review_required:
+        return None
+    for step in task_spec.steps or ():
+        if step.kind == "agent_review" and step.profile:
+            return step.profile
+    return task_spec.profile
+
+
+def _verify_revision_entity_members(
+    uow: UnitOfWork,
+    *,
+    workspace_id: WorkspaceId,
+    plan_id: PlanId,
+    revision_id: RevisionId,
+    tasks: Sequence[RunTask],
+) -> None:
+    """When planning repos are attached to ``uow``, verify every planned entity belongs to ``revision_id``."""
+    try:
+        meta = get_revision_meta(uow, revision_id)
+    except (NotFound, KeyError, LookupError, InternalError):
+        return
+    if meta.plan_id != plan_id or meta.workspace_id != workspace_id:
+        raise ValidationFailed(
+            ErrorCode.INVALID_REFERENCE,
+            "revision does not belong to plan/workspace",
+            details={"plan_id": str(plan_id), "revision_id": str(revision_id)},
+        )
+    for task in tasks:
+        if task.spec_entity_id is None or task.spec_entity_kind is None:
+            continue
+        try:
+            member = resolve_entity(uow, revision_id, f"{ENTITY_ID_PREFIX}{task.spec_entity_id}")
+        except NotFound as exc:
+            raise ValidationFailed(
+                ErrorCode.INVALID_REFERENCE,
+                f"task {task.display_key} entity {task.spec_entity_id} not in revision {revision_id}",
+                details={
+                    "task_key": task.display_key,
+                    "spec_entity_id": str(task.spec_entity_id),
+                    "spec_entity_kind": task.spec_entity_kind,
+                    "revision_id": str(revision_id),
+                },
+            ) from exc
+        if member.entity_kind.value != task.spec_entity_kind:
+            raise ValidationFailed(
+                ErrorCode.INVALID_REFERENCE,
+                f"task {task.display_key} entity kind mismatch in revision {revision_id}",
+                details={
+                    "task_key": task.display_key,
+                    "expected_entity_kind": task.spec_entity_kind,
+                    "actual_entity_kind": member.entity_kind.value,
+                    "revision_id": str(revision_id),
+                },
+            )
 
 
 def _build_tasks_and_edges(
@@ -166,12 +364,38 @@ def _build_tasks_and_edges(
     edges: list[RunTaskEdge] = []
     for position, task_spec in enumerate(spec.tasks, start=1):
         tid = task_id_by_key[task_spec.task_key]
-        binding = entity_bindings.get(task_spec.task_key)
+        binding = _resolve_entity_binding(task_spec.task_key, entity_bindings)
         entity_id = None if binding is None else binding[0]
         entity_kind = None if binding is None else binding[1]
+        kind = _task_kind_from_spec(task_spec, run_kind=run.kind, entity_kind=entity_kind)
+
+        if run.kind is RunKind.PLAN and kind in _PLANNED_ENTITY_KIND_BY_TASK_KIND:
+            expected_kind = _PLANNED_ENTITY_KIND_BY_TASK_KIND[kind]
+            if entity_id is None or entity_kind is None:
+                raise ValidationFailed(
+                    ErrorCode.INVALID_REFERENCE,
+                    f"planned task {task_spec.task_key} ({kind.value}) requires an entity binding",
+                    details={"task_key": task_spec.task_key, "task_kind": kind.value},
+                )
+            if entity_kind != expected_kind:
+                raise ValidationFailed(
+                    ErrorCode.INVALID_REFERENCE,
+                    f"planned task {task_spec.task_key} expects {expected_kind!r}, got {entity_kind!r}",
+                    details={
+                        "task_key": task_spec.task_key,
+                        "expected_entity_kind": expected_kind,
+                        "actual_entity_kind": entity_kind,
+                    },
+                )
+        elif run.kind in {RunKind.ADHOC, RunKind.REVIEW_REQUEST}:
+            entity_id = None
+            entity_kind = None
+
         scope_entries = _parse_scope_entries(task_spec.write_scope)
         declared_scope: tuple[Mapping[str, str], ...] | None = (
-            () if run.kind is RunKind.REVIEW_REQUEST else (scope_entries if task_spec.write_scope else ())
+            ()
+            if run.kind is RunKind.REVIEW_REQUEST or kind in {TaskKind.ITEM_GATE, TaskKind.PHASE_GATE}
+            else (scope_entries if task_spec.write_scope else ())
         )
         t_digest = compute_task_digest(
             task_key=task_spec.task_key,
@@ -181,6 +405,7 @@ def _build_tasks_and_edges(
             checks=task_spec.checks,
             review_required=task_spec.review_required,
         )
+        review_profile = _resolve_task_review_profile(task_spec)
         tasks.append(
             RunTask(
                 id=tid,
@@ -192,12 +417,12 @@ def _build_tasks_and_edges(
                 spec_entity_kind=entity_kind,
                 display_key=task_spec.task_key,
                 position=position,
-                kind=_task_kind_from_spec(task_spec, run_kind=run.kind),
+                kind=kind,
                 status=TaskStatus.READY,
                 work_kind="review" if run.kind is RunKind.REVIEW_REQUEST else work_kind_default,
                 profile=task_spec.profile,
                 review_mode="required" if task_spec.review_required else "waived",
-                review_profile=task_spec.profile if task_spec.review_required else None,
+                review_profile=review_profile,
                 declared_write_scope=declared_scope,
                 checks=task_spec.checks,
                 task_digest=t_digest,
@@ -256,22 +481,6 @@ def start_planned_run(  # noqa: PLR0913 - explicit planned run inputs
             details={"origin_ref_id": spec.origin.ref_id, "revision_id": str(revision_id)},
         )
     run_id = RunId(ids.new_id())
-    wf = (
-        dict(workflow_definition)
-        if workflow_definition is not None
-        else default_workflow_for_run_kind(
-            RunKind.PLAN, review_required=any(t.review_required for t in spec.tasks)
-        )
-    )
-    bundle = ExecutionBundle.from_spec(
-        run_id=run_id,
-        spec=spec,
-        workflow_definition=wf,
-        config_snapshot=config_snapshot,
-        policy_digest=policy_digest or canonical_digest({"policy": "default"}),
-        resource_pins=resource_pins,
-        created_at=now,
-    )
     run = Run(
         id=run_id,
         workspace_id=workspace_id,
@@ -291,6 +500,35 @@ def start_planned_run(  # noqa: PLR0913 - explicit planned run inputs
     )
     tasks, edges = _build_tasks_and_edges(
         run=run, spec=spec, ids=ids, now=now, entity_bindings=entity_bindings
+    )
+    _verify_revision_entity_members(
+        uow,
+        workspace_id=workspace_id,
+        plan_id=plan_id,
+        revision_id=revision_id,
+        tasks=tasks,
+    )
+    has_gate_checks = any(
+        bool(t.checks) for t in tasks if t.kind in {TaskKind.ITEM_GATE, TaskKind.PHASE_GATE}
+    )
+    wf = (
+        dict(workflow_definition)
+        if workflow_definition is not None
+        else default_workflow_for_run_kind(
+            RunKind.PLAN,
+            review_required=any(t.review_required for t in spec.tasks),
+            has_checks=any(bool(t.checks) for t in spec.tasks),
+            has_gate_checks=has_gate_checks,
+        )
+    )
+    bundle = ExecutionBundle.from_spec(
+        run_id=run_id,
+        spec=spec,
+        workflow_definition=wf,
+        config_snapshot=config_snapshot,
+        policy_digest=policy_digest or canonical_digest({"policy": "default"}),
+        resource_pins=resource_pins,
+        created_at=now,
     )
     uow.repo(RunRepository).add(run)
     uow.repo(ExecutionBundleRepository).add(bundle)
@@ -320,7 +558,7 @@ def run_adhoc(  # noqa: PLR0913 - explicit ad-hoc run inputs
     _enforce_no_plan_stage_bypass(uow, project_id=project_id, req=request)
     spec = build_adhoc_execution_spec(request)
     run_id = RunId(ids.new_id())
-    wf = default_workflow_for_run_kind(RunKind.ADHOC)
+    wf = default_workflow_for_run_kind(RunKind.ADHOC, has_checks=bool(request.checks))
     bundle = ExecutionBundle.from_spec(
         run_id=run_id,
         spec=spec,
@@ -385,6 +623,8 @@ def request_review(  # noqa: PLR0913 - explicit standalone review inputs
             "working_tree": request.target.working_tree,
             "profile": request.profile,
             "focus_instructions": request.focus_instructions,
+            "materials": [mat.to_dict() for mat in request.materials],
+            "limits": request.limits.to_dict(),
         }
     )
     run_repo = uow.repo(RunRepository)

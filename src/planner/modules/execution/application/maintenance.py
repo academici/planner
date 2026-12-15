@@ -106,18 +106,17 @@ def detect_stalls(
 
 
 def enforce_timeouts(uow: UnitOfWork, *, now: datetime, limit: int = 100) -> int:
-    """Fail runs whose authoritative ``deadline_at`` has elapsed."""
+    """Fail active runs whose authoritative ``deadline_at`` has elapsed (filtered before LIMIT)."""
     run_repo = uow.repo(RunRepository)
-    active_runs = run_repo.list_active(limit=limit)
+    overdue_runs = run_repo.list_overdue(now=now, limit=limit)
     failed = 0
-    for run in active_runs:
-        if run.deadline_at is not None and now >= run.deadline_at:
-            run_repo.save(
-                replace(run, status=RunStatus.FAILED, updated_at=now, row_version=run.row_version + 1),
-                expected_version=run.row_version,
-            )
-            uow.record(RunTimedOut(run_id=run.id, workspace_id=run.workspace_id))
-            failed += 1
+    for run in overdue_runs:
+        run_repo.save(
+            replace(run, status=RunStatus.FAILED, updated_at=now, row_version=run.row_version + 1),
+            expected_version=run.row_version,
+        )
+        uow.record(RunTimedOut(run_id=run.id, workspace_id=run.workspace_id))
+        failed += 1
     return failed
 
 

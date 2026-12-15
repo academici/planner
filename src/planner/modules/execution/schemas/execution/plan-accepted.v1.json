@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:execution:event:plan-accepted:v1",
+  "title": "PlanAccepted event payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "accepted"],
+  "properties": {
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "accepted": {
+      "type": "boolean"
+    }
+  }
+}
