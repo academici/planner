@@ -51,10 +51,12 @@ artifacts = [
   "src/planner/resources/**",
   "src/planner/modules/policy/profiles/*.toml",
   "src/planner/entrypoints/api/openapi.json",
+  "deploy/compose.local.yaml",
+  "/web/dist/**",
 ]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/planner/**", "pyproject.toml", "README.md", "LICENSE"]
+include = ["src/planner/**", "deploy/compose.local.yaml", "pyproject.toml", "README.md", "LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

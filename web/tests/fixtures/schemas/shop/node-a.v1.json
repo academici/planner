@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:planner:shop:node-a:v1",
+  "type": "object",
+  "required": ["kind"],
+  "properties": {
+    "kind": {"const": "a"},
+    "next": {"$ref": "urn:planner:shop:node-b:v1"}
+  }
+}

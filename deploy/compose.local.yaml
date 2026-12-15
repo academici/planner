@@ -1,0 +1,63 @@
+# Packaged PostgreSQL for planner init and local lifecycle.
+name: planner-local
+services:
+  postgres:
+    image: postgres:16.4
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${PLANNER_LOCAL_PG_ADMIN_PASSWORD:?}
+      PLANNER_LOCAL_PG_MODE: ${PLANNER_LOCAL_PG_MODE:?}
+      PLANNER_LOCAL_PG_PROJECT_APP: ${PLANNER_LOCAL_PG_PROJECT_APP:-}
+      PLANNER_LOCAL_PG_PROJECT_MIGRATOR: ${PLANNER_LOCAL_PG_PROJECT_MIGRATOR:-}
+      PLANNER_LOCAL_PG_MACHINE_APP: ${PLANNER_LOCAL_PG_MACHINE_APP:?}
+      PLANNER_LOCAL_PG_MACHINE_MIGRATOR: ${PLANNER_LOCAL_PG_MACHINE_MIGRATOR:?}
+      TZ: UTC
+      PGTZ: UTC
+    command: ["postgres", "-c", "timezone=UTC"]
+    ports:
+      - "127.0.0.1:${PLANNER_LOCAL_PG_PORT:?}:5432"
+    volumes:
+      - planner-local-pg:/var/lib/postgresql/data
+    configs:
+      - source: local-roles
+        target: /docker-entrypoint-initdb.d/01-local-roles.sh
+    healthcheck:
+      # The entrypoint's temporary initialization server accepts only Unix socket connections.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+volumes:
+  planner-local-pg: {}
+configs:
+  local-roles:
+    content: |
+      case "$${PLANNER_LOCAL_PG_MODE}" in
+        standalone)
+          docker_process_sql <<'SQL'
+      \getenv app_password PLANNER_LOCAL_PG_PROJECT_APP
+      \getenv migrator_password PLANNER_LOCAL_PG_PROJECT_MIGRATOR
+      CREATE ROLE planner_app NOLOGIN;
+      CREATE ROLE planner_migrator NOLOGIN;
+      CREATE ROLE planner_app_login LOGIN PASSWORD :'app_password' IN ROLE planner_app;
+      CREATE ROLE planner_migrator_login LOGIN PASSWORD :'migrator_password' IN ROLE planner_migrator;
+      CREATE DATABASE planner_projects OWNER planner_migrator_login TEMPLATE template0;
+      REVOKE ALL ON DATABASE planner_projects FROM PUBLIC;
+      GRANT CONNECT ON DATABASE planner_projects TO planner_app, planner_migrator;
+      SQL
+          ;;
+        client) ;;
+        *) return 1 ;;
+      esac
+      docker_process_sql <<'SQL'
+      \getenv app_password PLANNER_LOCAL_PG_MACHINE_APP
+      \getenv migrator_password PLANNER_LOCAL_PG_MACHINE_MIGRATOR
+      CREATE ROLE planner_host_app NOLOGIN;
+      CREATE ROLE planner_host_migrator NOLOGIN;
+      CREATE ROLE planner_host_app_login LOGIN PASSWORD :'app_password' IN ROLE planner_host_app;
+      CREATE ROLE planner_host_migrator_login LOGIN PASSWORD :'migrator_password' IN ROLE planner_host_migrator;
+      CREATE DATABASE planner_host OWNER planner_host_migrator_login TEMPLATE template0;
+      REVOKE ALL ON DATABASE postgres, template0, template1, planner_host FROM PUBLIC;
+      GRANT CONNECT ON DATABASE planner_host TO planner_host_app, planner_host_migrator;
+      SQL

@@ -1,0 +1,177 @@
+name: planner-server
+
+x-app-image: &app-image
+  image: planner-api:${PLANNER_IMAGE_TAG:-local}
+  pull_policy: never
+  user: "10001:10001"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  tmpfs: [/tmp]
+
+x-migrator-environment: &migrator-environment
+  PLANNER_DATABASE_URL: "postgresql://planner_migrator_login:${PLANNER_PG_MIGRATOR_PASSWORD:-}@postgres/planner_projects"
+
+services:
+  postgres:
+    image: postgres:16.4@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
+    user: "999:999"
+    environment:
+      POSTGRES_DB: planner_projects
+      POSTGRES_PASSWORD: ${PLANNER_PG_ADMIN_PASSWORD:-}
+      PLANNER_PG_MIGRATOR_PASSWORD: ${PLANNER_PG_MIGRATOR_PASSWORD:-}
+      PLANNER_PG_APP_PASSWORD: ${PLANNER_PG_APP_PASSWORD:-}
+      TZ: UTC
+      PGTZ: UTC
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        : "$${POSTGRES_PASSWORD:?Set PLANNER_PG_ADMIN_PASSWORD}"
+        : "$${PLANNER_PG_MIGRATOR_PASSWORD:?Set PLANNER_PG_MIGRATOR_PASSWORD}"
+        : "$${PLANNER_PG_APP_PASSWORD:?Set PLANNER_PG_APP_PASSWORD}"
+        exec docker-entrypoint.sh postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    configs:
+      - source: postgres-roles
+        target: /docker-entrypoint-initdb.d/01-roles.sh
+    networks: [database]
+    healthcheck:
+      # The entrypoint's temporary initialization server only listens on a Unix socket.
+      test: [CMD, pg_isready, -h, "127.0.0.1", -U, postgres, -d, planner_projects]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  migrate:
+    <<: *app-image
+    command: [db, migrate]
+    environment: *migrator-environment
+    networks: [database]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # Explicit first-install operator step. The owner token stays in this service's private volume.
+  init:
+    <<: *app-image
+    profiles: [setup]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        planner init --state-dir /var/lib/planner --blobs-root /var/lib/planner/blobs --host-name planner-server
+        python - <<'PY'
+        from pathlib import Path
+        from shutil import copyfile
+
+        root = Path("/var/lib/planner")
+        profile = root / "bootstrap.toml"
+        text = profile.read_text()
+        if "/secrets/token-pepper" in text:
+            pepper = root / "token-pepper"
+            copyfile(root / "secrets/token-pepper", pepper)
+            pepper.chmod(0o600)
+        replacement = profile.with_suffix(".tmp")
+        replacement.write_text(text.replace("/secrets/token-pepper", "/token-pepper")
+                                   .replace("migrate_on_start = true", "migrate_on_start = false"))
+        replacement.chmod(0o600)
+        replacement.replace(profile)
+        PY
+        planner config set --scope instance --yes --reason "Compose API settings" \
+          api.allowed_hosts "$$PLANNER_API_ALLOWED_HOSTS"
+        planner config set --scope instance --yes --reason "Compose API settings" \
+          api.cors.origins "$$PLANNER_API_CORS_ORIGINS"
+    environment:
+      PLANNER_DATABASE_URL: "postgresql://planner_app_login:${PLANNER_PG_APP_PASSWORD:-}@postgres/planner_projects"
+      PLANNER_DATABASE_MIGRATOR_URL: "postgresql://planner_migrator_login:${PLANNER_PG_MIGRATOR_PASSWORD:-}@postgres/planner_projects"
+      PLANNER_BOOTSTRAP: /var/lib/planner/bootstrap.toml
+      PLANNER_API_ALLOWED_HOSTS: "${PLANNER_API_ALLOWED_HOSTS:-[\"api:8765\",\"localhost:8765\",\"127.0.0.1:8765\"]}"
+      PLANNER_API_CORS_ORIGINS: "${PLANNER_API_CORS_ORIGINS:-[]}"
+    volumes:
+      - api-state:/var/lib/planner
+      - owner-secrets:/var/lib/planner/secrets
+    networks: [database]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
+  api:
+    <<: *app-image
+    build:
+      context: ..
+      dockerfile: deploy/docker/Dockerfile.api
+    environment:
+      PLANNER_BOOTSTRAP: /var/lib/planner/bootstrap.toml
+      PLANNER_DATABASE_URL: "postgresql://planner_app_login:${PLANNER_PG_APP_PASSWORD:-}@postgres/planner_projects"
+    ports:
+      - "127.0.0.1:${PLANNER_API_PORT:-8765}:8765"
+    networks: [database, worker-api, frontend]
+    volumes:
+      - api-state:/var/lib/planner
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8765/health/ready', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  worker:
+    <<: *app-image
+    image: planner-worker:${PLANNER_IMAGE_TAG:-local}
+    build:
+      context: ..
+      dockerfile: deploy/docker/Dockerfile.worker
+      additional_contexts:
+        planner_package: service:api
+    environment:
+      PLANNER_BOOTSTRAP: /var/lib/planner/bootstrap.toml
+      PLANNER_WORKSPACE: ${PLANNER_WORKER_WORKSPACE:-}
+    networks: [worker-api]
+    volumes:
+      - worker-state:/var/lib/planner
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  database:
+    internal: true
+  worker-api:
+    internal: true
+  frontend: {}
+
+volumes:
+  postgres-data: {}
+  api-state: {}
+  owner-secrets: {}
+  worker-state: {}
+
+configs:
+  postgres-roles:
+    content: |
+      # Sourced by the official Postgres entrypoint during initialization of an empty volume.
+      : "$${PLANNER_PG_MIGRATOR_PASSWORD:?Set PLANNER_PG_MIGRATOR_PASSWORD}"
+      : "$${PLANNER_PG_APP_PASSWORD:?Set PLANNER_PG_APP_PASSWORD}"
+
+      docker_process_sql <<'SQL'
+      \getenv migrator_password PLANNER_PG_MIGRATOR_PASSWORD
+      \getenv app_password PLANNER_PG_APP_PASSWORD
+      BEGIN;
+      CREATE ROLE planner_migrator NOLOGIN;
+      CREATE ROLE planner_app NOLOGIN;
+      CREATE ROLE planner_migrator_login LOGIN PASSWORD :'migrator_password' IN ROLE planner_migrator;
+      CREATE ROLE planner_app_login LOGIN PASSWORD :'app_password' IN ROLE planner_app;
+      REVOKE ALL ON DATABASE planner_projects, postgres, template0, template1 FROM PUBLIC;
+      REVOKE ALL ON SCHEMA public FROM PUBLIC;
+      GRANT USAGE ON SCHEMA public TO planner_migrator, planner_app;
+      GRANT CONNECT, CREATE ON DATABASE planner_projects TO planner_migrator;
+      GRANT CONNECT ON DATABASE planner_projects TO planner_app;
+      COMMIT;
+      SQL
