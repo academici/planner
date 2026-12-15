@@ -10,12 +10,15 @@ Request/response payloads align with ``orch-worker`` wire DTOs
 
 from __future__ import annotations
 
+import hmac
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
+from zlib import crc32
 
 from planner.application_bus.client import EmbeddedClient
 from planner.application_bus.context import AuthBasis
@@ -38,9 +41,24 @@ from planner.kernel.ids import (
 )
 from planner.kernel.json_types import JsonObject
 from planner.kernel.ports_uow import RequestMeta, Surface, UnitOfWork
-from planner.modules.access.public import RbacAuthorizer, effective_permissions, worker_credential_current
+from planner.modules.access.public import (
+    RbacAuthorizer,
+    TokenPepperSource,
+    TokenSecret,
+    effective_permissions,
+    extend_assignment_tokens,
+    issue_assignment_token,
+    parse_secret,
+    revoke_assignment_tokens,
+    worker_credential_current,
+)
 from planner.modules.context.public import (
+    BlockType,
+    BudgetClass,
+    DraftBlockInput,
     PhaseBSubmission,
+    StoredContextManifest,
+    assemble_context_draft,
     canonical_json_digest,
     finalize_context_manifest,
     get_context_manifest,
@@ -50,11 +68,15 @@ from planner.modules.execution.public import (
     TERMINAL_TASK_STATUSES,
     AdvanceDecision,
     Assignment,
+    AssignmentLease,
     AssignmentRepository,
     AssignmentState,
     AttemptRepository,
+    AttemptStage,
     AttemptState,
+    DecisionRecord,
     DecisionRecordRepository,
+    ExecutionBundle,
     ExecutionBundleRepository,
     InboxRepository,
     Run,
@@ -71,12 +93,33 @@ from planner.modules.execution.public import (
     heartbeat_assignment,
     record_stage_result,
     schedule_ready_tasks,
+    thaw_json,
 )
 from planner.modules.workspace import public as workspace
 
 __all__ = ["build_worker_routes"]
 
 _IDEMPOTENCY_TTL = timedelta(hours=24)
+_AGENT_STAGE_TYPES = frozenset({"agent_step", "agent_review", "advisor_consult"})
+_DEFAULT_CONTEXT_TOTAL_LIMIT = 50_000
+_DEFAULT_HOST_MAX_BYTES = 262_144
+_DEFAULT_HOST_MAX_WORK_PATHS = 64
+_DEFAULT_ASSIGNMENT_PERMISSIONS = frozenset(
+    {
+        "project.read",
+        "plan.read",
+        "run.read",
+        "context.read",
+        "file.read",
+        "policy.read",
+        "memory.read",
+        "lesson.read",
+        "ext.read",
+        "runtime.read",
+        "step.note",
+    }
+)
+_ORCH_WORKER_SECRET_RE = re.compile(r"skm_((?:live_)?[a-z2-7]{8})_([A-Za-z0-9_-]{43})(?:_([0-9a-f]{8}))?")
 
 _OUTCOME_KIND_TO_STAGE_STATE: Mapping[str, StageState] = {
     "success": StageState.SUCCEEDED,
@@ -278,7 +321,7 @@ def _find_workflow_stage(workflow: Mapping[str, Any], stage_id: str) -> Mapping[
 
 
 def _decision_to_instruction(
-    decision: AdvanceDecision,
+    decision: AdvanceDecision | DecisionRecord,
     workflow: Mapping[str, Any],
     task: RunTask,
 ) -> dict[str, Any]:
@@ -609,6 +652,12 @@ async def _assignment_heartbeat(app: App, request: Request) -> Response:
                 now=app.clock.now(),
                 lease_ttl_seconds=ttl,
             )
+            extend_assignment_tokens(
+                uow,
+                assignment_id=assignment_id,
+                expires_at=lease.expires_at,
+                now=app.clock.now(),
+            )
             run = uow.repo(RunRepository).get(assignment.run_id)
             task = uow.repo(RunTaskRepository).get(assignment.task_id)
             cancel_requested = (
@@ -681,6 +730,300 @@ def _refresh_decision_after_heartbeat_if_needed(
         advance_task(uow, run_id=assignment.run_id, task_id=task.id, ids=app.ids, now=now)
 
 
+def _parse_runtime_token_secret(raw: object) -> TokenSecret:
+    """Validate and parse a per-step runtime token secret (``planner_*`` or ``orch-worker`` ``skm_*``)."""
+    if raw is None:
+        raise Forbidden(
+            ErrorCode.FORBIDDEN,
+            "runtime_token_secret is required for agent stages",
+            details={"field": "runtime_token_secret"},
+        )
+    if not isinstance(raw, str) or not raw:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "runtime_token_secret must be a non-empty string",
+            details={"field": "runtime_token_secret"},
+        )
+    try:
+        return parse_secret(raw)
+    except ValidationFailed:
+        pass
+    match = _ORCH_WORKER_SECRET_RE.fullmatch(raw)
+    if match is not None:
+        prefix, random, checksum = match.group(1), match.group(2), match.group(3)
+        if prefix.startswith("live_"):
+            body = f"skm_{prefix}_{random}"
+            expected = f"{crc32(body.encode('ascii')) & 0xFFFFFFFF:08x}"
+            if checksum is not None and hmac.compare_digest(checksum, expected):
+                return TokenSecret(prefix=prefix, random=random)
+        elif checksum is None:
+            return TokenSecret(prefix=prefix, random=random)
+    raise ValidationFailed(
+        ErrorCode.SCHEMA_INVALID,
+        "invalid runtime_token_secret",
+        details={"field": "runtime_token_secret"},
+    )
+
+
+def _positive_config_int(config: Mapping[str, Any], key: str, *, default: int) -> int:
+    raw = config.get(key)
+    if type(raw) is int and raw >= 1:
+        return raw
+    return default
+
+
+def _resolve_agent_role(stage_type: str, stage_def: Mapping[str, Any] | None) -> str:
+    if stage_def is not None:
+        raw_role = stage_def.get("role")
+        if isinstance(raw_role, str) and raw_role.strip():
+            return raw_role.strip()
+    if stage_type == "agent_review":
+        return "reviewer"
+    if stage_type == "advisor_consult":
+        return "advisor"
+    return "executor"
+
+
+def _build_task_contract_text(bundle: ExecutionBundle, task: RunTask) -> str:
+    spec_doc = thaw_json(bundle.spec_document)
+    raw_tasks: object = (
+        cast("Mapping[str, Any]", spec_doc).get("tasks") if isinstance(spec_doc, Mapping) else None
+    )
+    spec_title: str | None = None
+    spec_instruction: str | None = None
+    if isinstance(raw_tasks, list):
+        for entry_obj in cast("list[object]", raw_tasks):
+            if not isinstance(entry_obj, Mapping):
+                continue
+            entry = cast("Mapping[str, Any]", entry_obj)
+            if entry.get("task_key") == task.display_key or entry.get("id") == str(task.id):
+                raw_title = entry.get("title")
+                raw_instr = entry.get("instruction_text") or entry.get("description")
+                spec_title = (
+                    str(raw_title).strip() if isinstance(raw_title, str) and raw_title.strip() else None
+                )
+                spec_instruction = (
+                    str(raw_instr).strip() if isinstance(raw_instr, str) and raw_instr.strip() else None
+                )
+                break
+    lines = [
+        f"Task: {task.display_key}",
+        f"Kind: {task.kind.value} ({task.work_kind})",
+        f"Profile: {task.profile}",
+    ]
+    if spec_title:
+        lines.append(f"Title: {spec_title}")
+    if spec_instruction:
+        lines.append(f"Instructions:\n{spec_instruction}")
+    if task.declared_write_scope:
+        scope_text = ", ".join(f"{item['mount']}:{item['pattern']}" for item in task.declared_write_scope)
+        lines.append(f"Write Scope: {scope_text}")
+    if task.checks:
+        lines.append(f"Checks: {', '.join(task.checks)}")
+    return "\n".join(lines)
+
+
+def _manifest_to_context_draft(
+    manifest: StoredContextManifest,
+    block_titles: Mapping[str, str],
+) -> dict[str, Any]:
+    """Build wire ``orch_context::ContextDraft`` matching ``orch-context`` Phase-B deserialization."""
+    doc = manifest.manifest_document
+    raw_blocks = cast("Sequence[Mapping[str, Any]]", doc.get("blocks", ()))
+    wire_blocks: list[dict[str, Any]] = []
+    for row in raw_blocks:
+        ref = str(row["block_ref"])
+        wire_blocks.append(
+            {
+                "ordinal": int(row["ordinal"]),
+                "block_type": str(row["block_type"]),
+                "budget_class": str(row["budget_class"]),
+                "mandatory": bool(row["mandatory"]),
+                "source_kind": str(row["source_kind"]),
+                "source_ref": str(row["source_ref"]),
+                "source_version": row.get("source_version"),
+                "trust": str(row["trust"]),
+                "atomic_group": row.get("atomic_group"),
+                "title": block_titles.get(ref, ""),
+                "content": manifest.block_texts.get(ref, ""),
+                "content_digest": str(row["content_digest"]),
+                "tokens_estimate": int(row["tokens_estimate"]),
+                "reason": str(row["reason"]),
+            }
+        )
+    raw_budgets = cast("Mapping[str, Mapping[str, Any]]", doc.get("budgets", {}))
+    skills_trace = dict(cast("Mapping[str, Any]", doc.get("skills_trace", {})))
+    return {
+        "manifest_id": str(manifest.id),
+        "blocks": wire_blocks,
+        "conditional": [],
+        "excluded": [],
+        "host_inputs": list(cast("Sequence[Any]", doc.get("host_inputs", ()))),
+        "templates": {},
+        "prompt_plan": {},
+        "variables": {},
+        "budget": {
+            "total_limit": manifest.total_limit,
+            "class_limits": {
+                cls_name: raw_budgets.get(cls_name, {}).get("limit")
+                for cls_name in ("core", "task", "supporting", "retrieval")
+            },
+            "skills_budget": int(skills_trace.get("skills_budget", 0)),
+            "estimator_id": manifest.estimator_id,
+        },
+        "resume": None,
+        "skills_trace": skills_trace,
+        "diagnostics": [],
+        "draft_digest": manifest.draft_digest,
+        "repo_max_files": int(skills_trace.get("repo_max_files", 8)),
+    }
+
+
+def _prepare_agent_stage_step(  # noqa: PLR0913 -- explicit pinned step preparation inputs
+    app: App,
+    uow: UnitOfWork,
+    *,
+    basis: AuthBasis,
+    run: Run,
+    bundle: ExecutionBundle,
+    task: RunTask,
+    assignment: Assignment,
+    lease: AssignmentLease,
+    stage: AttemptStage,
+    stage_def: Mapping[str, Any] | None,
+    runtime_secret: TokenSecret,
+    now: datetime,
+) -> dict[str, Any]:
+    """Prepare a valid ``BeginStageStep`` with step-scoped token and pinned Phase-A context manifest."""
+    step_id = app.ids.new_id()
+    role = _resolve_agent_role(stage.stage_type, stage_def)
+    profile_name = (
+        task.review_profile if stage.stage_type == "agent_review" and task.review_profile else task.profile
+    )
+    config_snapshot = thaw_json(bundle.config_snapshot)
+    total_limit = _positive_config_int(
+        config_snapshot, "context.total_limit", default=_DEFAULT_CONTEXT_TOTAL_LIMIT
+    )
+    max_bytes = _positive_config_int(
+        config_snapshot, "context.host_inputs.max_bytes", default=_DEFAULT_HOST_MAX_BYTES
+    )
+    max_work_paths = _positive_config_int(
+        config_snapshot, "context.work_paths.max", default=_DEFAULT_HOST_MAX_WORK_PATHS
+    )
+
+    revoke_assignment_tokens(uow, assignment_id=assignment.id, by=basis.actor.principal_id, now=now)
+    token_view = issue_assignment_token(
+        uow,
+        worker=basis.actor,
+        secret=runtime_secret,
+        run_scope_id=run.scope_id,
+        assignment_id=assignment.id,
+        step_id=step_id,
+        expires_at=lease.expires_at,
+        permissions=_DEFAULT_ASSIGNMENT_PERMISSIONS,
+        pepper=app.gateways.get(TokenPepperSource).pepper(),
+        now=now,
+    )
+
+    draft_inputs = (
+        DraftBlockInput(
+            block_type=BlockType.ROLE_CONTRACT,
+            budget_class=BudgetClass.CORE,
+            mandatory=True,
+            source_kind="workflow",
+            source_ref=f"stage:{stage.stage_id}",
+            source_version=bundle.spec_digest,
+            trust="system",
+            text=f"Role: {role}\nStage: {stage.stage_id} ({stage.stage_type})\nRound: {stage.round_no}",
+            reason="mandatory",
+        ),
+        DraftBlockInput(
+            block_type=BlockType.TASK_CONTRACT,
+            budget_class=BudgetClass.TASK,
+            mandatory=True,
+            source_kind="execution_spec",
+            source_ref=f"task:{task.id}",
+            source_version=task.task_digest,
+            trust="project",
+            text=_build_task_contract_text(bundle, task),
+            reason="mandatory",
+        ),
+    )
+    manifest = assemble_context_draft(
+        uow,
+        manifest_id=ContextManifestId(app.ids.new_id()),
+        workspace_id=assignment.workspace_id,
+        project_id=run.project_id,
+        blocks=draft_inputs,
+        host_inputs=(),
+        total_limit=total_limit,
+        plan_id=run.plan_id,
+        revision_id=run.revision_id,
+        run_id=assignment.run_id,
+        task_id=assignment.task_id,
+        attempt_id=assignment.attempt_id,
+        created_at=now,
+    )
+    block_titles = {
+        "d:0": "Role Contract",
+        "d:1": f"Task {task.display_key}",
+    }
+    draft_wire = _manifest_to_context_draft(manifest, block_titles)
+
+    raw_params = stage_def.get("params") if stage_def is not None else None
+    params: Mapping[str, Any] = (
+        cast("Mapping[str, Any]", raw_params) if isinstance(raw_params, Mapping) else {}
+    )
+    runtime_id = str(params["runtime_id"]) if isinstance(params.get("runtime_id"), str) else None
+    model_id = str(params["model_id"]) if isinstance(params.get("model_id"), str) else None
+    effort = str(params["effort"]) if isinstance(params.get("effort"), str) else None
+
+    step_payload: dict[str, Any] = {
+        "step_id": str(step_id),
+        "role": role,
+        "context": {
+            "manifest_id": str(manifest.id),
+            "estimator_id": manifest.estimator_id,
+            "host_limits": {
+                "max_bytes": max_bytes,
+                "max_work_paths": max_work_paths,
+            },
+            "draft": draft_wire,
+            "store_host_content": False,
+        },
+        "permissions": {
+            "write_scope": [
+                {"mount": str(item["mount"]), "pattern": str(item["pattern"])}
+                for item in (task.declared_write_scope or ())
+            ],
+            "token_permissions": sorted(token_view.permissions or ()),
+        },
+        "route_snapshot": {
+            "role": role,
+            "profile": profile_name,
+            "runtime_id": runtime_id,
+            "model_id": model_id,
+            "effort": effort,
+        },
+        "runtime_token": {
+            "token_id": str(token_view.token_id),
+            "prefix": token_view.prefix,
+            "expires_at": (
+                token_view.expires_at.isoformat()
+                if token_view.expires_at is not None
+                else lease.expires_at.isoformat()
+            ),
+        },
+    }
+    if runtime_id is not None:
+        step_payload["runtime_id"] = runtime_id
+    if model_id is not None:
+        step_payload["model_id"] = model_id
+    if effort is not None:
+        step_payload["effort"] = effort
+    return step_payload
+
+
 async def _start_stage(app: App, request: Request) -> Response:
     basis = request_auth_basis(request)
     require_worker_token(basis)
@@ -697,15 +1040,17 @@ async def _start_stage(app: App, request: Request) -> Response:
     round_no = _int_field(body.get("round_no", 1), "round_no", minimum=1)
     raw_dec = body.get("decision_id")
     decision_id = _uuid(raw_dec, "decision_id") if raw_dec is not None else None
+    raw_runtime_secret = body.get("runtime_token_secret")
     meta = request_meta(request)
 
-    def _run() -> tuple[dict[str, Any], bool]:
+    def _run() -> tuple[dict[str, Any], bool, int]:
         now = app.clock.now()
         req_digest = _worker_request_digest(
             "execution.begin_stage", {"assignment_id": str(assignment_id), **body}
         )
         with app.uow_factory(meta, readonly=False) as uow:
-            assignment = uow.repo(AssignmentRepository).get(assignment_id)
+            assign_repo = uow.repo(AssignmentRepository)
+            assignment = assign_repo.get(assignment_id)
             _check_worker_uow_access(
                 app, uow, basis, workspace_id=assignment.workspace_id, worker_id=assignment.worker_id
             )
@@ -720,7 +1065,8 @@ async def _start_stage(app: App, request: Request) -> Response:
                 req_digest=req_digest,
             )
             if replayed is not None:
-                return dict(replayed), True
+                status_code = 200 if replayed.get("outcome") == "already_completed" else 201
+                return dict(replayed), True, status_code
 
             bundle = uow.repo(ExecutionBundleRepository).get(assignment.run_id)
             stage_def = _find_workflow_stage(bundle.workflow_definition, stage_id)
@@ -735,6 +1081,65 @@ async def _start_stage(app: App, request: Request) -> Response:
                 resolved_stage_type = str(stage_def["stage_type"])
 
             task = uow.repo(RunTaskRepository).get(assignment.task_id)
+            run = uow.repo(RunRepository).get(assignment.run_id)
+            lease = assign_repo.get_lease(assignment_id)
+
+            # Duplicate BeginStage for an already-completed (attempt, stage_id, round_no) with valid fencing.
+            attempt_repo = uow.repo(AttemptRepository)
+            attempt_stages = attempt_repo.list_stages(assignment.attempt_id)
+            completed_match = next(
+                (
+                    s
+                    for s in reversed(attempt_stages)
+                    if s.stage_id == stage_id and s.round_no == round_no and s.state is StageState.SUCCEEDED
+                ),
+                None,
+            )
+            if (
+                completed_match is not None
+                and assignment.state is AssignmentState.ACTIVE
+                and assignment.fencing_token == parsed_claim.fencing_token
+                and task.fencing_epoch == parsed_claim.fencing_token
+                and now < lease.expires_at
+                and task.current_attempt_id == assignment.attempt_id
+            ):
+                decisions = uow.repo(DecisionRecordRepository).list_for_task(task.id)
+                latest_dec = decisions[-1] if decisions else None
+                next_inst: JsonObject = (
+                    _decision_to_instruction(latest_dec, bundle.workflow_definition, task)
+                    if latest_dec is not None
+                    else {"kind": "release", "release_reason": "completed"}
+                )
+                prior_outcome: JsonObject = (
+                    cast("JsonObject", thaw_json(completed_match.result_payload))
+                    if completed_match.result_payload is not None
+                    else {}
+                )
+                already_result: JsonObject = {
+                    "outcome": "already_completed",
+                    "stage_record_id": str(completed_match.id),
+                    "already_completed": True,
+                    "prior_outcome": prior_outcome,
+                    "prior_outcome_kind": completed_match.outcome_kind,
+                    "next": next_inst,
+                }
+                _idempotency_store(
+                    uow,
+                    workspace_id=assignment.workspace_id,
+                    basis=basis,
+                    meta=meta,
+                    operation="execution.begin_stage",
+                    req_digest=req_digest,
+                    result=already_result,
+                    now=now,
+                )
+                uow.commit()
+                return dict(already_result), False, 200
+
+            runtime_secret: TokenSecret | None = None
+            if resolved_stage_type in _AGENT_STAGE_TYPES:
+                runtime_secret = _parse_runtime_token_secret(raw_runtime_secret)
+
             _refresh_decision_after_heartbeat_if_needed(
                 uow,
                 assignment=assignment,
@@ -758,7 +1163,7 @@ async def _start_stage(app: App, request: Request) -> Response:
                 decision_id=decision_id,
             )
             result: JsonObject = {
-                "outcome": "started",
+                "outcome": "ready",
                 "stage_record_id": str(stage.id),
                 "already_completed": False,
                 "assignment_id": str(assignment_id),
@@ -769,6 +1174,21 @@ async def _start_stage(app: App, request: Request) -> Response:
                 "state": stage.state.value,
                 "fencing_token": stage.fencing_token,
             }
+            if runtime_secret is not None:
+                result["step"] = _prepare_agent_stage_step(
+                    app,
+                    uow,
+                    basis=basis,
+                    run=run,
+                    bundle=bundle,
+                    task=task,
+                    assignment=assignment,
+                    lease=lease,
+                    stage=stage,
+                    stage_def=stage_def,
+                    runtime_secret=runtime_secret,
+                    now=now,
+                )
             _idempotency_store(
                 uow,
                 workspace_id=assignment.workspace_id,
@@ -780,11 +1200,11 @@ async def _start_stage(app: App, request: Request) -> Response:
                 now=now,
             )
             uow.commit()
-            return dict(result), False
+            return dict(result), False, 201
 
-    payload, replayed = await run_in_threadpool(_run)
+    payload, replayed, status_code = await run_in_threadpool(_run)
     headers = {"Idempotency-Replayed": "true"} if replayed else {}
-    return JSONResponse(payload, status_code=201, headers=headers)
+    return JSONResponse(payload, status_code=status_code, headers=headers)
 
 
 def _resolve_stage_result_state(body: Mapping[str, Any], outcome_kind: str | None) -> StageState:
@@ -1004,6 +1424,7 @@ async def _release_assignment(app: App, request: Request) -> Response:
                 row_version=assignment.row_version + 1,
             )
             assign_repo.save(released, expected_version=assignment.row_version)
+            revoke_assignment_tokens(uow, assignment_id=assignment.id, by=basis.actor.principal_id, now=now)
 
             attempt = attempt_repo.get(assignment.attempt_id)
             if attempt.state is AttemptState.RUNNING:

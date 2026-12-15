@@ -1327,11 +1327,156 @@ def _ensure_orch_native(monkeypatch: Any) -> bool:
             "finalization_digest": req["expected_finalization_digest"],
         }
 
+    def _estimate_tokens(text: str) -> int:
+        if not text:
+            return 0
+        cyr = sum(1 for ch in text if "\u0400" <= ch <= "\u04ff")
+        non_ws = sum(1 for ch in text if not ch.isspace())
+        chars_per_tok = 2.0 if non_ws > 0 and (cyr / non_ws) >= 0.25 else 4.0
+        return max(1, int((len(text) + chars_per_tok - 1) // chars_per_tok))
+
     fake.select_ready_tasks = _select_ready_tasks  # type: ignore[attr-defined]
     fake.decide_advance = _decide_advance  # type: ignore[attr-defined]
     fake.verify_finalization = _verify_finalization  # type: ignore[attr-defined]
+    fake.estimate_tokens = _estimate_tokens  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "orch_native", fake)
     return False
+
+
+def _make_orch_worker_runtime_secret(seed: int) -> str:
+    """Generate an ``orch-worker`` wire secret (``skm_live_<8 b32>_<43 b64url>_<8 hex crc32>``)."""
+    import base64
+    from zlib import crc32
+
+    entropy = bytes(((seed + i * 31) % 256) for i in range(37))
+    prefix = base64.b32encode(entropy[:5]).decode("ascii").lower()[:8]
+    random = base64.urlsafe_b64encode(entropy[5:]).decode("ascii").rstrip("=")
+    body = f"skm_live_{prefix}_{random}"
+    checksum = crc32(body.encode("ascii")) & 0xFFFFFFFF
+    return f"{body}_{checksum:08x}"
+
+
+def _assert_orch_worker_begin_stage_response(  # noqa: PLR0915 -- full client contract assertions
+    doc: Mapping[str, Any],
+    *,
+    stage_type: str,
+) -> None:
+    """Validate ``BeginStageResponse`` by ``orch-worker`` ``loop_runner.rs`` & ``protocol.rs`` rules."""
+    from planner.modules.context.public import canonical_json_digest, sha256_text
+
+    outcome = doc.get("outcome")
+    assert outcome in {"refused", "already_completed", "ready"}, f"unexpected BeginStage outcome {outcome!r}"
+    if outcome != "ready" or doc.get("already_completed"):
+        return
+
+    stage_rec_id = doc.get("stage_record_id")
+    assert isinstance(stage_rec_id, str)
+    assert UUID(stage_rec_id)
+    is_agent_stage = stage_type in {"agent_step", "agent_review", "advisor_consult"}
+    if not is_agent_stage:
+        return
+
+    step = doc.get("step")
+    assert isinstance(step, Mapping), "BeginStage ready response for agent stage is missing step payload"
+    step_id = step.get("step_id")
+    assert isinstance(step_id, str)
+    assert UUID(step_id)
+
+    step_ctx = step.get("context")
+    assert isinstance(step_ctx, Mapping), "BeginStage step payload is missing pinned Phase-A step.context"
+    manifest_id = step_ctx.get("manifest_id")
+    assert isinstance(manifest_id, str)
+    assert UUID(manifest_id)
+    assert step_ctx.get("estimator_id") == "heuristic-v1"
+    assert isinstance(step_ctx.get("store_host_content"), bool)
+
+    # HostLimitsV1 has #[serde(deny_unknown_fields)] in orch-context/src/finalize.rs
+    host_limits = step_ctx.get("host_limits")
+    assert isinstance(host_limits, Mapping)
+    assert set(host_limits.keys()) == {"max_bytes", "max_work_paths"}
+    assert type(host_limits["max_bytes"]) is int
+    assert host_limits["max_bytes"] >= 1
+    assert type(host_limits["max_work_paths"]) is int
+    assert host_limits["max_work_paths"] >= 1
+
+    # ContextDraft wire structure matching orch-context/src/finalize.rs::ContextDraft & draft_meta_of
+    draft = step_ctx.get("draft")
+    assert isinstance(draft, Mapping)
+    assert draft.get("manifest_id") == manifest_id
+    blocks = draft.get("blocks")
+    assert isinstance(blocks, list)
+    assert len(blocks) >= 1
+    valid_trusts = {
+        "system",
+        "operator",
+        "project",
+        "repository",
+        "model",
+        "external",
+        "third_party",
+        "memory",
+    }
+    valid_classes = {"core", "task", "supporting", "retrieval"}
+    d_meta: list[dict[str, Any]] = []
+    for block in blocks:
+        assert isinstance(block, Mapping)
+        assert isinstance(block.get("ordinal"), int)
+        assert block.get("budget_class") in valid_classes
+        assert block.get("trust") in valid_trusts
+        content = block.get("content")
+        assert isinstance(content, str)
+        assert content
+        assert block.get("content_digest") == sha256_text(content)
+        tokens_est = block.get("tokens_estimate")
+        assert isinstance(tokens_est, int)
+        assert tokens_est >= 1
+        d_meta.append(
+            {
+                "block_ref": f"d:{block['ordinal']}",
+                "ordinal": block["ordinal"],
+                "block_type": block["block_type"],
+                "budget_class": block["budget_class"],
+                "mandatory": block["mandatory"],
+                "source_kind": block["source_kind"],
+                "source_ref": block["source_ref"],
+                "source_version": block["source_version"],
+                "trust": block["trust"],
+                "atomic_group": block["atomic_group"],
+                "tokens_estimate": tokens_est,
+                "content_digest": block["content_digest"],
+                "reason": block["reason"],
+            }
+        )
+    budget = draft.get("budget")
+    assert isinstance(budget, Mapping)
+    assert budget.get("estimator_id") == "heuristic-v1"
+    total_limit = budget.get("total_limit")
+    assert isinstance(total_limit, int)
+    assert total_limit >= 1
+    assert isinstance(budget.get("skills_budget"), int)
+    cls_limits = budget.get("class_limits")
+    assert isinstance(cls_limits, Mapping)
+    expected_draft_meta = {
+        "manifest_id": manifest_id,
+        "blocks": d_meta,
+        "conditional": [],
+        "host_inputs": list(draft.get("host_inputs", [])),
+        "budget": {
+            "total_limit": budget["total_limit"],
+            "class_limits": {
+                "core": cls_limits.get("core"),
+                "retrieval": cls_limits.get("retrieval"),
+                "supporting": cls_limits.get("supporting"),
+                "task": cls_limits.get("task"),
+            },
+            "skills_budget": budget["skills_budget"],
+            "skills_remaining": int(draft.get("skills_trace", {}).get("skills_remaining", 0)),
+            "estimator_id": budget["estimator_id"],
+        },
+        "repo_max_files": int(draft.get("repo_max_files", 8)),
+        "resume": draft.get("resume"),
+    }
+    assert draft.get("draft_digest") == canonical_json_digest(expected_draft_meta)
 
 
 def test_r2_b1_stage_mcp_orch_worker_headers_and_notifications() -> None:
@@ -1712,8 +1857,10 @@ def test_r2_b2_m2_m3_m4_worker_protocol_idempotency_empty_queue_and_release(  # 
     )
     assert begin_res.status == 201
     begin_doc = begin_res.json()
-    assert begin_doc["outcome"] == "started"
+    _assert_orch_worker_begin_stage_response(begin_doc, stage_type="prepare_environment")
+    assert begin_doc["outcome"] == "ready"
     assert begin_doc["already_completed"] is False
+    assert "step" not in begin_doc
     stage_rec_id = begin_doc["stage_record_id"]
 
     # B2: RecordStageResultRequest with nested claim + outcome/outcome_kind -> 200 RecordStageResultResponse
@@ -1736,6 +1883,207 @@ def test_r2_b2_m2_m3_m4_worker_protocol_idempotency_empty_queue_and_release(  # 
     assert result_doc["next"]["kind"] == "run_stage"
     assert result_doc["next"]["stage_id"] == "implement"
     assert result_doc["next"]["stage_type"] == "agent_step"
+
+    # B2 (already_completed): Re-calling BeginStage for completed prepare with a new key -> already_completed
+    dup_prepare = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8810"}),
+        body={
+            "claim": worker_claim,
+            "stage_id": "prepare",
+            "round_no": 1,
+            "input_digest": claimed["instruction"]["input_digest"],
+        },
+    )
+    assert dup_prepare.status == 200
+    dup_prepare_doc = dup_prepare.json()
+    _assert_orch_worker_begin_stage_response(dup_prepare_doc, stage_type="prepare_environment")
+    assert dup_prepare_doc["outcome"] == "already_completed"
+    assert dup_prepare_doc["already_completed"] is True
+    assert dup_prepare_doc["stage_record_id"] == stage_rec_id
+    assert dup_prepare_doc["prior_outcome"] == {"prepared": True}
+    assert dup_prepare_doc["prior_outcome_kind"] == "success"
+    assert dup_prepare_doc["next"]["stage_id"] == "implement"
+
+    # B2 (agent_step fail-closed): Missing or malformed runtime_token_secret is rejected before stage creation
+    next_inst = result_doc["next"]
+    missing_secret_res = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8811"}),
+        body={
+            "claim": worker_claim,
+            "stage_id": next_inst["stage_id"],
+            "round_no": next_inst["round_no"],
+            "input_digest": next_inst["input_digest"],
+        },
+    )
+    assert missing_secret_res.status == 403
+    assert missing_secret_res.json()["code"] == "FORBIDDEN"
+
+    bad_secret_res = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8812"}),
+        body={
+            "claim": worker_claim,
+            "stage_id": next_inst["stage_id"],
+            "round_no": next_inst["round_no"],
+            "input_digest": next_inst["input_digest"],
+            "runtime_token_secret": "not-a-valid-secret",
+        },
+    )
+    assert bad_secret_res.status == 422
+    assert bad_secret_res.json()["code"] == "SCHEMA_INVALID"
+
+    # B2 (agent_step): Begin implement with orch-worker runtime_token_secret -> ready + BeginStageStep
+    agent_runtime_secret = _make_orch_worker_runtime_secret(77)
+    impl_idem_key = "129f58d0-d040-485b-88cc-445cd75e8813"
+    impl_body = {
+        "claim": worker_claim,
+        "stage_id": next_inst["stage_id"],
+        "round_no": next_inst["round_no"],
+        "input_digest": next_inst["input_digest"],
+        "runtime_token_secret": agent_runtime_secret,
+    }
+    begin_impl = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages",
+        headers=_auth(env.worker_token, {"Idempotency-Key": impl_idem_key}),
+        body=impl_body,
+    )
+    assert begin_impl.status == 201
+    impl_doc = begin_impl.json()
+    _assert_orch_worker_begin_stage_response(impl_doc, stage_type="agent_step")
+    assert impl_doc["outcome"] == "ready"
+    assert impl_doc["already_completed"] is False
+    impl_step = impl_doc["step"]
+    assert impl_step["role"] == "executor"
+    impl_step_id = impl_step["step_id"]
+    impl_manifest_id = impl_step["context"]["manifest_id"]
+
+    # Verify Phase-A context manifest is persisted, fenced, and accepted by Phase-C finalize endpoint
+    from planner.kernel.ids import ContextManifestId
+    from planner.modules.context.public import canonical_json_digest as ctx_canonical_digest
+    from planner.modules.context.public import get_context_manifest, sha256_text
+
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        stored_manifest = get_context_manifest(uow, ContextManifestId(UUID(impl_manifest_id)))
+        assert stored_manifest.workspace_id == env.workspace_id
+        assert stored_manifest.project_id == env.project_id
+        assert stored_manifest.run_id == env.run_id
+        assert stored_manifest.task_id == p12_id
+        assert stored_manifest.attempt_id == AttemptId(UUID(claimed["attempt_id"]))
+        assert stored_manifest.draft_digest == impl_step["context"]["draft"]["draft_digest"]
+
+    impl_draft = impl_step["context"]["draft"]
+    impl_blocks = impl_draft["blocks"]
+    core_tokens = sum(int(b["tokens_estimate"]) for b in impl_blocks if b["budget_class"] == "core")
+    task_tokens = sum(int(b["tokens_estimate"]) for b in impl_blocks if b["budget_class"] == "task")
+    impl_prompt_digest = sha256_text("rendered implement prompt")
+    impl_selection = {
+        "included": [[f"d:{b['ordinal']}", idx] for idx, b in enumerate(impl_blocks)],
+        "excluded": [],
+        "class_usage": {"core": core_tokens, "task": task_tokens, "supporting": 0, "retrieval": 0},
+        "total_tokens": core_tokens + task_tokens,
+        "task_digest": ctx_canonical_digest(
+            [[b["block_type"], b["source_ref"], b["content_digest"]] for b in impl_blocks]
+        ),
+        "mode": "full",
+    }
+    impl_finalize = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/context-manifests/{impl_manifest_id}/finalize",
+        headers=_auth(env.worker_token),
+        body={
+            "claim": worker_claim,
+            "manifest_id": impl_manifest_id,
+            "draft_digest": impl_draft["draft_digest"],
+            "host_blocks": [],
+            "host_facts": {
+                "deps": [],
+                "work_paths_count": 0,
+                "work_paths_truncated": False,
+                "work_paths": [],
+            },
+            "selection": impl_selection,
+            "rendered_prompt_digest": impl_prompt_digest,
+            "estimator_id": impl_step["context"]["estimator_id"],
+            "runtime_self_loaded": [],
+            "prompt_file_version_id": str(env.app.ids.new_id()),
+        },
+    )
+    assert impl_finalize.status == 200
+    impl_fin_doc = impl_finalize.json()
+    assert impl_fin_doc["manifest_id"] == impl_manifest_id
+    assert impl_fin_doc["state"] == "final"
+    assert impl_fin_doc["prompt_digest"] == impl_prompt_digest
+    assert impl_fin_doc["total_tokens_estimate"] == core_tokens + task_tokens
+
+    # Replay on BeginStage agent_step returns exact same step/manifest; diff body -> 409
+    begin_impl_replay = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages",
+        headers=_auth(env.worker_token, {"Idempotency-Key": impl_idem_key}),
+        body=impl_body,
+    )
+    assert begin_impl_replay.status == 201
+    assert begin_impl_replay.headers.get("idempotency-replayed") == "true"
+    assert begin_impl_replay.json() == impl_doc
+
+    begin_impl_reuse_diff = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages",
+        headers=_auth(env.worker_token, {"Idempotency-Key": impl_idem_key}),
+        body={**impl_body, "round_no": 2},
+    )
+    assert begin_impl_reuse_diff.status == 409
+    assert begin_impl_reuse_diff.json()["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+    # Step-scoped orch-worker runtime_token_secret authenticates on Stage MCP with matching X-Orch-Step-Id,
+    # fails 403 on mismatched step_id, and fails 403 on worker claim
+    p12_mcp_headers = {
+        "X-Orch-Fencing-Token": str(claimed["fencing_token"]),
+        "X-Orch-Attempt-Id": claimed["attempt_id"],
+        "X-Orch-Worker-Id": str(env.worker_id),
+        "X-Orch-Stage-Record-Id": impl_doc["stage_record_id"],
+        "X-Orch-Step-Id": impl_step_id,
+    }
+    p12_mcp_init = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/mcp",
+        headers=_auth(agent_runtime_secret, p12_mcp_headers),
+        body={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+    )
+    assert p12_mcp_init.status == 200
+    assert "result" in p12_mcp_init.json()
+
+    p12_mcp_wrong_step = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/mcp",
+        headers=_auth(agent_runtime_secret, {**p12_mcp_headers, "X-Orch-Step-Id": str(env.app.ids.new_id())}),
+        body={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+    )
+    assert p12_mcp_wrong_step.status == 403
+
+    p12_secret_claim = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(agent_runtime_secret),
+        body=claim_dto,
+    )
+    assert p12_secret_claim.status == 403
 
     # M4 (case 1): Claim P1.3, then release BEFORE starting a stage -> task returns to READY with new epoch
     claim_p13 = _req(

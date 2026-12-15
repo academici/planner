@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hmac
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from types import MappingProxyType
 from uuid import UUID
+from zlib import crc32
 
 from planner.adapters.memory.core.state import MemoryBackendState
 from planner.adapters.memory.uow import InMemoryBackend, MemoryRepoFactories
@@ -35,7 +38,7 @@ from planner.kernel.ports_uow import RequestMeta, Surface, UnitOfWorkFactory
 from planner.kernel.scopes import ScopeKind, ScopeRegistry
 from planner.modules.access.domain.roles import KNOWN_PERMISSIONS
 from planner.modules.access.ports import TokenPepperSource
-from planner.modules.access.public import RbacAuthorizer, authenticate_token
+from planner.modules.access.public import RbacAuthorizer, TokenSecret, authenticate_token
 from planner.platform.config.bootstrap import WebAuthConfig
 from planner.platform.config.loader import ConfigLoader
 from planner.platform.config.registry import SettingsRegistry
@@ -57,6 +60,25 @@ __all__ = [
 _DEFAULT_INSTANCE_ID = UUID("01900000-0000-7000-8000-000000000001")
 _DEFAULT_PEPPER = b"planner-default-dev-pepper-32bytes!"
 _IDEMPOTENCY_TTL = timedelta(hours=24)
+_ORCH_WORKER_SECRET_RE = re.compile(r"skm_((?:live_)?[a-z2-7]{8})_([A-Za-z0-9_-]{43})(?:_([0-9a-f]{8}))?")
+
+
+def _normalize_orch_worker_secret(secret: str) -> str:
+    """Map validated ``orch-worker`` ``skm_*`` step secrets to canonical ``planner_*`` wire form."""
+    match = _ORCH_WORKER_SECRET_RE.fullmatch(secret)
+    if match is None:
+        return secret
+    prefix, random, checksum = match.group(1), match.group(2), match.group(3)
+    if prefix.startswith("live_"):
+        if checksum is None:
+            return secret
+        body = f"skm_{prefix}_{random}"
+        expected = f"{crc32(body.encode('ascii')) & 0xFFFFFFFF:08x}"
+        if not hmac.compare_digest(checksum, expected):
+            return secret
+    elif checksum is not None:
+        return secret
+    return str(TokenSecret(prefix=prefix, random=random))
 
 
 class StaticTokenPepper:
@@ -77,9 +99,10 @@ def token_authenticator(
     """Authenticate a Bearer secret in a short read-only unit of work."""
 
     def _authenticate(secret: str) -> Actor:
+        normalized = _normalize_orch_worker_secret(secret)
         meta = RequestMeta("api-token-auth", Surface.API, None, clock.now())
         with uow_factory(meta, readonly=True) as uow:
-            return authenticate_token(uow, secret, pepper=pepper_source.pepper(), now=clock.now())
+            return authenticate_token(uow, normalized, pepper=pepper_source.pepper(), now=clock.now())
 
     return _authenticate
 
