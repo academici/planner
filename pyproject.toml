@@ -29,6 +29,9 @@ dependencies = [
   "httpx>=0.27,<1",
 ]
 
+[project.scripts]
+planner = "planner.entrypoints.cli.main:console_main"
+
 [project.entry-points."planner.plugins"]
 # Built-in adapters are wired in bootstrap; third-party control-plane plugins register here.
 
