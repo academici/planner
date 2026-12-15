@@ -6010,6 +6010,204 @@ def test_r4_b2_output_same_attempt_handoff_preserves_digest() -> None:
         uow.commit()
 
 
+def _run_review_expiry_timing_case(
+    *,
+    timing: str,
+    seed: int,
+    ws_id: WorkspaceId,
+    proj_id: ProjectId,
+    actor_id: PrincipalId,
+    worker_id: WorkerId,
+    worker2_id: WorkerId,
+    host_id: HostId,
+    tree: str,
+) -> None:
+    case_clock = FakeClock(datetime(2026, 12, 16, 2, 15, tzinfo=UTC))
+    case_ids = SeqIds(seed)
+    exp_backend = _make_backend(case_clock, case_ids)
+    with exp_backend.uow(_meta(case_clock, 1)) as uow:
+        rr_exp, _, _, rts_exp = request_review(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=ReviewRequestInput(
+                request_id=f"r5-b2-rev-exp-{timing}",
+                title=f"Expired review record ({timing})",
+                target=ReviewTarget(repository="repo", working_tree=True, tree_digest=tree),
+            ),
+            created_by=actor_id,
+            ids=case_ids,
+            now=case_clock.now(),
+        )
+        ra_e1, _, _, _ = claim_assignment(
+            uow,
+            run_id=rr_exp.id,
+            task_id=rts_exp[0].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=case_ids,
+            now=case_clock.now(),
+        )
+        _r4_drive_stage(uow, ra_e1, ids=case_ids, clock=case_clock)
+        if timing == "first":
+            rev1 = record_review_verdict(
+                uow,
+                run_id=rr_exp.id,
+                task_id=rts_exp[0].id,
+                profile="reviewer",
+                verdict=ReviewVerdict.GREEN,
+                tree_digest=tree,
+                open_blockers=0,
+                summary="Attempt 1 review",
+                ids=case_ids,
+                now=case_clock.now(),
+            )
+            assert rev1.attempt_id == ra_e1.attempt_id
+        uow.commit()
+
+    case_clock.advance(301)
+    with exp_backend.uow(_meta(case_clock, 2)) as uow:
+        assert expire_leases(uow, now=case_clock.now()) == 1
+        uow.commit()
+
+    between_rev_recorded_at: datetime | None = None
+    if timing.startswith("between"):
+        with exp_backend.uow(_meta(case_clock, 3)) as uow:
+            assert uow.repo(RunTaskRepository).get(ra_e1.task_id).current_attempt_id is None
+            unattached_rev = record_review_verdict(
+                uow,
+                run_id=rr_exp.id,
+                task_id=rts_exp[0].id,
+                profile="reviewer",
+                verdict=ReviewVerdict.GREEN,
+                tree_digest=tree,
+                open_blockers=0,
+                summary="Between-attempt unattached review",
+                ids=case_ids,
+                now=case_clock.now(),
+            )
+            assert unattached_rev.attempt_id is None
+            between_rev_recorded_at = unattached_rev.recorded_at
+            # Standalone review_gate can still evaluate unattached reviews outside an attempt
+            assert (
+                check_review_gate(uow, run_id=rr_exp.id, current_tree_digest=tree).verdict
+                is HookVerdict.ALLOW
+            )
+            uow.commit()
+
+    if timing == "between+1s":
+        case_clock.advance(1)
+
+    with exp_backend.uow(_meta(case_clock, 4)) as uow:
+        ra_e2, _, att_e2, _ = claim_assignment(
+            uow,
+            run_id=rr_exp.id,
+            task_id=rts_exp[0].id,
+            worker_id=worker2_id,
+            host_id=host_id,
+            ids=case_ids,
+            now=case_clock.now(),
+        )
+        assert att_e2.id != ra_e1.attempt_id
+        if timing == "between":
+            assert between_rev_recorded_at == att_e2.started_at
+        _r4_drive_stage(uow, ra_e2, ids=case_ids, clock=case_clock)
+        if timing == "second":
+            rev2 = record_review_verdict(
+                uow,
+                run_id=rr_exp.id,
+                task_id=rts_exp[0].id,
+                profile="reviewer",
+                verdict=ReviewVerdict.GREEN,
+                tree_digest=tree,
+                open_blockers=0,
+                summary="Attempt 2 review",
+                ids=case_ids,
+                now=case_clock.now(),
+            )
+            assert rev2.attempt_id == ra_e2.attempt_id
+        _r4_drive_stage(uow, ra_e2, ids=case_ids, clock=case_clock, result_payload={"verdict": "green"})
+        uow.commit()
+
+    with exp_backend.uow(_meta(case_clock, 5)) as uow:
+        att = uow.repo(AttemptRepository).get(ra_e2.attempt_id)
+        assert att.output_digest is None
+        dec_re2, _, t_re2 = advance_task(
+            uow, run_id=rr_exp.id, task_id=rts_exp[0].id, ids=case_ids, now=case_clock.now()
+        )
+        if timing == "second":
+            assert dec_re2.action == "accept"
+            assert "REVIEW_REPORT" in dec_re2.reason_codes
+            assert t_re2.status is TaskStatus.ACCEPTED
+        else:
+            assert dec_re2.action == "escalate"
+            assert "OUTPUT_MISSING" in dec_re2.reason_codes
+            assert t_re2.status is TaskStatus.AWAITING_DECISION
+        uow.commit()
+
+
+def _assert_pre_claim_unattached_review_rejected(
+    *,
+    ws_id: WorkspaceId,
+    proj_id: ProjectId,
+    actor_id: PrincipalId,
+    worker_id: WorkerId,
+    host_id: HostId,
+    tree: str,
+) -> None:
+    pre_clock = FakeClock(datetime(2026, 12, 16, 2, 25, tzinfo=UTC))
+    pre_ids = SeqIds(4900)
+    pre_backend = _make_backend(pre_clock, pre_ids)
+    with pre_backend.uow(_meta(pre_clock, 1)) as uow:
+        rr_pre, _, _, rts_pre = request_review(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=ReviewRequestInput(
+                request_id="r5-b2-rev-pre-claim",
+                title="Pre-claim unattached review",
+                target=ReviewTarget(repository="repo", working_tree=True, tree_digest=tree),
+            ),
+            created_by=actor_id,
+            ids=pre_ids,
+            now=pre_clock.now(),
+        )
+        pre_rev = record_review_verdict(
+            uow,
+            run_id=rr_pre.id,
+            task_id=rts_pre[0].id,
+            profile="reviewer",
+            verdict=ReviewVerdict.GREEN,
+            tree_digest=tree,
+            open_blockers=0,
+            summary="Pre-claim unattached review",
+            ids=pre_ids,
+            now=pre_clock.now(),
+        )
+        assert pre_rev.attempt_id is None
+        ra_pre, _, att_pre, _ = claim_assignment(
+            uow,
+            run_id=rr_pre.id,
+            task_id=rts_pre[0].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=pre_ids,
+            now=pre_clock.now(),
+        )
+        assert pre_rev.recorded_at == att_pre.started_at
+        _r4_drive_stage(uow, ra_pre, ids=pre_ids, clock=pre_clock)
+        _r4_drive_stage(uow, ra_pre, ids=pre_ids, clock=pre_clock, result_payload={"verdict": "green"})
+        dec_pre, _, t_pre = advance_task(
+            uow, run_id=rr_pre.id, task_id=rts_pre[0].id, ids=pre_ids, now=pre_clock.now()
+        )
+        assert dec_pre.action == "escalate"
+        assert "OUTPUT_MISSING" in dec_pre.reason_codes
+        assert t_pre.status is TaskStatus.AWAITING_DECISION
+        uow.commit()
+
+
 def test_r4_b2_output_review_invalid_and_verdict_spoof() -> None:
     """R4 B2-output: result_invalid digest & expired ReviewRecord ignored; verdict_green spoof rejected."""
     clock = FakeClock(datetime(2026, 12, 16, 2, 15, tzinfo=UTC))
@@ -6132,69 +6330,32 @@ def test_r4_b2_output_review_invalid_and_verdict_spoof() -> None:
         assert uow.repo(AttemptRepository).get(ra_spoof.attempt_id).output_digest is None
         uow.commit()
 
-    # 3. Expired ReviewRecord from Attempt #1 does not satisfy Attempt #2 in REVIEW_REQUEST
-    exp_backend = _make_backend(clock, ids)
-    with exp_backend.uow(_meta(clock, 3)) as uow:
-        rr_exp, _, _, rts_exp = request_review(
-            uow,
-            workspace_id=ws_id,
-            project_id=proj_id,
-            scope_id=ScopeId(proj_id),
-            request=ReviewRequestInput(
-                request_id="r4-b2-rev-exp-record",
-                title="Expired review record",
-                target=ReviewTarget(repository="repo", working_tree=True, tree_digest=tree),
-            ),
-            created_by=actor_id,
-            ids=ids,
-            now=clock.now(),
-        )
-        ra_e1, _, _, _ = claim_assignment(
-            uow,
-            run_id=rr_exp.id,
-            task_id=rts_exp[0].id,
+    # 3. ReviewRecord attempt-binding isolation across lease expiry and unattached between-attempt reviews
+    #    (R4/R5 B2-output: none, first, between [same timestamp], between+1s must escalate OUTPUT_MISSING;
+    #     only a ReviewRecord explicitly bound to Attempt #2 accepts, while unattached reviews stay usable
+    #     by standalone review_gate.)
+    for idx, timing in enumerate(("none", "first", "between", "between+1s", "second"), start=1):
+        _run_review_expiry_timing_case(
+            timing=timing,
+            seed=4100 + idx * 100,
+            ws_id=ws_id,
+            proj_id=proj_id,
+            actor_id=actor_id,
             worker_id=worker_id,
+            worker2_id=worker2_id,
             host_id=host_id,
-            ids=ids,
-            now=clock.now(),
+            tree=tree,
         )
-        _r4_drive_stage(uow, ra_e1, ids=ids, clock=clock)
-        record_review_verdict(
-            uow,
-            run_id=rr_exp.id,
-            task_id=rts_exp[0].id,
-            profile="reviewer",
-            verdict=ReviewVerdict.GREEN,
-            tree_digest=tree,
-            open_blockers=0,
-            summary="Attempt 1 review",
-            ids=ids,
-            now=clock.now(),
-        )
-        uow.commit()
-    clock.advance(301)
-    with exp_backend.uow(_meta(clock, 4)) as uow:
-        assert expire_leases(uow, now=clock.now()) == 1
-        uow.commit()
-    with exp_backend.uow(_meta(clock, 5)) as uow:
-        ra_e2, _, _, _ = claim_assignment(
-            uow,
-            run_id=rr_exp.id,
-            task_id=rts_exp[0].id,
-            worker_id=worker2_id,
-            host_id=host_id,
-            ids=ids,
-            now=clock.now(),
-        )
-        _r4_drive_stage(uow, ra_e2, ids=ids, clock=clock)
-        _r4_drive_stage(uow, ra_e2, ids=ids, clock=clock, result_payload={"verdict": "green"})
-        dec_re2, _, t_re2 = advance_task(
-            uow, run_id=rr_exp.id, task_id=rts_exp[0].id, ids=ids, now=clock.now()
-        )
-        assert dec_re2.action == "escalate"
-        assert "OUTPUT_MISSING" in dec_re2.reason_codes
-        assert t_re2.status is TaskStatus.AWAITING_DECISION
-        uow.commit()
+
+    # 4. Pre-claim unattached review at identical timestamp cannot confirm empty Attempt #1
+    _assert_pre_claim_unattached_review_rejected(
+        ws_id=ws_id,
+        proj_id=proj_id,
+        actor_id=actor_id,
+        worker_id=worker_id,
+        host_id=host_id,
+        tree=tree,
+    )
 
 
 def test_r4_m6_exact_criterion_id_binding_no_substring_match() -> None:

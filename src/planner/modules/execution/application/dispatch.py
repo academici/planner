@@ -451,13 +451,13 @@ def _validate_stage_decision(
             f"latest orch-py decision action is {latest.action!r}, not 'run_stage'",
             details={"decision_id": str(latest.id), "action": latest.action},
         )
-    if latest.attempt_id is not None and latest.attempt_id != assignment.attempt_id:
+    if latest.attempt_id != assignment.attempt_id:
         raise Conflict(
             ErrorCode.VERSION_CONFLICT,
             "orch-py decision does not belong to the active attempt",
             details={
                 "decision_id": str(latest.id),
-                "decision_attempt_id": str(latest.attempt_id),
+                "decision_attempt_id": None if latest.attempt_id is None else str(latest.attempt_id),
                 "assignment_attempt_id": str(assignment.attempt_id),
             },
         )
@@ -1188,27 +1188,21 @@ def _build_orch_task_state(
 
     review_records = uow.repo(ReviewRepository).list_for_task(task.id)
     attempt_reviews = (
+        [] if attempt is None else [rev for rev in review_records if rev.attempt_id == attempt.id]
+    )
+    reviews_wire = (
         []
         if attempt is None
         else [
-            rev
-            for rev in review_records
-            if (
-                rev.attempt_id == attempt.id
-                if rev.attempt_id is not None
-                else rev.recorded_at >= attempt.started_at
-            )
+            {
+                "id": str(rev.id),
+                "output_id": str(attempt.id),
+                "round_no": idx,
+                "verdict": rev.verdict.value,
+            }
+            for idx, rev in enumerate(attempt_reviews, start=1)
         ]
     )
-    reviews_wire = [
-        {
-            "id": str(rev.id),
-            "output_id": str(attempt.id) if attempt is not None else str(task.id),
-            "round_no": idx,
-            "verdict": rev.verdict.value,
-        }
-        for idx, rev in enumerate(attempt_reviews, start=1)
-    ]
 
     has_valid_stage_output = (
         attempt is not None
