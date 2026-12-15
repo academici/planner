@@ -23,6 +23,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import zipfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -178,7 +179,13 @@ class OrchCompatibilityReport:
 
         if self.effective_mode == "isolated":
             compat_level: Literal["ok", "warn", "error"] = "ok"
-            if ext_ver is not None:
+            if self.matrix_case == "cli_only":
+                ext_path = self.external_cli.path if self.external_cli else ""
+                compat_detail = (
+                    f"case=cli_only; external_cli={ext_ver} ({ext_path}, active); "
+                    f"isolated_wheel={self.active_wheel_version or 'unknown'} (active in planner env)"
+                )
+            elif ext_ver is not None:
                 compat_detail = (
                     f"case={self.matrix_case}; external_orch={ext_ver or 'unknown'} "
                     f"(incompatible, preserved untouched); "
@@ -385,22 +392,59 @@ def _dist_metadata_version(site_dir: Path) -> str | None:
     return None
 
 
-def _probe_wheel_in_dir(site_dir: Path) -> OrchWheelInfo | None:
+def _wheel_requires_native_ext(site_dir: Path) -> bool:
+    if not site_dir.is_dir():
+        return False
+    for child in sorted(site_dir.iterdir()):
+        if (
+            child.is_dir()
+            and child.name.endswith(".dist-info")
+            and child.name.startswith(_DIST_NAME_PREFIXES)
+        ):
+            wheel_file = child / "WHEEL"
+            if wheel_file.is_file():
+                try:
+                    for line in wheel_file.read_text(encoding="utf-8").splitlines():
+                        if line.lower().startswith("root-is-purelib:"):
+                            return line.split(":", 1)[1].strip().lower() == "false"
+                except (OSError, UnicodeError):
+                    continue
+    return False
+
+
+def _has_native_extension(pkg_dir: Path) -> bool:
+    if (pkg_dir / "_orch.py").is_file():
+        return True
+    return any(pkg_dir.glob("_orch*.so")) or any(pkg_dir.glob("_orch*.pyd"))
+
+
+def _probe_wheel_in_dir(
+    site_dir: Path,
+    *,
+    fallback_version: str | None = None,
+) -> OrchWheelInfo | None:
     pkg_dir = site_dir / "orch_native"
     init_py = pkg_dir / "__init__.py"
     if not init_py.is_file():
         return None
     symbols, inline_version, contract_version = _extract_module_symbols(init_py)
-    version_str = _dist_metadata_version(site_dir) or inline_version
+    version_str = _dist_metadata_version(site_dir) or inline_version or fallback_version
     missing = tuple(sym for sym in REQUIRED_NATIVE_SYMBOLS if sym not in symbols)
     parsed = parse_semver(version_str)
     normalized_ver = f"{parsed[0]}.{parsed[1]}.{parsed[2]}" if parsed is not None else version_str
     contract_ok = contract_version in (None, ORCH_CONTRACT_VERSION)
+    native_ok = not _wheel_requires_native_ext(site_dir) or _has_native_extension(pkg_dir)
     compatible = (
-        not missing and contract_ok and normalized_ver is not None and is_version_compatible(normalized_ver)
+        not missing
+        and contract_ok
+        and native_ok
+        and normalized_ver is not None
+        and is_version_compatible(normalized_ver)
     )
     if missing:
         reason = f"missing_symbols:{','.join(missing)}"
+    elif not native_ok:
+        reason = "missing_native_extension"
     elif not contract_ok:
         reason = f"contract_mismatch:{contract_version}"
     elif normalized_ver is None:
@@ -419,27 +463,44 @@ def _probe_wheel_in_dir(site_dir: Path) -> OrchWheelInfo | None:
     )
 
 
+def _metadata_version_from_importlib(exclude_root: Path) -> str | None:
+    try:
+        dist = importlib.metadata.distribution("academici-orch")
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    try:
+        dist_root = Path(str(dist.locate_file("")))
+        if _is_relative_to(dist_root, exclude_root):
+            return None
+    except (OSError, TypeError, ValueError):
+        pass
+    return dist.version
+
+
 def _probe_environment_wheel(
     python_path: Sequence[Path | str] | None,
     *,
     exclude_root: Path,
 ) -> OrchWheelInfo | None:
     if python_path is not None:
-        for entry in python_path:
-            folder = Path(entry).expanduser()
-            if _is_relative_to(folder, exclude_root):
-                continue
-            if (info := _probe_wheel_in_dir(folder)) is not None:
+        dirs = [Path(entry).expanduser() for entry in python_path]
+        dirs = [folder for folder in dirs if not _is_relative_to(folder, exclude_root)]
+        fallback_ver = next(
+            (ver for folder in dirs if (ver := _dist_metadata_version(folder)) is not None), None
+        )
+        for folder in dirs:
+            if (info := _probe_wheel_in_dir(folder, fallback_version=fallback_ver)) is not None:
                 return info
         return None
 
-    for entry in sys.path:
-        if not entry:
-            continue
-        folder = Path(entry)
-        if _is_relative_to(folder, exclude_root):
-            continue
-        if (info := _probe_wheel_in_dir(folder)) is not None:
+    sys_dirs = [Path(entry) for entry in sys.path if entry]
+    sys_dirs = [folder for folder in sys_dirs if not _is_relative_to(folder, exclude_root)]
+    fallback_ver = next(
+        (ver for folder in sys_dirs if (ver := _dist_metadata_version(folder)) is not None),
+        None,
+    ) or _metadata_version_from_importlib(exclude_root)
+    for folder in sys_dirs:
+        if (info := _probe_wheel_in_dir(folder, fallback_version=fallback_ver)) is not None:
             return info
 
     try:
@@ -535,11 +596,18 @@ def detect_orch_compatibility(
         active_wheel_version = env_wheel.version
         active_wheel_location = env_wheel.location
     elif matrix_case == "cli_only" and external_cli is not None:
-        effective_mode = "cli_only"
-        active_cli_path = external_cli.path
-        active_cli_version = external_cli.version
-        active_wheel_version = None
-        active_wheel_location = None
+        if iso_wheel is not None and iso_wheel.compatible:
+            effective_mode = "isolated"
+            active_cli_path = external_cli.path
+            active_cli_version = external_cli.version
+            active_wheel_version = iso_wheel.version
+            active_wheel_location = iso_wheel.location
+        else:
+            effective_mode = "cli_only"
+            active_cli_path = external_cli.path
+            active_cli_version = external_cli.version
+            active_wheel_version = None
+            active_wheel_location = None
     else:
         effective_mode = "unavailable"
         active_cli_path = None
@@ -581,9 +649,24 @@ def _install_cli_binary(source: Path | bytes, target: Path) -> Path:
     return target
 
 
+def _clean_existing_wheel(site_dir: Path) -> None:
+    target_pkg = site_dir / "orch_native"
+    if target_pkg.exists():
+        shutil.rmtree(target_pkg)
+    if site_dir.is_dir():
+        for item in site_dir.iterdir():
+            if (
+                item.is_dir()
+                and item.name.endswith(".dist-info")
+                and item.name.startswith(_DIST_NAME_PREFIXES)
+            ):
+                shutil.rmtree(item)
+
+
 def _install_wheel(source: Path, site_dir: Path) -> Path:
     site_dir.mkdir(parents=True, exist_ok=True)
     if source.is_file() and source.suffix == ".whl":
+        _clean_existing_wheel(site_dir)
         with zipfile.ZipFile(source) as archive:
             for member in archive.infolist():
                 if member.is_dir():
@@ -593,10 +676,8 @@ def _install_wheel(source: Path, site_dir: Path) -> Path:
                 atomic_write(dest, archive.read(member.filename))
         return site_dir
     if source.is_dir() and (source / "orch_native").is_dir():
-        target_pkg = site_dir / "orch_native"
-        if target_pkg.exists():
-            shutil.rmtree(target_pkg)
-        shutil.copytree(source / "orch_native", target_pkg)
+        _clean_existing_wheel(site_dir)
+        shutil.copytree(source / "orch_native", site_dir / "orch_native")
         for item in source.iterdir():
             is_orch_dist = (
                 item.is_dir()
@@ -604,10 +685,7 @@ def _install_wheel(source: Path, site_dir: Path) -> Path:
                 and item.name.startswith(_DIST_NAME_PREFIXES)
             )
             if is_orch_dist:
-                dest_info = site_dir / item.name
-                if dest_info.exists():
-                    shutil.rmtree(dest_info)
-                shutil.copytree(item, dest_info)
+                shutil.copytree(item, site_dir / item.name)
         return site_dir
     raise ValidationFailed(
         ErrorCode.CONFIG_INVALID,
@@ -616,7 +694,78 @@ def _install_wheel(source: Path, site_dir: Path) -> Path:
     )
 
 
-def ensure_orch(  # noqa: PLR0913, PLR0912 -- explicit matrix installer without implicit globals
+def _validate_staged_bundle(
+    artifact: OrchArtifactBundle,
+    *,
+    matrix_case: MatrixCase,
+    env: Mapping[str, str],
+) -> None:
+    """Validate actual CLI binary and wheel artifacts in a staging dir before mutating targets."""
+    expected_semver = parse_semver(artifact.version)
+    if expected_semver is None or not is_version_compatible(artifact.version):
+        raise ValidationFailed(
+            ErrorCode.CONFIG_INVALID,
+            f"Candidate orch version {artifact.version!r} is incompatible with {ORCH_COMPATIBLE_SPEC}",
+            details={"version": artifact.version, "required_spec": ORCH_COMPATIBLE_SPEC},
+        )
+    expected_ver = f"{expected_semver[0]}.{expected_semver[1]}.{expected_semver[2]}"
+
+    if matrix_case == "cli_only":
+        if artifact.wheel_source is None:
+            raise ValidationFailed(ErrorCode.CONFIG_INVALID, "Wheel artifact is required for cli_only case")
+    elif matrix_case == "incompatible":
+        if artifact.cli_binary is None or artifact.wheel_source is None:
+            raise ValidationFailed(
+                ErrorCode.CONFIG_INVALID, "Both CLI binary and wheel are required for isolated mode"
+            )
+    elif matrix_case == "missing" and (artifact.cli_binary is None or artifact.wheel_source is None):
+        raise ValidationFailed(
+            ErrorCode.CONFIG_INVALID, "Both CLI binary and wheel are required when orch is missing"
+        )
+
+    with tempfile.TemporaryDirectory(prefix="planner-orch-stage-") as tmp:
+        stage = Path(tmp)
+        if artifact.cli_binary is not None:
+            staged_cli = _install_cli_binary(artifact.cli_binary, stage / "bin" / "orch")
+            cli_info = _probe_cli_binary(staged_cli, env=env)
+            if not cli_info.compatible or parse_semver(cli_info.version) != expected_semver:
+                raise ValidationFailed(
+                    ErrorCode.CONFIG_INVALID,
+                    f"Candidate orch CLI binary failed compatibility validation ({cli_info.reason})",
+                    details={
+                        "expected_version": expected_ver,
+                        "actual_version": cli_info.version,
+                        "reason": cli_info.reason,
+                    },
+                )
+        if artifact.wheel_source is not None:
+            try:
+                staged_site = _install_wheel(artifact.wheel_source, stage / "site-packages")
+            except (zipfile.BadZipFile, OSError) as exc:
+                raise ValidationFailed(
+                    ErrorCode.CONFIG_INVALID,
+                    "Candidate orch wheel archive is unreadable",
+                    details={"path": str(artifact.wheel_source)},
+                ) from exc
+            wheel_info = _probe_wheel_in_dir(staged_site)
+            if (
+                wheel_info is None
+                or not wheel_info.compatible
+                or parse_semver(wheel_info.version) != expected_semver
+            ):
+                raise ValidationFailed(
+                    ErrorCode.CONFIG_INVALID,
+                    "Candidate orch_native wheel failed compatibility validation",
+                    details={
+                        "expected_version": expected_ver,
+                        "actual_version": wheel_info.version if wheel_info else None,
+                        "reason": wheel_info.reason if wheel_info else "missing_orch_native",
+                        "missing_symbols": list(wheel_info.missing_symbols) if wheel_info else [],
+                    },
+                )
+
+
+def ensure_orch(  # noqa: PLR0913 -- explicit matrix installer without implicit globals
     *,
     state_dir: Path | None = None,
     path_env: str | None = None,
@@ -639,6 +788,9 @@ def ensure_orch(  # noqa: PLR0913, PLR0912 -- explicit matrix installer without 
         state_dir=resolved_state, path_env=path_env, python_path=python_path, env=effective_env
     )
 
+    if bundle is not None:
+        _validate_staged_bundle(bundle, matrix_case=before.matrix_case, env=effective_env)
+
     if before.matrix_case == "compatible":
         return OrchInstallResult(
             action="reused",
@@ -648,11 +800,11 @@ def ensure_orch(  # noqa: PLR0913, PLR0912 -- explicit matrix installer without 
             external_cli_untouched=True,
             network_used=False,
         )
-    if before.effective_mode == "isolated" and before.matrix_case == "incompatible":
+    if before.effective_mode == "isolated" and bundle is None:
         return OrchInstallResult(
-            action="isolated",
+            action="isolated" if before.matrix_case == "incompatible" else "reused",
             report=before,
-            installed_cli_path=before.active_cli_path,
+            installed_cli_path=before.active_cli_path if before.isolated_cli is not None else None,
             installed_wheel_dir=(
                 before.isolated_wheel.location.parent
                 if before.isolated_wheel and before.isolated_wheel.location
@@ -676,13 +828,7 @@ def ensure_orch(  # noqa: PLR0913, PLR0912 -- explicit matrix installer without 
             )
         artifact = fetcher()
         network_used = True
-
-    if not is_version_compatible(artifact.version):
-        raise ValidationFailed(
-            ErrorCode.CONFIG_INVALID,
-            f"Candidate orch version {artifact.version!r} is incompatible with {ORCH_COMPATIBLE_SPEC}",
-            details={"version": artifact.version, "required_spec": ORCH_COMPATIBLE_SPEC},
-        )
+        _validate_staged_bundle(artifact, matrix_case=before.matrix_case, env=effective_env)
 
     installed_cli: Path | None = None
     installed_wheel: Path | None = None
@@ -690,27 +836,24 @@ def ensure_orch(  # noqa: PLR0913, PLR0912 -- explicit matrix installer without 
     updated_path_env = path_env
 
     if before.matrix_case == "cli_only":
-        if artifact.wheel_source is None:
-            raise ValidationFailed(ErrorCode.CONFIG_INVALID, "Wheel artifact is required for cli_only case")
+        assert artifact.wheel_source is not None  # noqa: S101 -- validated in _validate_staged_bundle
         target_site = python_site_dir if python_site_dir is not None else _isolated_site_dir(resolved_state)
         installed_wheel = _install_wheel(artifact.wheel_source, target_site)
         if updated_python_path is not None and target_site not in updated_python_path:
             updated_python_path.insert(0, target_site)
+        if python_site_dir is None:
+            _write_isolated_manifest(resolved_state, before, artifact)
         action: Literal["reused", "installed", "installed_wheel_only", "isolated"] = "installed_wheel_only"
     elif before.matrix_case == "incompatible":
-        if artifact.cli_binary is None or artifact.wheel_source is None:
-            raise ValidationFailed(
-                ErrorCode.CONFIG_INVALID, "Both CLI binary and wheel are required for isolated mode"
-            )
+        assert artifact.cli_binary is not None  # noqa: S101
+        assert artifact.wheel_source is not None  # noqa: S101
         installed_cli = _install_cli_binary(artifact.cli_binary, _isolated_bin_dir(resolved_state) / "orch")
         installed_wheel = _install_wheel(artifact.wheel_source, _isolated_site_dir(resolved_state))
         _write_isolated_manifest(resolved_state, before, artifact)
         action = "isolated"
     else:  # missing
-        if artifact.cli_binary is None or artifact.wheel_source is None:
-            raise ValidationFailed(
-                ErrorCode.CONFIG_INVALID, "Both CLI binary and wheel are required when orch is missing"
-            )
+        assert artifact.cli_binary is not None  # noqa: S101
+        assert artifact.wheel_source is not None  # noqa: S101
         target_bin = (bin_dir if bin_dir is not None else _isolated_bin_dir(resolved_state)) / "orch"
         target_site = python_site_dir if python_site_dir is not None else _isolated_site_dir(resolved_state)
         installed_cli = _install_cli_binary(artifact.cli_binary, target_bin)
@@ -759,10 +902,16 @@ def _write_isolated_manifest(
 
 
 def activate_isolated_wheel(
-    *, state_dir: Path | None = None, env: Mapping[str, str] | None = None
+    *,
+    state_dir: Path | None = None,
+    path_env: str | None = None,
+    python_path: Sequence[Path | str] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> Path | None:
     """Prepend planner's isolated ``site-packages`` onto ``sys.path`` if isolated mode is active."""
-    report = detect_orch_compatibility(state_dir=state_dir, env=env)
+    report = detect_orch_compatibility(
+        state_dir=state_dir, path_env=path_env, python_path=python_path, env=env
+    )
     if report.effective_mode == "isolated" and report.active_wheel_location is not None:
         site_dir = str(report.active_wheel_location.parent)
         if site_dir not in sys.path:

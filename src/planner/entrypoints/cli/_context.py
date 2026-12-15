@@ -16,13 +16,13 @@ from planner.kernel.errors import CapabilityUnavailable, NotFound, ValidationFai
 from planner.kernel.ids import HostId, PlanId, ProjectId, RevisionId, RunId, WorkspaceId
 from planner.kernel.scopes import ScopeKind, ScopeRef
 from planner.modules.planning.public import DraftId
-from planner.modules.workspace.public import GetProject, GetWorkspace, ListProjects, ListWorkspaces
+from planner.modules.workspace.public import ListProjects, ListWorkspaces
 from planner.platform.config.bootstrap import BootstrapConfig
 from planner.platform.config.sources.bootstrap import (
     ProfileCatalog,
     cli_state_path,
+    edit_cli_state,
     read_cli_state,
-    save_selection,
 )
 from planner.platform.logging.redaction import Redactor
 from planner.platform.system_clock import SystemClock
@@ -189,14 +189,37 @@ class CliSession:
 
     def save_context(self, *, workspace_id: str | None = None, project_id: str | None = None) -> None:
         state_file = self._state_file()
-        save_selection(state_file, name=None, directory=None)
-        from planner.platform.config.sources.bootstrap import edit_cli_state
-
         with edit_cli_state(state_file) as state:
             if workspace_id is not None:
                 state["workspace_id"] = workspace_id
             if project_id is not None:
                 state["project_id"] = project_id
+
+    def _find_workspace_by_slug(self, slug: str) -> WorkspaceId:
+        after: str | None = None
+        while True:
+            listing = cast("Any", self.client.ask(ListWorkspaces(after=after, limit=100)))
+            for item in getattr(listing, "items", ()):
+                if getattr(item, "slug", None) == slug:
+                    return WorkspaceId(item.workspace_id)
+            after = cast("str | None", getattr(listing, "next", None))
+            if not after:
+                break
+        raise NotFound(ErrorCode.NOT_FOUND, f"Workspace {slug!r} not found")
+
+    def _find_project_by_slug(self, workspace_id: WorkspaceId, slug: str) -> ProjectId:
+        after: str | None = None
+        while True:
+            listing = cast(
+                "Any", self.client.ask(ListProjects(workspace_id=workspace_id, after=after, limit=100))
+            )
+            for item in getattr(listing, "items", ()):
+                if getattr(item, "slug", None) == slug:
+                    return ProjectId(item.project_id)
+            after = cast("str | None", getattr(listing, "next", None))
+            if not after:
+                break
+        raise NotFound(ErrorCode.NOT_FOUND, f"Project {slug!r} not found")
 
     def resolve_workspace(self, text: str | None) -> WorkspaceId:
         candidate = text or self.environ.get("PLANNER_WORKSPACE")
@@ -208,8 +231,7 @@ class CliSession:
         if candidate is not None:
             if (parsed := as_uuid(candidate)) is not None:
                 return WorkspaceId(parsed)
-            ws = self.client.ask(GetWorkspace(slug=candidate))
-            return WorkspaceId(cast("Any", ws).workspace_id)
+            return self._find_workspace_by_slug(candidate)
         listing = cast("Any", self.client.ask(ListWorkspaces(limit=2)))
         items = getattr(listing, "items", ())
         if len(items) == 1:
@@ -232,14 +254,14 @@ class CliSession:
                 return ProjectId(parsed)
             if "/" in candidate:
                 ws_slug, _, proj_slug = candidate.partition("/")
-                proj = self.client.ask(GetProject(workspace_slug=ws_slug, project_slug=proj_slug))
-                return ProjectId(cast("Any", proj).project_id)
+                if not ws_slug or not proj_slug:
+                    raise ValidationFailed(
+                        ErrorCode.SCHEMA_INVALID, f"Invalid project reference {candidate!r}"
+                    )
+                ws_id = self.resolve_workspace(ws_slug)
+                return self._find_project_by_slug(ws_id, proj_slug)
             ws_id = self.resolve_workspace(None)
-            listing = cast("Any", self.client.ask(ListProjects(workspace_id=ws_id, limit=100)))
-            for item in getattr(listing, "items", ()):
-                if getattr(item, "slug", None) == candidate:
-                    return ProjectId(item.project_id)
-            raise NotFound(ErrorCode.NOT_FOUND, f"Project {candidate!r} not found")
+            return self._find_project_by_slug(ws_id, candidate)
         ws_id = self.resolve_workspace(None)
         listing = cast("Any", self.client.ask(ListProjects(workspace_id=ws_id, limit=2)))
         items = getattr(listing, "items", ())

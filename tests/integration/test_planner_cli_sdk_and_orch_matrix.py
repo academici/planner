@@ -52,6 +52,7 @@ from planner.modules.planning.domain.specification import SPECIFICATION_URN
 from planner.orch_compat import (
     REQUIRED_NATIVE_SYMBOLS,
     OrchArtifactBundle,
+    activate_isolated_wheel,
     detect_orch_compatibility,
     ensure_orch,
     remove_planner_orch,
@@ -881,5 +882,424 @@ def test_embedded_cli_plans_runs_inbox_and_memory(tmp_path: Path) -> None:
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
+
+    app.close()
+
+
+def test_r2_m1_cli_only_default_install_activates_wheel_and_doctor_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 M1: `planner orch install` in cli_only mode without --site-dir activates isolated wheel."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    artifacts_dir = tmp_path / "artifacts"
+    compat_whl_src = _make_fake_orch_wheel(artifacts_dir / "academici_orch-0.1.0-py3-none-any.whl", "0.1.0")
+
+    state_dir = tmp_path / "state"
+    ext_bin = tmp_path / "ext_bin"
+    ext_cli = _make_fake_orch_binary(ext_bin / "orch", "0.1.0")
+    ext_bytes_before = ext_cli.read_bytes()
+    ext_inode_before = ext_cli.stat().st_ino
+    env = {"HOME": str(tmp_path), "PATH": str(ext_bin), "PLANNER_STATE_DIR": str(state_dir)}
+
+    inst_code, inst_out, inst_err = _run_cli(
+        [
+            "--json",
+            "orch",
+            "install",
+            "--source-wheel",
+            str(compat_whl_src),
+            "--version",
+            "0.1.0",
+        ],
+        env=env,
+        home=tmp_path,
+    )
+    assert inst_code == 0, f"stdout={inst_out} stderr={inst_err}"
+    inst_data = json.loads(inst_out)["data"]
+    assert inst_data["action"] == "installed_wheel_only"
+    assert inst_data["external_cli_untouched"] is True
+    assert ext_cli.read_bytes() == ext_bytes_before
+    assert ext_cli.stat().st_ino == ext_inode_before
+
+    report = detect_orch_compatibility(state_dir=state_dir, path_env=str(ext_bin), python_path=[], env=env)
+    assert report.matrix_case == "cli_only"
+    assert report.effective_mode == "isolated"
+    assert report.active_cli_path == ext_cli
+    assert report.active_wheel_version == "0.1.0"
+    assert report.active_wheel_location is not None
+
+    activated = activate_isolated_wheel(state_dir=state_dir, path_env=str(ext_bin), python_path=[], env=env)
+    assert activated == state_dir / "orch-compat" / "isolated" / "site-packages"
+    assert str(activated) in sys.path
+
+    doc_code, doc_out, _ = _run_cli(["--json", "doctor", "--offline"], env=env, home=tmp_path)
+    assert doc_code == 0
+    doc_data = json.loads(doc_out)["data"]
+    assert doc_data["orch_compat"]["active_wheel_version"] == "0.1.0"
+    compat_check = next(c for c in doc_data["checks"] if c["check_id"] == "orch.compatibility")
+    assert compat_check["level"] == "ok"
+
+    reused = ensure_orch(
+        state_dir=state_dir, path_env=str(ext_bin), python_path=[], allow_network=False, env=env
+    )
+    assert reused.action == "reused"
+
+
+def test_r2_m2_ensure_orch_validates_in_staging_and_detects_real_orch_native_layout(
+    tmp_path: Path,
+) -> None:
+    """R2 M2: Validate artifacts in staging before mutating disk and support no-__version__ layout."""
+    artifacts_dir = tmp_path / "artifacts"
+    good_cli = _make_fake_orch_binary(artifacts_dir / "orch-0.1.0", "0.1.0")
+    good_whl = _make_fake_orch_wheel(artifacts_dir / "academici_orch-0.1.0-py3-none-any.whl", "0.1.0")
+    bad_cli_020 = _make_fake_orch_binary(artifacts_dir / "orch-0.2.0", "0.2.0")
+    bad_whl_020 = _make_fake_orch_wheel(artifacts_dir / "academici_orch-0.2.0-py3-none-any.whl", "0.2.0")
+
+    missing_sym_whl = artifacts_dir / "academici_orch-0.1.0-missing-sym.whl"
+    with zipfile.ZipFile(missing_sym_whl, "w") as archive:
+        archive.writestr("orch_native/__init__.py", "__version__ = '0.1.0'\ndef select_ready_tasks(): pass\n")
+        archive.writestr(
+            "academici_orch-0.1.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: academici-orch\nVersion: 0.1.0\n",
+        )
+
+    missing_ext_whl = artifacts_dir / "academici_orch-0.1.0-cp312-cp312-linux_x86_64.whl"
+    with zipfile.ZipFile(missing_ext_whl, "w") as archive:
+        fn_defs = "\n".join(f"def {name}(*args, **kwargs): return None\n" for name in REQUIRED_NATIVE_SYMBOLS)
+        archive.writestr("orch_native/__init__.py", fn_defs)
+        archive.writestr(
+            "academici_orch-0.1.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: academici-orch\nVersion: 0.1.0\n",
+        )
+        archive.writestr(
+            "academici_orch-0.1.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: false\nTag: cp312-abi3-manylinux_2_17_x86_64\n",
+        )
+
+    state_dir = tmp_path / "state"
+    ensure_orch(
+        state_dir=state_dir,
+        path_env="",
+        python_path=[],
+        bundle=OrchArtifactBundle(version="0.1.0", cli_binary=good_cli, wheel_source=good_whl),
+    )
+    iso_cli = state_dir / "orch-compat" / "isolated" / "bin" / "orch"
+    iso_init = state_dir / "orch-compat" / "isolated" / "site-packages" / "orch_native" / "__init__.py"
+    cli_bytes_before = iso_cli.read_bytes()
+    init_bytes_before = iso_init.read_bytes()
+
+    for bad_bundle in (
+        OrchArtifactBundle(version="0.1.0", cli_binary=bad_cli_020, wheel_source=bad_whl_020),
+        OrchArtifactBundle(version="0.1.0", cli_binary=good_cli, wheel_source=missing_sym_whl),
+        OrchArtifactBundle(version="0.1.0", cli_binary=good_cli, wheel_source=missing_ext_whl),
+    ):
+        with pytest.raises(ValidationFailed) as exc_info:
+            ensure_orch(state_dir=state_dir, path_env="", python_path=[], bundle=bad_bundle)
+        assert exc_info.value.code is ErrorCode.CONFIG_INVALID
+        assert iso_cli.read_bytes() == cli_bytes_before
+        assert iso_init.read_bytes() == init_bytes_before
+
+    # Real orch_native layout without __version__ in __init__.py (version comes from dist-info METADATA).
+    ext_bin = tmp_path / "ext_bin"
+    _make_fake_orch_binary(ext_bin / "orch", "0.1.0")
+    editable_python = tmp_path / "orch-py" / "python"
+    (editable_python / "orch_native").mkdir(parents=True)
+    real_init_body = "import importlib\n_orch = importlib.import_module('orch_native._orch')\n" + "\n".join(
+        f"def {name}(*args, **kwargs): return None\n" for name in REQUIRED_NATIVE_SYMBOLS
+    )
+    (editable_python / "orch_native" / "__init__.py").write_text(real_init_body, encoding="utf-8")
+    dist_site = tmp_path / "venv_site"
+    dist_info = dist_site / "academici_orch-0.1.0.dist-info"
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: academici-orch\nVersion: 0.1.0\n", encoding="utf-8"
+    )
+
+    editable_report = detect_orch_compatibility(
+        state_dir=tmp_path / "state_editable",
+        path_env=str(ext_bin),
+        python_path=[editable_python, dist_site],
+    )
+    assert editable_report.matrix_case == "compatible"
+    assert editable_report.effective_mode == "external"
+    assert editable_report.environment_wheel is not None
+    assert editable_report.environment_wheel.version == "0.1.0"
+    assert editable_report.environment_wheel.compatible is True
+
+
+def test_r2_m3_planner_do_forwards_gate_flags_matching_orch_do(tmp_path: Path) -> None:
+    """R2 M3: `planner do` passes `--gate`, `--gate-shell`, `--max-gate-retries` (never `--check`)."""
+    ext_bin = tmp_path / "ext_bin"
+    _make_fake_orch_binary(ext_bin / "orch", "0.1.0")
+    env = {"HOME": str(tmp_path), "PATH": str(ext_bin), "PLANNER_STATE_DIR": str(tmp_path / "state")}
+
+    code, out, err = _run_cli(
+        [
+            "--json",
+            "do",
+            "--gate",
+            "pytest -q",
+            "--gate-shell",
+            "--max-gate-retries",
+            "2",
+            "--dry-run",
+            "fix bug",
+        ],
+        env=env,
+        home=tmp_path,
+    )
+    assert code == 0, f"stdout={out} stderr={err}"
+    argv = json.loads(out)["data"]["argv"]
+    assert argv[1:] == ["do", "--gate", "pytest -q", "--gate-shell", "--max-gate-retries", "2", "fix bug"]
+    assert "--check" not in argv
+
+    bad_code, bad_out, _ = _run_cli(
+        ["--json", "do", "--gate-shell", "--dry-run", "fix bug"],
+        env=env,
+        home=tmp_path,
+    )
+    assert bad_code == 1
+    assert json.loads(bad_out)["error"]["code"] == ErrorCode.SCHEMA_INVALID.value
+
+
+def test_r2_m4_http_profile_instance_id_pinning_and_shared_machine_store(tmp_path: Path) -> None:
+    """R2 M4: Validate instance_id on CLI, reject unpinned HTTP profiles, share pins across profiles."""
+    clock = _FakeClock(datetime(2026, 12, 16, 1, 0, 0, tzinfo=UTC))
+    app1 = build_memory_app(clock=clock, entropy=_StaticEntropy(10), pepper=_PEPPER)
+    app2 = build_memory_app(
+        clock=clock, entropy=_StaticEntropy(20), pepper=_PEPPER, instance_id=app1.instance_id
+    )
+    _, token1 = _seed_owner(app1)
+    _, token2 = _seed_owner(app2)
+
+    tok1_file = tmp_path / "tok1"
+    tok1_file.write_text(token1 + "\n", encoding="utf-8")
+    os.chmod(tok1_file, 0o600)
+    tok2_file = tmp_path / "tok2"
+    tok2_file.write_text(token2 + "\n", encoding="utf-8")
+    os.chmod(tok2_file, 0o600)
+
+    bp_path = tmp_path / "config" / "bootstrap.toml"
+    # Deliberately omit PLANNER_STATE_DIR so each profile gets its own state_dir/<name>.
+    env = {"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "")}
+
+    with _live_asgi_http_server(app1) as ep1, _live_asgi_http_server(app2) as ep2:
+        # 1a. Missing --instance-id fails with SCHEMA_INVALID before network/persistence.
+        c_missing, out_missing, _ = _run_cli(
+            [
+                "--json",
+                "--bootstrap",
+                str(bp_path),
+                "instance",
+                "add",
+                "hub1",
+                "--mode",
+                "http",
+                "--api-endpoint",
+                ep1,
+                "--credential",
+                f"secret://file/{tok1_file}",
+                "--allow-loopback-http",
+            ],
+            env=env,
+            home=tmp_path,
+        )
+        assert c_missing == 1
+        assert json.loads(out_missing)["error"]["code"] == ErrorCode.SCHEMA_INVALID.value
+        assert not bp_path.exists()
+
+        # 1b. Invalid --instance-id fails with SCHEMA_INVALID (not INTERNAL_ERROR).
+        c_bad_uuid, out_bad_uuid, _ = _run_cli(
+            [
+                "--json",
+                "--bootstrap",
+                str(bp_path),
+                "instance",
+                "add",
+                "hub1",
+                "--mode",
+                "http",
+                "--api-endpoint",
+                ep1,
+                "--credential",
+                f"secret://file/{tok1_file}",
+                "--instance-id",
+                "not-a-uuid",
+                "--allow-loopback-http",
+            ],
+            env=env,
+            home=tmp_path,
+        )
+        assert c_bad_uuid == 1
+        assert json.loads(out_bad_uuid)["error"]["code"] == ErrorCode.SCHEMA_INVALID.value
+
+        # 2. Unpinned HTTP bootstrap without installation_id is rejected by SDK and CLI.
+        unpinned_bp = tmp_path / "unpinned.toml"
+        unpinned_bp.write_text(
+            'schema = "urn:planner:bootstrap:v1"\n'
+            f'instance_id = "{app1.instance_id}"\n'
+            '[access]\nmode = "http"\n'
+            f'[api]\nendpoint = "{ep1}"\ncredential = "secret://file/{tok1_file}"\n',
+            encoding="utf-8",
+        )
+        with (
+            pytest.raises(ValidationFailed) as unpinned_exc,
+            connect(config=unpinned_bp, environ=env, home=tmp_path),
+        ):
+            pass
+        assert unpinned_exc.value.code is ErrorCode.CONFIG_INVALID
+
+        # 3. Adding hub1 then hub2 with same instance_id on different origin without PLANNER_STATE_DIR fails.
+        c_ok, out_ok, err_ok = _run_cli(
+            [
+                "--json",
+                "--bootstrap",
+                str(bp_path),
+                "instance",
+                "add",
+                "hub1",
+                "--mode",
+                "http",
+                "--api-endpoint",
+                ep1,
+                "--credential",
+                f"secret://file/{tok1_file}",
+                "--instance-id",
+                str(app1.instance_id),
+                "--allow-loopback-http",
+            ],
+            env=env,
+            home=tmp_path,
+        )
+        assert c_ok == 0, f"stdout={out_ok} stderr={err_ok}"
+
+        c_rebind, out_rebind, _ = _run_cli(
+            [
+                "--json",
+                "--bootstrap",
+                str(bp_path),
+                "instance",
+                "add",
+                "hub2",
+                "--mode",
+                "http",
+                "--api-endpoint",
+                ep2,
+                "--credential",
+                f"secret://file/{tok2_file}",
+                "--instance-id",
+                str(app2.instance_id),
+                "--allow-loopback-http",
+            ],
+            env=env,
+            home=tmp_path,
+        )
+        assert c_rebind == 1
+        assert json.loads(out_rebind)["error"]["code"] == ErrorCode.CONFIG_INVALID.value
+
+    app1.close()
+    app2.close()
+
+
+def test_r2_m5_project_use_preserves_current_instance_and_http_slug_resolution(tmp_path: Path) -> None:
+    """R2 M5: `project use` preserves `current_instance` in cli-state.json and resolves slugs over HTTP."""
+    clock = _FakeClock(datetime(2026, 12, 16, 1, 0, 0, tzinfo=UTC))
+    app = build_memory_app(clock=clock, entropy=_StaticEntropy(30), pepper=_PEPPER)
+    _, owner_token = _seed_owner(app)
+    token_file = tmp_path / "hub.token"
+    token_file.write_text(owner_token + "\n", encoding="utf-8")
+    os.chmod(token_file, 0o600)
+
+    bp_path = tmp_path / "bootstrap.toml"
+    env = {
+        "HOME": str(tmp_path),
+        "PATH": os.environ.get("PATH", ""),
+        "PLANNER_STATE_DIR": str(tmp_path / "state"),
+        "XDG_STATE_HOME": str(tmp_path / "xdg_state"),
+        "XDG_DATA_HOME": str(tmp_path / "xdg_data"),
+    }
+
+    with _live_asgi_http_server(app) as endpoint:
+        activate_http_profile(
+            bp_path,
+            NewProfile(
+                name="hub",
+                instance_id=app.instance_id,
+                mode="http",
+                database_url=None,
+                endpoint=endpoint,
+                credential=f"secret://file/{token_file}",
+            ),
+            env,
+            tmp_path,
+            on_secret=lambda _: None,
+            expected=app.instance_id,
+            allow_loopback_http=True,
+        )
+        with connect(profile="hub", config=bp_path, environ=env, home=tmp_path) as client:
+            ws = cast(
+                Any,
+                client.dispatch(
+                    CreateWorkspace(slug="ws1", title="Workspace One"),
+                    idempotency_key=client.new_idempotency_key(),
+                ),
+            )
+            proj = cast(
+                Any,
+                client.dispatch(
+                    CreateProject(
+                        workspace_id=ws.workspace_id,
+                        slug="p1",
+                        title="Project One",
+                        description="Main",
+                    ),
+                    idempotency_key=client.new_idempotency_key(),
+                ),
+            )
+
+        use_code, use_out, use_err = _run_cli(
+            ["--json", "--bootstrap", str(bp_path), "use", "hub", "--global"],
+            env=env,
+            home=tmp_path,
+        )
+        assert use_code == 0, f"stdout={use_out} stderr={use_err}"
+
+        ws_code, ws_out, ws_err = _run_cli(
+            ["--json", "--bootstrap", str(bp_path), "--instance", "hub", "workspace", "show", "ws1"],
+            env=env,
+            home=tmp_path,
+        )
+        assert ws_code == 0, f"stdout={ws_out} stderr={ws_err}"
+        assert json.loads(ws_out)["data"]["workspace_id"] == str(ws.workspace_id)
+
+        ps_code, ps_out, ps_err = _run_cli(
+            ["--json", "--bootstrap", str(bp_path), "--instance", "hub", "project", "show", "ws1/p1"],
+            env=env,
+            home=tmp_path,
+        )
+        assert ps_code == 0, f"stdout={ps_out} stderr={ps_err}"
+        assert json.loads(ps_out)["data"]["project_id"] == str(proj.project_id)
+
+        pu_code, pu_out, pu_err = _run_cli(
+            ["--json", "--bootstrap", str(bp_path), "project", "use", "ws1/p1"],
+            env=env,
+            home=tmp_path,
+        )
+        assert pu_code == 0, f"stdout={pu_out} stderr={pu_err}"
+
+        cli_state_file = Path(env["XDG_STATE_HOME"]) / "planner" / "cli-state.json"
+        cli_state = json.loads(cli_state_file.read_text(encoding="utf-8"))
+        assert cli_state["current_instance"] == "hub"
+        assert cli_state["workspace_id"] == str(ws.workspace_id)
+        assert cli_state["project_id"] == str(proj.project_id)
+
+        # Bare project slug + default selected instance/workspace from cli-state.json also works over HTTP.
+        bare_code, bare_out, bare_err = _run_cli(
+            ["--json", "--bootstrap", str(bp_path), "project", "show", "p1"],
+            env=env,
+            home=tmp_path,
+        )
+        assert bare_code == 0, f"stdout={bare_out} stderr={bare_err}"
+        assert json.loads(bare_out)["data"]["project_id"] == str(proj.project_id)
 
     app.close()

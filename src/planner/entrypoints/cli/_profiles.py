@@ -296,9 +296,37 @@ def retry_from_key(key: MachineRetryKey) -> MachineRetry:
     return MachineRetry(key=key, idempotency_key="", payload={}, safe_until=datetime.min.replace(tzinfo=UTC))
 
 
-def open_local_machine_store(bootstrap: BootstrapConfig) -> FileMachineStore:
-    """Open the local file-backed machine pin store under ``bootstrap.state_dir``."""
-    store = FileMachineStore(bootstrap.state_dir / "machine" / "profiles.json")
+def _shared_machine_root(
+    bootstrap: BootstrapConfig,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> Path:
+    if environ is not None:
+        resolved_home = Path(environ["HOME"]) if "HOME" in environ else (home or Path.home())
+        if explicit := environ.get("PLANNER_STATE_DIR"):
+            return Path(explicit).expanduser().absolute()
+        xdg = environ.get("XDG_STATE_HOME")
+        base = Path(xdg).expanduser().absolute() if xdg else (resolved_home / ".local/state")
+        return base / "planner"
+    if (
+        bootstrap.instance_profile is not None
+        and bootstrap.state_dir.name == bootstrap.instance_profile
+        and bootstrap.state_dir.parent.name == "instances"
+    ):
+        return bootstrap.state_dir.parent.parent
+    return bootstrap.state_dir
+
+
+def open_local_machine_store(
+    bootstrap: BootstrapConfig,
+    *,
+    environ: Mapping[str, str] | None = None,
+    home: Path | None = None,
+) -> FileMachineStore:
+    """Open the shared file-backed machine pin store for the installation."""
+    root = _shared_machine_root(bootstrap, environ=environ, home=home)
+    store = FileMachineStore(root / "machine" / "profiles.json")
     if bootstrap.installation_id is not None:
         existing = store.get_installation_id()
         if existing is None:
@@ -354,16 +382,14 @@ def verified_config(
     environ: Mapping[str, str],
     on_secret: Callable[[str], None],
 ) -> BootstrapConfig:
-    """Verify machine pin when present, and validate HTTP endpoint rules without silent fallback."""
-    del environ, on_secret
-    if config.installation_id is not None:
-        store = open_local_machine_store(config)
-        return pin_machine_config(config, resolve_machine_profile(store, config.installation_id, name))
-    if config.access_mode == "http":
-        if not config.api_endpoint:
-            raise ValidationFailed(ErrorCode.CONFIG_INVALID, "HTTP profile requires an API endpoint")
-        https_origin(config.api_endpoint, allow_loopback_http=True)
-    return config
+    """Require and verify a machine pin for HTTP profiles without silent fallback."""
+    del on_secret
+    if config.installation_id is None:
+        if config.access_mode == "http":
+            raise ValidationFailed(ErrorCode.CONFIG_INVALID, "HTTP profile requires a verified machine pin")
+        return config
+    store = open_local_machine_store(config, environ=environ)
+    return pin_machine_config(config, resolve_machine_profile(store, config.installation_id, name))
 
 
 def _verify_remote_identity(
@@ -423,6 +449,10 @@ def activate_http_profile(  # noqa: PLR0913 -- explicit verification and persist
     transport: HttpTransport | None = None,
 ) -> MachineProfile:
     """Verify server identity over HTTP before saving and pinning the HTTP profile."""
+    if previous is None and expected is None:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID, "Expected server instance_id is required for HTTP profile activation"
+        )
     effective_expected = expected if expected is not None else new.instance_id
     candidate = _candidate_config(new, home, effective_expected, allow_loopback_http=allow_loopback_http)
     if previous is not None:
@@ -446,7 +476,7 @@ def activate_http_profile(  # noqa: PLR0913 -- explicit verification and persist
         installation = setup.installation_id or uuid4()
         document["installation_id"] = str(installation)
         setup = configure_bootstrap(str(target), document, environ, home, instance=new.name)
-        store = open_local_machine_store(setup)
+        store = open_local_machine_store(setup, environ=environ, home=home)
         endpoint = candidate.api_endpoint
         cred = candidate.api_credential
         if endpoint is None or not isinstance(cred, SecretRef):

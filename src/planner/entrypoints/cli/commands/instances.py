@@ -10,7 +10,7 @@ from typing import cast
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-from planner.entrypoints.cli._context import CliContext, CliSession
+from planner.entrypoints.cli._context import CliContext, CliSession, as_uuid
 from planner.entrypoints.cli._http_client import open_http_client
 from planner.entrypoints.cli._output import kv_lines, render, render_table
 from planner.entrypoints.cli._profiles import activate_http_profile, verified_config
@@ -162,11 +162,31 @@ def _add_or_rebind(args: argparse.Namespace, ctx: CliSession) -> int:
         previous = verified_config(cfg, args.name, ctx.environ, ctx.redactor.register_secret)
         if previous.access_mode != "http":
             raise ValidationFailed(ErrorCode.CONFIG_INVALID, "Rebind requires a verified HTTP profile")
-    expected = (
-        previous.instance_id
-        if previous is not None
-        else (UUID(args.instance_id) if args.instance_id else None)
-    )
+    parsed_instance_id: UUID | None = None
+    if args.instance_id is not None:
+        parsed_instance_id = as_uuid(args.instance_id)
+        if parsed_instance_id is None:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                f"Invalid instance UUID {args.instance_id!r}",
+                details={"instance_id": args.instance_id},
+            )
+    if previous is not None:
+        if parsed_instance_id is not None and parsed_instance_id != previous.instance_id:
+            raise ValidationFailed(
+                ErrorCode.CONFIG_INVALID,
+                "Rebind cannot change the pinned instance_id",
+                details={"expected": str(previous.instance_id), "actual": str(parsed_instance_id)},
+            )
+        expected: UUID | None = previous.instance_id
+    else:
+        expected = parsed_instance_id
+        if args.mode == "http" and expected is None:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "--instance-id is required when adding an HTTP instance profile",
+                details={"hint": "Pass --instance-id <server-instance-uuid>"},
+            )
     ca_bundle = Path(args.ca_bundle).expanduser().absolute() if args.ca_bundle else None
     new = NewProfile(
         name=args.name,

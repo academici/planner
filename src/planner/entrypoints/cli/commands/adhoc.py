@@ -32,20 +32,43 @@ def _state_dir(ctx: CliContext) -> Path:
     return default_state_dir()
 
 
+def _build_orch_args(args: argparse.Namespace, subcmd: str) -> list[str]:
+    orch_args: list[str] = [subcmd]
+    for flag, attr in (
+        ("--slot", "slot"),
+        ("--provider", "provider"),
+        ("--model", "model"),
+        ("--effort", "effort"),
+        ("--cwd", "cwd"),
+    ):
+        if value := getattr(args, attr, None):
+            orch_args.extend([flag, value])
+    if subcmd == "do":
+        gate = getattr(args, "gate", None)
+        gate_shell = bool(getattr(args, "gate_shell", False))
+        max_gate_retries = getattr(args, "max_gate_retries", None)
+        if gate_shell and not gate:
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "--gate-shell requires --gate")
+        if max_gate_retries is not None and max_gate_retries < 0:
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "--max-gate-retries must be non-negative")
+        if gate:
+            orch_args.extend(["--gate", gate])
+        if gate_shell:
+            orch_args.append("--gate-shell")
+        if max_gate_retries is not None:
+            orch_args.extend(["--max-gate-retries", str(max_gate_retries)])
+        if getattr(args, "allow_fresh_retry", False):
+            orch_args.append("--allow-fresh-retry")
+        if getattr(args, "worktree", False):
+            orch_args.append("--worktree")
+    orch_args.append(args.prompt)
+    return orch_args
+
+
 def _delegate_orch(args: argparse.Namespace, ctx: CliContext, subcmd: str) -> int:
     state_dir = _state_dir(ctx)
     env = ctx.environ if isinstance(ctx, CliSession) else None
-    orch_args: list[str] = [subcmd]
-    if args.provider:
-        orch_args.extend(["--provider", args.provider])
-    if args.model:
-        orch_args.extend(["--model", args.model])
-    if args.cwd:
-        orch_args.extend(["--cwd", args.cwd])
-    if subcmd == "do":
-        for check in args.check:
-            orch_args.extend(["--check", check])
-    orch_args.append(args.prompt)
+    orch_args = _build_orch_args(args, subcmd)
 
     if args.dry_run:
         resolved = resolve_orch_cli(state_dir=state_dir, env=env)
@@ -183,9 +206,15 @@ def _register_do(sub: SubParsers) -> None:
     parser = sub.add_parser("do", help="delegate a one-off writable task directly to orch without a plan")
     parser.add_argument("prompt")
     parser.add_argument("--cwd", default=None)
+    parser.add_argument("--slot", default=None)
     parser.add_argument("--provider", default=None)
     parser.add_argument("--model", default=None)
-    parser.add_argument("--check", action="append", default=[])
+    parser.add_argument("--effort", choices=("low", "medium", "high", "xhigh"), default=None)
+    parser.add_argument("--gate", default=None)
+    parser.add_argument("--gate-shell", action="store_true")
+    parser.add_argument("--max-gate-retries", type=int, default=None)
+    parser.add_argument("--allow-fresh-retry", action="store_true")
+    parser.add_argument("--worktree", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     parser.set_defaults(run=_do_cmd, command_name="orch.do")
 
@@ -194,8 +223,10 @@ def _register_ask(sub: SubParsers) -> None:
     parser = sub.add_parser("ask", help="delegate a one-off read-only prompt directly to orch without a plan")
     parser.add_argument("prompt")
     parser.add_argument("--cwd", default=None)
+    parser.add_argument("--slot", default=None)
     parser.add_argument("--provider", default=None)
     parser.add_argument("--model", default=None)
+    parser.add_argument("--effort", choices=("low", "medium", "high", "xhigh"), default=None)
     parser.add_argument("--dry-run", action="store_true")
     parser.set_defaults(run=_ask_cmd, command_name="orch.ask")
 
