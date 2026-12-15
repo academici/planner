@@ -4,29 +4,100 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 from enum import StrEnum
 from functools import cache
+from typing import Final
 
 import psycopg
-from planner.adapters.postgres.migrations.runner import (
+
+from planner.adapters.postgres.core.errors import translate_pg_error
+from planner.adapters.postgres.core.sql_hygiene import (
     BASELINE_VERSION,
     BaselineFingerprint,
     MigrationFile,
     baseline_chain_sha256,
     discover_migrations,
     packaged_baseline,
-    read_baseline,
-    read_migration_history,
-    require_baseline,
-    require_empty_database,
 )
-
-from planner.adapters.postgres.core.errors import translate_pg_error
 from planner.kernel.errors import PreconditionFailed
 from planner.kernel.generated.error_codes import ErrorCode
 
-__all__ = ["PostgresSchemaVersionReader"]
+__all__ = [
+    "PostgresSchemaVersionReader",
+    "SchemaCompatibility",
+    "SchemaVersionReader",
+    "read_baseline",
+    "read_migration_history",
+    "require_baseline",
+    "require_empty_database",
+]
 
-_TABLE_PROBE = "SELECT pg_catalog.to_regclass('planner_core.schema_migrations') IS NOT NULL"
-_HISTORY = "SELECT version, name, checksum, applied_at FROM planner_core.schema_migrations ORDER BY version"
+_TABLE_PROBE: Final = "SELECT pg_catalog.to_regclass('planner_core.schema_migrations') IS NOT NULL"
+_BASELINE_PROBE: Final = "SELECT pg_catalog.to_regclass('planner_core.schema_baseline') IS NOT NULL"
+_BASELINE_ROW: Final = "SELECT epoch, chain_sha256 FROM planner_core.schema_baseline WHERE id"
+_HISTORY: Final = (
+    "SELECT version, name, checksum, applied_at FROM planner_core.schema_migrations ORDER BY version"
+)
+_HISTORY_PAIRS: Final = "SELECT version, name, checksum FROM planner_core.schema_migrations ORDER BY version"
+_NONEMPTY_DATABASE: Final = """
+SELECT EXISTS (
+    SELECT FROM pg_catalog.pg_namespace
+    WHERE nspname NOT IN ('public', 'information_schema') AND nspname !~ '^pg_'
+    UNION ALL
+    SELECT FROM pg_catalog.pg_depend WHERE objid >= 16384
+    UNION ALL
+    SELECT FROM pg_catalog.pg_shdepend
+    WHERE dbid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+      AND deptype = 'o' AND objid >= 16384
+    UNION ALL
+    SELECT FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql'
+    UNION ALL
+    SELECT FROM pg_catalog.pg_cast WHERE oid >= 16384
+    UNION ALL
+    SELECT FROM pg_catalog.pg_largeobject_metadata
+    UNION ALL
+    SELECT FROM pg_catalog.pg_publication
+    UNION ALL
+    SELECT FROM pg_catalog.pg_foreign_data_wrapper
+)
+"""
+
+
+def read_migration_history(conn: psycopg.Connection) -> dict[int, tuple[str, str]]:
+    """Read applied migration ``version -> (filename, checksum)`` entries, or ``{}`` if uninitialized."""
+    probe = conn.execute(_TABLE_PROBE).fetchone()
+    if probe is None or not probe[0]:
+        return {}
+    rows = conn.execute(_HISTORY_PAIRS)
+    return {int(version): (str(name), str(checksum)) for version, name, checksum in rows}
+
+
+def read_baseline(conn: psycopg.Connection) -> BaselineFingerprint | None:
+    """Read the recorded ``(epoch, chain_sha256)`` baseline marker, or ``None`` if absent."""
+    probe = conn.execute(_BASELINE_PROBE).fetchone()
+    if probe is None or not probe[0]:
+        return None
+    row = conn.execute(_BASELINE_ROW).fetchone()
+    return None if row is None else (str(row[0]), str(row[1]))
+
+
+def require_empty_database(conn: psycopg.Connection) -> None:
+    """Reject non-empty databases that lack a Planner baseline marker."""
+    row = conn.execute(_NONEMPTY_DATABASE).fetchone()
+    if row is not None and row[0]:
+        raise PreconditionFailed(
+            ErrorCode.MIGRATION_CHECKSUM_MISMATCH,
+            "Database has objects but no Planner 0.1.0 schema baseline",
+            details={"reason": "schema_baseline_missing"},
+        )
+
+
+def require_baseline(marker: BaselineFingerprint | None, expected: BaselineFingerprint) -> None:
+    """Ensure the database baseline marker matches ``expected``."""
+    if marker != expected:
+        raise PreconditionFailed(
+            ErrorCode.MIGRATION_CHECKSUM_MISMATCH,
+            "database schema baseline does not match the packaged migrations",
+            details={"reason": "schema_baseline_missing" if marker is None else "schema_baseline_mismatch"},
+        )
 
 
 @cache

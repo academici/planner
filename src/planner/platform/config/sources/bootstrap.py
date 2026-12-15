@@ -125,7 +125,7 @@ class ProfileCatalog:
         return cast("str", self.document.get("default_instance", "default"))
 
     def select(self, flag: str | None, cwd: Path) -> str:
-        name = flag if flag is not None else self.environ.get("SKM_INSTANCE")
+        name = flag if flag is not None else self.environ.get("PLANNER_INSTANCE")
         if name is None:
             name = _remembered(cli_state_path(self.environ, self.home), cwd)
         if name is None:
@@ -271,7 +271,7 @@ def add_profile(
         if mode == "http":
             profile["api"] = _http_document(profile, new)
         else:
-            ref = database_url if database_url is not None else "secret://env/SKM_DATABASE_URL"
+            ref = database_url if database_url is not None else "secret://env/PLANNER_DATABASE_URL"
             if database_url is not None and not database_url.startswith("secret://"):
                 if not database_url.startswith(("postgresql://", "postgres://")):
                     raise ValidationFailed(ErrorCode.CONFIG_INVALID, "Expected a PostgreSQL URL or SecretRef")

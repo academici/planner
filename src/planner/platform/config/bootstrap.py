@@ -144,9 +144,9 @@ def read_bootstrap_document(
         _validate(document)
         validate_profile_roots(document, home)
         return str(path), document
-    if "SKM_DATABASE_URL" in environ:
+    if "PLANNER_DATABASE_URL" in environ:
         return "env", {"schema": _URN, "access": {"mode": "embedded"}}
-    if "SKM_API_ENDPOINT" in environ:
+    if "PLANNER_API_ENDPOINT" in environ:
         return "env", {"schema": _URN, "access": {"mode": "http"}}
     raise PreconditionFailed(
         ErrorCode.BOOTSTRAP_MISSING, "Bootstrap missing; run planner init", details={"hint": "planner init"}
@@ -167,16 +167,16 @@ def _select(
                 "Instance profile not found",
                 details={"kind": "instance_profile", "name": instance, "known": []},
             )
-        if "SKM_INSTANCE" in environ:
+        if "PLANNER_INSTANCE" in environ:
             import logging
 
-            logging.getLogger(__name__).warning("SKM_INSTANCE ignored for single-instance bootstrap")
+            logging.getLogger(__name__).warning("PLANNER_INSTANCE ignored for single-instance bootstrap")
         return dict(document), None, ()
     selected = next(
         value
         for value in (
             instance,
-            environ.get("SKM_INSTANCE"),
+            environ.get("PLANNER_INSTANCE"),
             cwd_profile,
             cast("str", document["default_instance"]),
         )
@@ -248,15 +248,15 @@ def validate_profile_roots(
 
 
 _ENV_FIELDS = {
-    "SKM_ACCESS_MODE": ("access", "mode"),
-    "SKM_INSTANCE_ID": ("", "instance_id"),
-    "SKM_INSTALLATION_ID": ("", "installation_id"),
-    "SKM_DATABASE_URL": ("database", "url"),
-    "SKM_API_ENDPOINT": ("api", "endpoint"),
-    "SKM_API_TOKEN": ("api", "credential"),
-    "SKM_STATE_DIR": ("paths", "state_dir"),
-    "SKM_HOST_ID": ("host", "id"),
-    "SKM_WEB_AUTH_MODE": ("web_auth", "mode"),
+    "PLANNER_ACCESS_MODE": ("access", "mode"),
+    "PLANNER_INSTANCE_ID": ("", "instance_id"),
+    "PLANNER_INSTALLATION_ID": ("", "installation_id"),
+    "PLANNER_DATABASE_URL": ("database", "url"),
+    "PLANNER_API_ENDPOINT": ("api", "endpoint"),
+    "PLANNER_API_TOKEN": ("api", "credential"),
+    "PLANNER_STATE_DIR": ("paths", "state_dir"),
+    "PLANNER_HOST_ID": ("host", "id"),
+    "PLANNER_WEB_AUTH_MODE": ("web_auth", "mode"),
 }
 
 
@@ -280,8 +280,8 @@ def _environment(document: dict[str, JsonValue], environ: Mapping[str, str], sou
             document[key] = environ[name]
     machine_database = _table(document, "machine_database")
     for variable, key in (
-        ("SKM_MACHINE_DATABASE_URL", "url"),
-        ("SKM_MACHINE_DATABASE_MIGRATOR_URL", "migrator_url"),
+        ("PLANNER_MACHINE_DATABASE_URL", "url"),
+        ("PLANNER_MACHINE_DATABASE_MIGRATOR_URL", "migrator_url"),
     ):
         if variable in environ:
             if not environ[variable]:
@@ -291,8 +291,8 @@ def _environment(document: dict[str, JsonValue], environ: Mapping[str, str], sou
         document["machine_database"] = machine_database
     checked = cast("dict[str, JsonValue]", _clone_json(document))
     for variable, section, key in (
-        ("SKM_DATABASE_URL", "database", "url"),
-        ("SKM_API_TOKEN", "api", "credential"),
+        ("PLANNER_DATABASE_URL", "database", "url"),
+        ("PLANNER_API_TOKEN", "api", "credential"),
     ):
         if variable in environ:
             if not environ[variable]:
@@ -333,14 +333,18 @@ def configure_bootstrap(
 ) -> BootstrapConfig:
     """Resolve one profile from an already read bootstrap snapshot."""
     effective, profile, profiles = _select(document, instance, environ, cwd_profile)
-    if "SKM_STATE_DIR" in environ:
-        validate_profile_roots(document, home, selected=profile, state_override=environ["SKM_STATE_DIR"])
+    if "PLANNER_STATE_DIR" in environ:
+        validate_profile_roots(document, home, selected=profile, state_override=environ["PLANNER_STATE_DIR"])
     _environment(effective, environ, source)
     database, api = _table(effective, "database"), _table(effective, "api")
     paths, host = (_table(effective, name) for name in ("paths", "host"))
     state = _expand(cast("str", paths.get("state_dir", "~/.local/state/planner")), home)
-    db_url = environ["SKM_DATABASE_URL"] if "SKM_DATABASE_URL" in environ else _reference(database, "url")
-    credential = environ["SKM_API_TOKEN"] if "SKM_API_TOKEN" in environ else _reference(api, "credential")
+    db_url = (
+        environ["PLANNER_DATABASE_URL"] if "PLANNER_DATABASE_URL" in environ else _reference(database, "url")
+    )
+    credential = (
+        environ["PLANNER_API_TOKEN"] if "PLANNER_API_TOKEN" in environ else _reference(api, "credential")
+    )
     host_id = host.get("id", "auto")
     raw_host_name = host.get("name")
     if raw_host_name is None:

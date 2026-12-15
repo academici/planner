@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import importlib
 import importlib.util
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -28,7 +30,14 @@ from planner.application_bus.ports import OutboxStore
 from planner.application_bus.registry import BusRegistry, CommandSpec, IdempotencyMode
 from planner.kernel.actor import Actor, PrincipalKind, TokenGrant
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import Conflict, Forbidden, PlannerError, Unauthenticated, ValidationFailed
+from planner.kernel.errors import (
+    Conflict,
+    Forbidden,
+    NotFound,
+    PlannerError,
+    Unauthenticated,
+    ValidationFailed,
+)
 from planner.kernel.events import DomainEvent
 from planner.kernel.gateways import GatewayTable
 from planner.kernel.ids import (
@@ -1093,3 +1102,167 @@ def test_check_sql_offline_hygiene_accepts_baseline_and_rejects_unsafe_ddl() -> 
             "BEGIN;\nCREATE INDEX CONCURRENTLY idx_bad ON planner_core.events(id);\nCOMMIT;\n",
             file=baseline.name,
         )
+
+
+def test_error_envelope_normalizes_non_scalar_details_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    import planner.kernel._ai_core as ai_core_bridge
+
+    cases = [
+        NotFound(
+            ErrorCode.NOT_FOUND,
+            "file version not found",
+            details={"kind": "file_version", "ids": ["01910000-0000-7000-8000-000000000001"]},
+        ),
+        ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "non-finite number is not JSON",
+            details={"path": ["a", 0], "ratio": 1.5, "nested": {"k": "v"}, "big": 1 << 70},
+        ),
+        Forbidden(ErrorCode.FORBIDDEN, ""),
+        Forbidden(
+            ErrorCode.FORBIDDEN,
+            "x" * 1200,
+            details={"k" * 80: "val", "": "empty_key"},
+        ),
+    ]
+
+    online_envelopes = [err.to_error_envelope() for err in cases]
+    for env in online_envelopes:
+        assert 1 <= len(str(env["message"])) <= 1000
+        details = env.get("details")
+        if details is not None:
+            assert isinstance(details, dict)
+            for key, value in details.items():
+                assert 1 <= len(key) <= 64
+                assert value is None or isinstance(value, (bool, int, str))
+
+    assert online_envelopes[0]["details"] == {
+        "kind": "file_version",
+        "ids": '["01910000-0000-7000-8000-000000000001"]',
+    }
+    assert online_envelopes[1]["details"] == {
+        "path": '["a",0]',
+        "ratio": "1.5",
+        "nested": '{"k":"v"}',
+        "big": str(1 << 70),
+    }
+    assert online_envelopes[2]["message"] == "FORBIDDEN"
+
+    contracts = ai_core_bridge.contracts_module()
+    if contracts is not None:
+        envelope_cls = contracts.ErrorEnvelope
+        for env in online_envelopes:
+            assert envelope_cls.from_dict(env).to_dict() == env
+
+    monkeypatch.setattr(ai_core_bridge, "contracts_module", lambda: None)
+    offline_envelopes = [err.to_error_envelope() for err in cases]
+    assert offline_envelopes == online_envelopes
+
+
+def test_postgres_schema_version_and_packaged_baseline() -> None:
+    from planner.adapters.postgres.core.sql_hygiene import (
+        BASELINE_EPOCH,
+        BASELINE_VERSION,
+        discover_migrations,
+        packaged_baseline,
+    )
+
+    files = discover_migrations()
+    assert len(files) >= 1
+    assert files[0].version == BASELINE_VERSION
+    assert files[0].filename == "0001_planner_baseline.sql"
+    epoch, chain_sha = packaged_baseline(files)
+    assert epoch == BASELINE_EPOCH
+    assert len(chain_sha) == 64
+
+    schema_version_path = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "planner"
+        / "adapters"
+        / "postgres"
+        / "core"
+        / "schema_version.py"
+    )
+    tree = ast.parse(schema_version_path.read_text(encoding="utf-8"), filename=str(schema_version_path))
+    imported_modules = {
+        node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module is not None
+    }
+    assert "planner.adapters.postgres.migrations.runner" not in imported_modules
+
+    if importlib.util.find_spec("psycopg") is not None:
+        mod = importlib.import_module("planner.adapters.postgres.core.schema_version")
+        reader = mod.SchemaVersionReader(1)
+        assert reader.classify(1) is mod.SchemaCompatibility.COMPATIBLE
+
+
+def test_bootstrap_accepts_planner_env_vars_and_profiles(tmp_path: Path) -> None:
+    from planner.platform.config.bootstrap import (
+        BOOTSTRAP_URN,
+        configure_bootstrap,
+        load_bootstrap,
+        read_bootstrap_document,
+    )
+    from planner.platform.config.sources.bootstrap import NewProfile, ProfileCatalog, add_profile
+
+    source, doc = read_bootstrap_document(
+        None, {"PLANNER_DATABASE_URL": "postgresql://localhost/planner"}, tmp_path
+    )
+    assert source == "env"
+    assert doc == {"schema": BOOTSTRAP_URN, "access": {"mode": "embedded"}}
+
+    cfg = load_bootstrap(
+        None,
+        {
+            "PLANNER_DATABASE_URL": "postgresql://localhost/planner",
+            "PLANNER_INSTANCE_ID": str(uuid4()),
+            "PLANNER_STATE_DIR": str(tmp_path / "state"),
+        },
+        tmp_path,
+    )
+    assert cfg.database_url == "postgresql://localhost/planner"
+    assert cfg.state_dir == (tmp_path / "state").absolute()
+
+    api_source, api_doc = read_bootstrap_document(
+        None, {"PLANNER_API_ENDPOINT": "https://planner.example.com/api/v1"}, tmp_path
+    )
+    assert api_source == "env"
+    assert api_doc == {"schema": BOOTSTRAP_URN, "access": {"mode": "http"}}
+
+    bootstrap_toml = tmp_path / "bootstrap.toml"
+    dev_id = uuid4()
+    staging_id = uuid4()
+    add_profile(
+        bootstrap_toml,
+        NewProfile(
+            name="dev", instance_id=dev_id, mode="embedded", database_url=None, endpoint=None, credential=None
+        ),
+        home=tmp_path,
+    )
+    add_profile(
+        bootstrap_toml,
+        NewProfile(
+            name="staging",
+            instance_id=staging_id,
+            mode="http",
+            database_url=None,
+            endpoint="https://staging.example.com/api/v1",
+            credential="secret://env/PLANNER_API_TOKEN",
+        ),
+        home=tmp_path,
+    )
+    toml_text = bootstrap_toml.read_text(encoding="utf-8")
+    assert "secret://env/PLANNER_DATABASE_URL" in toml_text
+    assert "SKM_DATABASE_URL" not in toml_text
+
+    env = {
+        "PLANNER_INSTANCE": "staging",
+        "PLANNER_API_TOKEN": "planner-live-token",
+    }
+    catalog = ProfileCatalog.read(str(bootstrap_toml), env, tmp_path)
+    assert catalog.select(None, tmp_path) == "staging"
+    selected_cfg = configure_bootstrap(catalog.source, catalog.document, env, tmp_path)
+    assert selected_cfg.instance_profile == "staging"
+    assert selected_cfg.instance_id == staging_id
+    assert selected_cfg.api_endpoint == "https://staging.example.com/api/v1"
+    assert selected_cfg.api_credential == "planner-live-token"

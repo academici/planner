@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.resources
+import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -14,11 +16,20 @@ from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import InternalError
 
 __all__ = [
+    "BASELINE_EPOCH",
+    "BASELINE_VERSION",
+    "BaselineFingerprint",
     "MigrationFile",
+    "baseline_chain_sha256",
     "check_migration_sql",
     "discover_migrations",
+    "packaged_baseline",
     "validate_chain",
 ]
+
+BASELINE_EPOCH: Final = "0.1.0"
+BASELINE_VERSION: Final = 1
+type BaselineFingerprint = tuple[str, str]
 
 _FILE_NAME: Final = re.compile(r"^(\d{4})_([a-z]+)_([a-z0-9_]+)(\.data)?\.(sql|py)$")
 _MODULES: Final = frozenset(
@@ -223,10 +234,13 @@ def validate_chain(files: Sequence[MigrationFile]) -> None:
             raise _build_error(seen[version].filename, "gap_in_numbering")
 
 
-def discover_migrations(root: Traversable | Path) -> tuple[MigrationFile, ...]:
-    """Numbered migration files in ``root``, in version order."""
+def discover_migrations(root: Traversable | Path | None = None) -> tuple[MigrationFile, ...]:
+    """Numbered migration files in ``root`` (or packaged SQL dir), in version order."""
+    directory: Traversable = (
+        importlib.resources.files("planner.adapters.postgres.migrations.sql") if root is None else root
+    )
     found: list[MigrationFile] = []
-    for entry in root.iterdir():
+    for entry in directory.iterdir():
         name = entry.name
         if name in _IGNORED or entry.is_dir() or not name.endswith((".sql", ".py")):
             continue
@@ -244,3 +258,19 @@ def discover_migrations(root: Traversable | Path) -> tuple[MigrationFile, ...]:
     found.sort(key=lambda item: item.version)
     validate_chain(found)
     return tuple(found)
+
+
+def baseline_chain_sha256(history: Mapping[int, tuple[str, str]]) -> str:
+    """Return the SHA-256 fingerprint of the baseline migration prefix ``1..BASELINE_VERSION``."""
+    prefix = [(version, *history[version]) for version in range(1, BASELINE_VERSION + 1)]
+    encoded = json.dumps(prefix, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def packaged_baseline(files: Sequence[MigrationFile] | None = None) -> BaselineFingerprint:
+    """Compute the expected ``(epoch, chain_sha256)`` baseline fingerprint from packaged migrations."""
+    resolved = discover_migrations() if files is None else files
+    history = {item.version: (item.filename, item.checksum) for item in resolved}
+    if not all(version in history for version in range(1, BASELINE_VERSION + 1)):
+        raise _build_error(f"{BASELINE_VERSION:04d}", "baseline_prefix_incomplete")
+    return BASELINE_EPOCH, baseline_chain_sha256(history)
