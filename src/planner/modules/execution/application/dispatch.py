@@ -642,31 +642,53 @@ def begin_stage(  # noqa: PLR0913 - explicit stage start parameters
     return stage
 
 
-def _derive_outcome_kind(
+_GATE_STAGE_TYPES: Final = frozenset({"acceptance_gate", "phase_gate", "plan_acceptance"})
+_ALLOWED_OUTCOMES_BY_STAGE_TYPE: Final[Mapping[str, frozenset[str]]] = {
+    "agent_review": frozenset(
+        {"verdict_green", "verdict_attention", "verdict_red", "result_invalid", "runtime_error", "cancelled"}
+    ),
+    "run_checks": frozenset(
+        {
+            "success",
+            "checks_failed",
+            "checks_error",
+            "checks_unknown",
+            "manual_pending",
+            "tree_changed",
+            "result_invalid",
+            "runtime_error",
+            "cancelled",
+        }
+    ),
+}
+_EXCLUSIVE_STAGE_OUTCOMES: Final = frozenset(
+    {
+        "accepted",
+        "not_acceptable",
+        "verdict_green",
+        "verdict_attention",
+        "verdict_red",
+        "checks_failed",
+        "checks_error",
+    }
+)
+
+
+def _default_outcome_kind(
     *,
     stage_type: str,
     state: StageState,
     result_payload: Mapping[str, Any] | None,
     error_code: str | None,
-    explicit_outcome_kind: str | None,
 ) -> str:
-    if explicit_outcome_kind is not None:
-        if explicit_outcome_kind not in _VALID_ORCH_OUTCOME_KINDS:
-            raise ValidationFailed(
-                ErrorCode.SCHEMA_INVALID,
-                f"invalid outcome_kind {explicit_outcome_kind!r}",
-                details={"field": "outcome_kind"},
-            )
-        return explicit_outcome_kind
     if state is StageState.CANCELLED:
         return "cancelled"
     if state is StageState.TIMED_OUT:
         return "runtime_error"
-    gate_types = {"acceptance_gate", "phase_gate", "plan_acceptance"}
     if state is StageState.FAILED:
         if stage_type == "run_checks":
             return "checks_error" if error_code and "ERROR" in error_code.upper() else "checks_failed"
-        return "not_acceptable" if stage_type in gate_types else "runtime_error"
+        return "not_acceptable" if stage_type in _GATE_STAGE_TYPES else "runtime_error"
     if stage_type == "agent_review":
         raw_verdict = (result_payload or {}).get("verdict")
         verdict_map = {
@@ -679,9 +701,117 @@ def _derive_outcome_kind(
             if isinstance(raw_verdict, str)
             else "result_invalid"
         )
-    if stage_type in gate_types:
+    if stage_type in _GATE_STAGE_TYPES:
         return "not_acceptable" if (result_payload or {}).get("accepted") is False else "accepted"
     return "success"
+
+
+def _validate_explicit_outcome_kind(
+    *,
+    stage_type: str,
+    state: StageState,
+    derived: str,
+    explicit: str,
+    result_payload: Mapping[str, Any] | None,
+) -> str:
+    if explicit not in _VALID_ORCH_OUTCOME_KINDS:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            f"invalid outcome_kind {explicit!r}",
+            details={"field": "outcome_kind"},
+        )
+    if state is StageState.CANCELLED and explicit != "cancelled":
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            f"outcome_kind {explicit!r} is incompatible with cancelled stage state",
+            details={"field": "outcome_kind", "state": state.value},
+        )
+    if state is StageState.TIMED_OUT and explicit not in {"runtime_error", "outcome_unknown"}:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            f"outcome_kind {explicit!r} is incompatible with timed_out stage state",
+            details={"field": "outcome_kind", "state": state.value},
+        )
+    if state is StageState.FAILED and explicit in {"success", "accepted", "verdict_green"}:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            f"outcome_kind {explicit!r} cannot be used with failed stage state",
+            details={"field": "outcome_kind", "state": state.value},
+        )
+    allowed_set = (
+        frozenset({"accepted", "not_acceptable", "result_invalid", "runtime_error", "cancelled"})
+        if stage_type in _GATE_STAGE_TYPES
+        else _ALLOWED_OUTCOMES_BY_STAGE_TYPE.get(stage_type)
+    )
+    if allowed_set is not None and explicit not in allowed_set:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            f"outcome_kind {explicit!r} is invalid for {stage_type}",
+            details={"field": "outcome_kind", "stage_type": stage_type},
+        )
+    if allowed_set is None and explicit in _EXCLUSIVE_STAGE_OUTCOMES:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            f"outcome_kind {explicit!r} is invalid for {stage_type}",
+            details={"field": "outcome_kind", "stage_type": stage_type},
+        )
+    strict_match = (
+        {"verdict_green", "verdict_attention", "verdict_red"}
+        if stage_type == "agent_review"
+        else {"accepted", "not_acceptable"}
+    )
+    if explicit in strict_match and explicit != derived:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            (
+                f"explicit outcome_kind {explicit!r} conflicts with stage payload "
+                f"(verdict={(result_payload or {}).get('verdict')!r})"
+            ),
+            details={"field": "outcome_kind", "derived": derived, "explicit": explicit},
+        )
+    return explicit
+
+
+def _derive_outcome_kind(
+    *,
+    stage_type: str,
+    state: StageState,
+    result_payload: Mapping[str, Any] | None,
+    error_code: str | None,
+    explicit_outcome_kind: str | None,
+) -> str:
+    derived = _default_outcome_kind(
+        stage_type=stage_type,
+        state=state,
+        result_payload=result_payload,
+        error_code=error_code,
+    )
+    if explicit_outcome_kind is None:
+        return derived
+    return _validate_explicit_outcome_kind(
+        stage_type=stage_type,
+        state=state,
+        derived=derived,
+        explicit=explicit_outcome_kind,
+        result_payload=result_payload,
+    )
+
+
+def _is_valid_output_stage_result(
+    *,
+    stage_type: str,
+    state: StageState,
+    resolved_outcome: str,
+) -> bool:
+    if state is not StageState.SUCCEEDED:
+        return False
+    if stage_type == "agent_step":
+        return resolved_outcome == "success"
+    if stage_type == "agent_review":
+        return resolved_outcome in {"verdict_green", "verdict_attention", "verdict_red"}
+    if stage_type in {"acceptance_gate", "phase_gate", "plan_acceptance"}:
+        return resolved_outcome == "accepted"
+    return False
 
 
 def _record_stage_checks(
@@ -938,8 +1068,13 @@ def record_stage_result(  # noqa: PLR0913 - explicit stage result submission fie
     attempt_repo.save_stage(finished_stage)
 
     attempt = attempt_repo.get(assignment.attempt_id)
-    effective_output_digest = output_digest if current_stage.stage_type != "prepare_environment" else None
-    if effective_output_digest is not None or result_payload is not None:
+    can_record_output = _is_valid_output_stage_result(
+        stage_type=current_stage.stage_type,
+        state=state,
+        resolved_outcome=resolved_outcome,
+    )
+    effective_output_digest = output_digest if can_record_output else None
+    if effective_output_digest is not None or (can_record_output and result_payload is not None):
         attempt_repo.save(
             replace(
                 attempt,
@@ -1003,6 +1138,7 @@ def _build_orch_task_state(
     attempt_repo = uow.repo(AttemptRepository)
     attempt: Attempt | None = None
     attempt_wire: dict[str, Any] | None = None
+    stages: tuple[AttemptStage, ...] = ()
     history_wire: list[dict[str, Any]] = []
     if task.current_attempt_id is not None:
         attempt = attempt_repo.get(task.current_attempt_id)
@@ -1051,6 +1187,19 @@ def _build_orch_task_state(
     ]
 
     review_records = uow.repo(ReviewRepository).list_for_task(task.id)
+    attempt_reviews = (
+        []
+        if attempt is None
+        else [
+            rev
+            for rev in review_records
+            if (
+                rev.attempt_id == attempt.id
+                if rev.attempt_id is not None
+                else rev.recorded_at >= attempt.started_at
+            )
+        ]
+    )
     reviews_wire = [
         {
             "id": str(rev.id),
@@ -1058,14 +1207,25 @@ def _build_orch_task_state(
             "round_no": idx,
             "verdict": rev.verdict.value,
         }
-        for idx, rev in enumerate(review_records, start=1)
+        for idx, rev in enumerate(attempt_reviews, start=1)
     ]
 
-    has_persisted_output = attempt is not None and (
-        attempt.output_digest is not None
-        or task.output_digest is not None
-        or (run_kind == RunKind.REVIEW_REQUEST.value and bool(review_records))
+    has_valid_stage_output = (
+        attempt is not None
+        and attempt.output_digest is not None
+        and any(
+            _is_valid_output_stage_result(
+                stage_type=st.stage_type,
+                state=st.state,
+                resolved_outcome=st.outcome_kind or "",
+            )
+            for st in stages
+        )
     )
+    has_attempt_review_proof = (
+        attempt is not None and run_kind == RunKind.REVIEW_REQUEST.value and bool(attempt_reviews)
+    )
+    has_persisted_output = has_valid_stage_output or has_attempt_review_proof
     output_wire: dict[str, Any] | None = None
     if has_persisted_output and attempt is not None:
         output_wire = {
@@ -1086,8 +1246,8 @@ def _build_orch_task_state(
             "kind": "escalation",
             "audience": "owner",
             "state": req.status.value,
-            "question_key": None,
-            "payload": {},
+            "question_key": req.criterion_id,
+            "payload": {"criterion_id": req.criterion_id} if req.criterion_id is not None else {},
             "created_at": req.created_at.isoformat(),
         }
         for req in open_reqs
@@ -1218,10 +1378,12 @@ def advance_task(
         next_status = _ACTION_TO_STATUS.get(decision.action, task.status)
 
     next_attempt_id = None if decision.action in {"rework", "new_attempt"} else task.current_attempt_id
+    next_output_digest = None if decision.action in {"rework", "new_attempt", "fail"} else task.output_digest
     updated_task = replace(
         task,
         status=next_status,
         current_attempt_id=next_attempt_id,
+        output_digest=next_output_digest,
         last_activity_at=now,
         row_version=task.row_version + 1,
     )

@@ -3280,6 +3280,8 @@ CREATE TABLE planner_execution.decision_requests (
     created_at timestamp with time zone NOT NULL,
     answered_at timestamp with time zone,
     row_version bigint DEFAULT 1 NOT NULL,
+    criterion_id text,
+    CONSTRAINT ck_decision_requests__criterion_id_nonempty CHECK (((criterion_id IS NULL) OR (btrim(criterion_id) <> ''::text))),
     CONSTRAINT ck_decision_requests__status CHECK ((status = ANY (ARRAY['open'::text, 'answered'::text, 'cancelled'::text])))
 );
 
@@ -3321,6 +3323,7 @@ CREATE TABLE planner_execution.reviews (
     open_blockers integer DEFAULT 0 NOT NULL,
     summary text DEFAULT ''::text NOT NULL,
     recorded_at timestamp with time zone NOT NULL,
+    attempt_id uuid,
     CONSTRAINT ck_reviews__verdict CHECK ((verdict = ANY (ARRAY['green'::text, 'attention'::text, 'red'::text]))),
     CONSTRAINT ck_reviews__tree_digest CHECK ((tree_digest ~ '^sha256:[0-9a-f]{64}$'::text))
 );
@@ -3554,6 +3557,9 @@ ALTER TABLE ONLY planner_execution.review_requests
 
 ALTER TABLE ONLY planner_execution.reviews
     ADD CONSTRAINT fk_reviews__tasks FOREIGN KEY (run_id, task_id) REFERENCES planner_execution.run_tasks(run_id, id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY planner_execution.reviews
+    ADD CONSTRAINT fk_reviews__attempts FOREIGN KEY (run_id, task_id, attempt_id) REFERENCES planner_execution.attempts(run_id, task_id, id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY planner_execution.result_carry_forwards
     ADD CONSTRAINT fk_result_carry_forwards__target FOREIGN KEY (workspace_id, target_run_id, target_task_id) REFERENCES planner_execution.run_tasks(workspace_id, run_id, id) ON DELETE RESTRICT;

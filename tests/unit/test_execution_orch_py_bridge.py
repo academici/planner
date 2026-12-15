@@ -65,6 +65,7 @@ from planner.kernel.errors import (
 )
 from planner.kernel.id_generator import IdGenerator
 from planner.kernel.ids import (
+    AttemptId,
     ContextManifestId,
     EntityId,
     FileVersionId,
@@ -75,6 +76,7 @@ from planner.kernel.ids import (
     RevisionId,
     RunId,
     ScopeId,
+    TaskId,
     WorkerId,
     WorkspaceId,
 )
@@ -133,6 +135,7 @@ from planner.modules.execution.public import (
     consume_budget,
     enforce_timeouts,
     evaluate_plan_acceptance,
+    expire_leases,
     finalize_stage_context,
     heartbeat_assignment,
     load_execution_schemas,
@@ -2402,6 +2405,11 @@ def test_sql_baseline_strict_fks_offline_pg_adapters_and_fail_closed(
             "REFERENCES planner_execution.run_tasks(run_id, id)"
         ),
         (
+            "fk_reviews__attempts FOREIGN KEY (run_id, task_id, attempt_id) "
+            "REFERENCES planner_execution.attempts(run_id, task_id, id)"
+        ),
+        "ck_decision_requests__criterion_id_nonempty",
+        (
             "fk_budget_reservations__accounts FOREIGN KEY (account_id, run_id) "
             "REFERENCES planner_execution.budget_accounts(id, run_id)"
         ),
@@ -2440,7 +2448,11 @@ def test_sql_baseline_strict_fks_offline_pg_adapters_and_fail_closed(
                 monkeypatch.delitem(sys.modules, stale, raising=False)
 
     from planner.adapters.postgres.context import PostgresContextManifestRepository
-    from planner.adapters.postgres.execution import PostgresRunRepository
+    from planner.adapters.postgres.execution import (
+        PostgresInboxRepository,
+        PostgresReviewRepository,
+        PostgresRunRepository,
+    )
     from planner.adapters.postgres.runtimes import PostgresHostRuntimeRepository
 
     now = datetime(2026, 12, 15, 21, 0, tzinfo=UTC)
@@ -2568,6 +2580,42 @@ def test_sql_baseline_strict_fks_offline_pg_adapters_and_fail_closed(
     pg_rts = PostgresHostRuntimeRepository(cast("Any", _FakeConn([rt_row]))).for_host(ws_id, host_id)
     assert len(pg_rts) == 1
     assert pg_rts[0].runtime_id == "codex"
+
+    req_id = ids.new_id()
+    task_uuid = TaskId(ids.new_id())
+    att_uuid = AttemptId(ids.new_id())
+    req_row = (
+        req_id,
+        ws_id,
+        proj_id,
+        run_id,
+        task_uuid,
+        "Approve AC1",
+        ["approve", "reject"],
+        "open",
+        now,
+        None,
+        1,
+        "AC1",
+    )
+    pg_req = PostgresInboxRepository(cast("Any", _FakeConn([req_row]))).get_request(req_id)
+    assert pg_req.criterion_id == "AC1"
+
+    rev_row = (
+        ids.new_id(),
+        run_id,
+        task_uuid,
+        "reviewer",
+        "green",
+        "sha256:" + "c" * 64,
+        0,
+        "OK",
+        now,
+        att_uuid,
+    )
+    pg_revs = PostgresReviewRepository(cast("Any", _FakeConn([rev_row]))).list_for_task(task_uuid)
+    assert len(pg_revs) == 1
+    assert pg_revs[0].attempt_id == att_uuid
 
 
 def test_fail_closed_when_orch_native_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -5676,4 +5724,669 @@ def test_r3_b3_order_and_m12_schedule_notes() -> None:
     assert autopilot.tick().processed == 0
     with backend.uow(_meta(clock, 4)) as uow:
         assert enforce_timeouts(uow, now=clock.now(), limit=1) == 1
+        uow.commit()
+
+
+def _r4_drive_stage(
+    uow: Any,
+    assignment: Any,
+    *,
+    ids: SeqIds,
+    clock: FakeClock,
+    result_payload: Mapping[str, Any] | None = None,
+    output_digest: str | None = None,
+    outcome_kind: str | None = None,
+) -> Any:
+    dec, rec, _ = advance_task(
+        uow, run_id=assignment.run_id, task_id=assignment.task_id, ids=ids, now=clock.now()
+    )
+    assert dec.action == "run_stage"
+    assert dec.stage_id is not None
+    stage = begin_stage(
+        uow,
+        assignment_id=assignment.id,
+        fencing_token=assignment.fencing_token,
+        stage_id=dec.stage_id,
+        stage_type=_STAGE_TYPE_BY_ID[dec.stage_id],
+        round_no=dec.round_no or 1,
+        ids=ids,
+        now=clock.now(),
+        decision_id=rec.id,
+    )
+    return record_stage_result(
+        uow,
+        assignment_id=assignment.id,
+        fencing_token=assignment.fencing_token,
+        stage_id=dec.stage_id,
+        stage_execution_id=stage.id,
+        round_no=dec.round_no or 1,
+        state=StageState.SUCCEEDED,
+        now=clock.now(),
+        result_payload=result_payload,
+        output_digest=output_digest,
+        outcome_kind=outcome_kind,
+    )
+
+
+def test_r4_b2_output_adhoc_expiry_isolation() -> None:
+    """R4 B2-output: expired attempt digest is not inherited by subsequent attempt."""
+    clock = FakeClock(datetime(2026, 12, 16, 2, 0, tzinfo=UTC))
+    ids = SeqIds(4000)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+    worker_id = WorkerId(ids.new_id())
+    worker2_id = WorkerId(ids.new_id())
+    host_id = HostId(ids.new_id())
+    tree = "sha256:" + "d" * 64
+
+    # 1. Adhoc: Attempt #1 (with or without digest) expires -> empty Attempt #2 escalates OUTPUT_MISSING
+    for had_first_digest in (True, False):
+        sub_backend = _make_backend(clock, ids)
+        with sub_backend.uow(_meta(clock, 1)) as uow:
+            ar, _, ats = run_adhoc(
+                uow,
+                workspace_id=ws_id,
+                project_id=proj_id,
+                scope_id=ScopeId(proj_id),
+                request=AdhocRequestInput(
+                    request_id=f"r4-b2-adhoc-{had_first_digest}",
+                    title="Attempt isolation",
+                    instruction_text="Produce output",
+                    write_scope=("docs/out.md",),
+                ),
+                created_by=actor_id,
+                ids=ids,
+                now=clock.now(),
+            )
+            a1, _, _, _ = claim_assignment(
+                uow,
+                run_id=ar.id,
+                task_id=ats[0].id,
+                worker_id=worker_id,
+                host_id=host_id,
+                ids=ids,
+                now=clock.now(),
+            )
+            _r4_drive_stage(uow, a1, ids=ids, clock=clock)
+            _r4_drive_stage(uow, a1, ids=ids, clock=clock, output_digest=tree if had_first_digest else None)
+            uow.commit()
+
+        clock.advance(301)
+        with sub_backend.uow(_meta(clock, 2)) as uow:
+            assert expire_leases(uow, now=clock.now()) == 1
+            uow.commit()
+
+        with sub_backend.uow(_meta(clock, 3)) as uow:
+            a2, _, att2, _ = claim_assignment(
+                uow,
+                run_id=ar.id,
+                task_id=ats[0].id,
+                worker_id=worker2_id,
+                host_id=host_id,
+                ids=ids,
+                now=clock.now(),
+            )
+            assert att2.id != a1.attempt_id
+            _r4_drive_stage(uow, a2, ids=ids, clock=clock)
+            _r4_drive_stage(uow, a2, ids=ids, clock=clock)  # empty execute on Attempt #2
+            uow.commit()
+
+        with sub_backend.uow(_meta(clock, 4)) as uow:
+            att2_now = uow.repo(AttemptRepository).get(a2.attempt_id)
+            task_now = uow.repo(RunTaskRepository).get(ats[0].id)
+            assert att2_now.output_digest is None
+            assert task_now.output_digest is None
+            dec_empty, _, t_empty = advance_task(
+                uow, run_id=ar.id, task_id=ats[0].id, ids=ids, now=clock.now()
+            )
+            assert dec_empty.action == "escalate"
+            assert "OUTPUT_MISSING" in dec_empty.reason_codes
+            assert t_empty.status is TaskStatus.AWAITING_DECISION
+            uow.commit()
+
+    # Positive control: Attempt #2 WITH its own digest accepts cleanly after Attempt #1 expiry
+    with backend.uow(_meta(clock, 5)) as uow:
+        ar_pos, _, ats_pos = run_adhoc(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=AdhocRequestInput(
+                request_id="r4-b2-adhoc-pos",
+                title="Attempt 2 positive",
+                instruction_text="Produce output",
+                write_scope=("docs/pos.md",),
+            ),
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        ap1, _, _, _ = claim_assignment(
+            uow,
+            run_id=ar_pos.id,
+            task_id=ats_pos[0].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        _r4_drive_stage(uow, ap1, ids=ids, clock=clock)
+        _r4_drive_stage(uow, ap1, ids=ids, clock=clock, output_digest=tree)
+        uow.commit()
+    clock.advance(301)
+    with backend.uow(_meta(clock, 6)) as uow:
+        assert expire_leases(uow, now=clock.now()) == 1
+        uow.commit()
+    with backend.uow(_meta(clock, 7)) as uow:
+        ap2, _, _, _ = claim_assignment(
+            uow,
+            run_id=ar_pos.id,
+            task_id=ats_pos[0].id,
+            worker_id=worker2_id,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        _r4_drive_stage(uow, ap2, ids=ids, clock=clock)
+        _r4_drive_stage(uow, ap2, ids=ids, clock=clock, output_digest=tree)
+        dec_ok, _, t_ok = advance_task(uow, run_id=ar_pos.id, task_id=ats_pos[0].id, ids=ids, now=clock.now())
+        assert dec_ok.action == "accept"
+        assert t_ok.status is TaskStatus.ACCEPTED
+        uow.commit()
+
+
+def test_r4_b2_output_same_attempt_handoff_preserves_digest() -> None:
+    """R4 B2-output: same-attempt handoff across implement -> checks preserves Attempt output_digest."""
+    clock = FakeClock(datetime(2026, 12, 16, 2, 10, tzinfo=UTC))
+    ids = SeqIds(4050)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+    worker_id = WorkerId(ids.new_id())
+    worker2_id = WorkerId(ids.new_id())
+    host_id = HostId(ids.new_id())
+    tree = "sha256:" + "d" * 64
+
+    plan_id = PlanId(ids.new_id())
+    rev_id = RevisionId(ids.new_id())
+    spec, meta, bindings = _sample_specification(
+        plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
+    )
+    es = compile_revision_to_execution_spec(spec, meta)
+    with backend.uow(_meta(clock, 8)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
+        pr, _, pts = start_planned_run(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(plan_id),
+            plan_id=plan_id,
+            revision_id=rev_id,
+            spec=es,
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+            entity_bindings=bindings,
+        )
+        u1 = pts[0]
+        au1, _, att_u1, _ = claim_assignment(
+            uow, run_id=pr.id, task_id=u1.id, worker_id=worker_id, host_id=host_id, ids=ids, now=clock.now()
+        )
+        _r4_drive_stage(uow, au1, ids=ids, clock=clock)
+        _, r_imp, _ = advance_task(uow, run_id=pr.id, task_id=u1.id, ids=ids, now=clock.now())
+        s_imp = begin_stage(
+            uow,
+            assignment_id=au1.id,
+            fencing_token=au1.fencing_token,
+            stage_id="implement",
+            stage_type="agent_step",
+            round_no=1,
+            ids=ids,
+            now=clock.now(),
+            decision_id=r_imp.id,
+        )
+        record_stage_result(
+            uow,
+            assignment_id=au1.id,
+            fencing_token=au1.fencing_token,
+            stage_id="implement",
+            stage_execution_id=s_imp.id,
+            round_no=1,
+            state=StageState.SUCCEEDED,
+            now=clock.now(),
+            output_digest=tree,
+            complete_assignment=True,
+        )
+        d_handoff, _, t_ready = advance_task(uow, run_id=pr.id, task_id=u1.id, ids=ids, now=clock.now())
+        assert (d_handoff.action, d_handoff.stage_id, t_ready.status) == (
+            "run_stage",
+            "checks",
+            TaskStatus.READY,
+        )
+        au2, _, att_u2, _ = claim_assignment(
+            uow, run_id=pr.id, task_id=u1.id, worker_id=worker2_id, host_id=host_id, ids=ids, now=clock.now()
+        )
+        assert att_u2.id == att_u1.id
+        d_chk, r_chk, _ = advance_task(uow, run_id=pr.id, task_id=u1.id, ids=ids, now=clock.now())
+        assert (d_chk.action, d_chk.stage_id) == ("run_stage", "checks")
+        s_chk = begin_stage(
+            uow,
+            assignment_id=au2.id,
+            fencing_token=au2.fencing_token,
+            stage_id="checks",
+            stage_type="run_checks",
+            round_no=1,
+            ids=ids,
+            now=clock.now(),
+            decision_id=r_chk.id,
+        )
+        record_stage_result(
+            uow,
+            assignment_id=au2.id,
+            fencing_token=au2.fencing_token,
+            stage_id="checks",
+            stage_execution_id=s_chk.id,
+            round_no=1,
+            state=StageState.SUCCEEDED,
+            now=clock.now(),
+            result_payload={"checks": [{"check_key": "P1.1:V1", "outcome": "passed"}]},
+            ids=ids,
+        )
+        d_acc, _, t_acc = advance_task(uow, run_id=pr.id, task_id=u1.id, ids=ids, now=clock.now())
+        assert (d_acc.action, t_acc.status) == ("accept", TaskStatus.ACCEPTED)
+        uow.commit()
+
+
+def test_r4_b2_output_review_invalid_and_verdict_spoof() -> None:
+    """R4 B2-output: result_invalid digest & expired ReviewRecord ignored; verdict_green spoof rejected."""
+    clock = FakeClock(datetime(2026, 12, 16, 2, 15, tzinfo=UTC))
+    ids = SeqIds(4100)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+    worker_id = WorkerId(ids.new_id())
+    worker2_id = WorkerId(ids.new_id())
+    host_id = HostId(ids.new_id())
+    tree = "sha256:" + "d" * 64
+
+    # 1. Standalone review: result_invalid (verdict='maybe') with digest MUST NOT seed digest for round 2
+    for had_invalid_digest in (True, False):
+        with backend.uow(_meta(clock, 1)) as uow:
+            rr, _, _, rts = request_review(
+                uow,
+                workspace_id=ws_id,
+                project_id=proj_id,
+                scope_id=ScopeId(proj_id),
+                request=ReviewRequestInput(
+                    request_id=f"r4-b2-rev-{had_invalid_digest}",
+                    title="Invalid review round",
+                    target=ReviewTarget(repository="repo", working_tree=True, tree_digest=tree),
+                ),
+                created_by=actor_id,
+                ids=ids,
+                now=clock.now(),
+            )
+            ra, _, _, _ = claim_assignment(
+                uow,
+                run_id=rr.id,
+                task_id=rts[0].id,
+                worker_id=worker_id,
+                host_id=host_id,
+                ids=ids,
+                now=clock.now(),
+            )
+            _r4_drive_stage(uow, ra, ids=ids, clock=clock)
+            r1_stage = _r4_drive_stage(
+                uow,
+                ra,
+                ids=ids,
+                clock=clock,
+                result_payload={"verdict": "maybe"},
+                output_digest=tree if had_invalid_digest else None,
+            )
+            assert r1_stage.outcome_kind == "result_invalid"
+            assert uow.repo(AttemptRepository).get(ra.attempt_id).output_digest is None
+            assert uow.repo(RunTaskRepository).get(rts[0].id).output_digest is None
+
+            # Round 2 returns verdict=green WITHOUT output_digest and WITHOUT ReviewRecord -> OUTPUT_MISSING
+            r2_stage = _r4_drive_stage(uow, ra, ids=ids, clock=clock, result_payload={"verdict": "green"})
+            assert r2_stage.outcome_kind == "verdict_green"
+            dec_rev, _, t_rev = advance_task(uow, run_id=rr.id, task_id=rts[0].id, ids=ids, now=clock.now())
+            assert dec_rev.action == "escalate"
+            assert "OUTPUT_MISSING" in dec_rev.reason_codes
+            assert t_rev.status is TaskStatus.AWAITING_DECISION
+            uow.commit()
+
+    # 2. Contradictory explicit outcome_kind='verdict_green' with verdict='maybe' is rejected BEFORE recording
+    with backend.uow(_meta(clock, 2)) as uow:
+        rr_spoof, _, _, rts_spoof = request_review(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=ReviewRequestInput(
+                request_id="r4-b2-rev-spoof",
+                title="Spoofed verdict",
+                target=ReviewTarget(repository="repo", working_tree=True, tree_digest=tree),
+            ),
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        ra_spoof, _, _, _ = claim_assignment(
+            uow,
+            run_id=rr_spoof.id,
+            task_id=rts_spoof[0].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        _r4_drive_stage(uow, ra_spoof, ids=ids, clock=clock)
+        d_spoof, rec_spoof, _ = advance_task(
+            uow, run_id=rr_spoof.id, task_id=rts_spoof[0].id, ids=ids, now=clock.now()
+        )
+        assert (d_spoof.action, d_spoof.stage_id) == ("run_stage", "review")
+        st_spoof = begin_stage(
+            uow,
+            assignment_id=ra_spoof.id,
+            fencing_token=ra_spoof.fencing_token,
+            stage_id="review",
+            stage_type="agent_review",
+            round_no=1,
+            ids=ids,
+            now=clock.now(),
+            decision_id=rec_spoof.id,
+        )
+        with pytest.raises(ValidationFailed) as spoof_exc:
+            record_stage_result(
+                uow,
+                assignment_id=ra_spoof.id,
+                fencing_token=ra_spoof.fencing_token,
+                stage_id="review",
+                stage_execution_id=st_spoof.id,
+                round_no=1,
+                state=StageState.SUCCEEDED,
+                now=clock.now(),
+                result_payload={"verdict": "maybe"},
+                output_digest=tree,
+                outcome_kind="verdict_green",
+            )
+        assert spoof_exc.value.code is ErrorCode.SCHEMA_INVALID
+        assert uow.repo(AttemptRepository).get_stage(st_spoof.id).state is StageState.RUNNING
+        assert uow.repo(AttemptRepository).get(ra_spoof.attempt_id).output_digest is None
+        uow.commit()
+
+    # 3. Expired ReviewRecord from Attempt #1 does not satisfy Attempt #2 in REVIEW_REQUEST
+    exp_backend = _make_backend(clock, ids)
+    with exp_backend.uow(_meta(clock, 3)) as uow:
+        rr_exp, _, _, rts_exp = request_review(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(proj_id),
+            request=ReviewRequestInput(
+                request_id="r4-b2-rev-exp-record",
+                title="Expired review record",
+                target=ReviewTarget(repository="repo", working_tree=True, tree_digest=tree),
+            ),
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        ra_e1, _, _, _ = claim_assignment(
+            uow,
+            run_id=rr_exp.id,
+            task_id=rts_exp[0].id,
+            worker_id=worker_id,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        _r4_drive_stage(uow, ra_e1, ids=ids, clock=clock)
+        record_review_verdict(
+            uow,
+            run_id=rr_exp.id,
+            task_id=rts_exp[0].id,
+            profile="reviewer",
+            verdict=ReviewVerdict.GREEN,
+            tree_digest=tree,
+            open_blockers=0,
+            summary="Attempt 1 review",
+            ids=ids,
+            now=clock.now(),
+        )
+        uow.commit()
+    clock.advance(301)
+    with exp_backend.uow(_meta(clock, 4)) as uow:
+        assert expire_leases(uow, now=clock.now()) == 1
+        uow.commit()
+    with exp_backend.uow(_meta(clock, 5)) as uow:
+        ra_e2, _, _, _ = claim_assignment(
+            uow,
+            run_id=rr_exp.id,
+            task_id=rts_exp[0].id,
+            worker_id=worker2_id,
+            host_id=host_id,
+            ids=ids,
+            now=clock.now(),
+        )
+        _r4_drive_stage(uow, ra_e2, ids=ids, clock=clock)
+        _r4_drive_stage(uow, ra_e2, ids=ids, clock=clock, result_payload={"verdict": "green"})
+        dec_re2, _, t_re2 = advance_task(
+            uow, run_id=rr_exp.id, task_id=rts_exp[0].id, ids=ids, now=clock.now()
+        )
+        assert dec_re2.action == "escalate"
+        assert "OUTPUT_MISSING" in dec_re2.reason_codes
+        assert t_re2.status is TaskStatus.AWAITING_DECISION
+        uow.commit()
+
+
+def test_r4_m6_exact_criterion_id_binding_no_substring_match() -> None:
+    """R4 M6: criterion_decision_ids requires exact criterion_id on DecisionRequest, not prompt text."""
+    clock = FakeClock(datetime(2026, 12, 16, 2, 30, tzinfo=UTC))
+    ids = SeqIds(4200)
+    backend = _make_backend(clock, ids)
+
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    plan_id = PlanId(ids.new_id())
+    rev_id = RevisionId(ids.new_id())
+    actor_id = PrincipalId(ids.new_id())
+    worker_id = WorkerId(ids.new_id())
+    host_id = HostId(ids.new_id())
+    tree = "sha256:" + "e" * 64
+
+    spec, meta, bindings = _sample_specification(
+        plan_id=plan_id, revision_id=rev_id, ids=ids, now=clock.now()
+    )
+    es = compile_revision_to_execution_spec(spec, meta)
+
+    with backend.uow(_meta(clock, 1)) as uow:
+        _seed_plan_revision(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            created_by=actor_id,
+            spec=spec,
+            meta=meta,
+            now=clock.now(),
+        )
+        run, _, tasks = start_planned_run(
+            uow,
+            workspace_id=ws_id,
+            project_id=proj_id,
+            scope_id=ScopeId(plan_id),
+            plan_id=plan_id,
+            revision_id=rev_id,
+            spec=es,
+            created_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+            entity_bindings=bindings,
+        )
+        by_key = {t.display_key: t for t in tasks}
+        u1 = by_key["P1.1/U1"]
+
+        # Empty/whitespace criterion_id rejected at creation
+        with pytest.raises(ValidationFailed):
+            open_decision_request(
+                uow,
+                run_id=run.id,
+                task_id=u1.id,
+                prompt="Invalid blank criterion",
+                options=("approve", "reject"),
+                ids=ids,
+                now=clock.now(),
+                criterion_id="   ",
+            )
+
+        # Free-text AC10 prompt (no criterion_id) + explicit AC10-bound request
+        q_freetext_ac10 = open_decision_request(
+            uow,
+            run_id=run.id,
+            task_id=u1.id,
+            prompt="Approve AC10 only?",
+            options=("approve", "reject"),
+            ids=ids,
+            now=clock.now(),
+        )
+        answer_decision_request(
+            uow,
+            request_id=q_freetext_ac10.id,
+            answered_by=actor_id,
+            chosen_option="approve",
+            rationale="AC10 only",
+            ids=ids,
+            now=clock.now(),
+        )
+        q_freetext_ac1 = open_decision_request(
+            uow,
+            run_id=run.id,
+            task_id=u1.id,
+            prompt="Approve AC1 free text without criterion_id",
+            options=("approve", "reject"),
+            ids=ids,
+            now=clock.now(),
+        )
+        answer_decision_request(
+            uow,
+            request_id=q_freetext_ac1.id,
+            answered_by=actor_id,
+            chosen_option="approve",
+            rationale="Free text only",
+            ids=ids,
+            now=clock.now(),
+        )
+        q_bound_ac10 = open_decision_request(
+            uow,
+            run_id=run.id,
+            task_id=u1.id,
+            prompt="Approve AC10",
+            options=("approve", "reject"),
+            ids=ids,
+            now=clock.now(),
+            criterion_id="AC10",
+        )
+        answer_decision_request(
+            uow,
+            request_id=q_bound_ac10.id,
+            answered_by=actor_id,
+            chosen_option="approve",
+            rationale="AC10 approved",
+            ids=ids,
+            now=clock.now(),
+        )
+
+        q_bound_ac1 = open_decision_request(
+            uow,
+            run_id=run.id,
+            task_id=u1.id,
+            prompt="Confirm AC1",
+            options=("approve", "reject"),
+            ids=ids,
+            now=clock.now(),
+            criterion_id="AC1",
+        )
+        answer_decision_request(
+            uow,
+            request_id=q_bound_ac1.id,
+            answered_by=actor_id,
+            chosen_option="approve",
+            rationale="Explicit AC1 approval",
+            ids=ids,
+            now=clock.now(),
+        )
+
+        for key, rev_prof in (
+            ("P1.1/U1", None),
+            ("P1.1/U2", None),
+            ("P1.1#gate", "reviewer"),
+            ("P1#gate", None),
+        ):
+            _, st = _drive_task_via_orch(
+                uow,
+                run_id=run.id,
+                task_id=by_key[key].id,
+                worker_id=worker_id,
+                host_id=host_id,
+                ids=ids,
+                clock=clock,
+                output_digest=tree,
+                tree_digest=tree if rev_prof else None,
+                review_profile=rev_prof,
+            )
+            assert st is TaskStatus.ACCEPTED
+        uow.commit()
+
+    # None of {}, free-text AC10, free-text AC1, or bound AC10 can satisfy AC1!
+    for bad_mapping in (
+        {},
+        {"AC1": q_freetext_ac10.id},
+        {"AC1": q_freetext_ac1.id},
+        {"AC1": q_bound_ac10.id},
+    ):
+        with backend.uow(_meta(clock, 2)) as uow:
+            with pytest.raises(PreconditionFailed) as exc:
+                run_plan_acceptance(
+                    uow,
+                    run_id=run.id,
+                    decided_by=actor_id,
+                    ids=ids,
+                    now=clock.now(),
+                    current_tree_digest=tree,
+                    criterion_decision_ids=bad_mapping,
+                )
+            assert exc.value.code is ErrorCode.NOT_ACCEPTABLE
+            assert exc.value.details.get("reasons") == ["acceptance criterion AC1 is not satisfied"]
+
+    # Positive: DecisionRequest bound explicitly to criterion_id='AC1' satisfies AC1 cleanly
+    with backend.uow(_meta(clock, 3)) as uow:
+        ev_ok, rec_ok = run_plan_acceptance(
+            uow,
+            run_id=run.id,
+            decided_by=actor_id,
+            ids=ids,
+            now=clock.now(),
+            current_tree_digest=tree,
+            criterion_decision_ids={"AC1": q_bound_ac1.id},
+        )
+        assert ev_ok.accepted is True
+        assert ev_ok.missing_criteria == ()
+        assert rec_ok.accepted is True
         uow.commit()

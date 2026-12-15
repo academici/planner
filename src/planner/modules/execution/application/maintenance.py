@@ -57,6 +57,7 @@ def expire_leases(uow: UnitOfWork, *, now: datetime, limit: int = 100) -> int:
                 task,
                 status=TaskStatus.READY,
                 current_attempt_id=None,
+                output_digest=task.output_digest if task.carried_forward_from_task_id is not None else None,
                 fencing_epoch=next_epoch,
                 last_activity_at=now,
                 row_version=task.row_version + 1,

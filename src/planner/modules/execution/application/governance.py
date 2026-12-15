@@ -113,9 +113,9 @@ def _collect_gate_satisfied_criteria(uow: UnitOfWork, tasks: Sequence[RunTask]) 
     attempt_repo = uow.repo(AttemptRepository)
     found: set[str] = set()
     for task in tasks:
-        if task.status is not TaskStatus.ACCEPTED:
+        if task.status is not TaskStatus.ACCEPTED or task.current_attempt_id is None:
             continue
-        for stage in attempt_repo.list_stages_for_task(task.id):
+        for stage in attempt_repo.list_stages(task.current_attempt_id):
             if (
                 stage.state is not StageState.SUCCEEDED
                 or stage.outcome_kind != "accepted"
@@ -158,7 +158,8 @@ def _collect_decision_satisfied_criteria(
             req.run_id != run_id
             or req.workspace_id != workspace_id
             or req.status is not DecisionRequestStatus.ANSWERED
-            or crit not in req.prompt
+            or req.criterion_id is None
+            or req.criterion_id != crit
         ):
             continue
         answer = inbox.get_answer_for_request(request_id)
@@ -221,6 +222,7 @@ def record_review_verdict(  # noqa: PLR0913 - explicit review verdict fields
         open_blockers=open_blockers,
         summary=summary,
         recorded_at=now,
+        attempt_id=task.current_attempt_id,
     )
     review_repo.add_review(record)
     return record
@@ -545,10 +547,20 @@ def open_decision_request(
     options: Sequence[str],
     ids: IdGenerator,
     now: datetime,
+    criterion_id: str | None = None,
 ) -> DecisionRequest:
     """Create an open inbox decision request and move the owning task to ``AWAITING_DECISION``."""
     if not prompt.strip() or not options:
         raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "decision request requires prompt and options")
+    normalized_criterion: str | None = None
+    if criterion_id is not None:
+        normalized_criterion = criterion_id.strip()
+        if not normalized_criterion:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "criterion_id must be non-empty when provided",
+                details={"field": "criterion_id"},
+            )
     run = uow.repo(RunRepository).get(run_id)
     task_repo = uow.repo(RunTaskRepository)
     task = task_repo.get(task_id)
@@ -568,6 +580,7 @@ def open_decision_request(
         options=tuple(options),
         status=DecisionRequestStatus.OPEN,
         created_at=now,
+        criterion_id=normalized_criterion,
     )
     uow.repo(InboxRepository).add_request(request)
     task_repo.save(

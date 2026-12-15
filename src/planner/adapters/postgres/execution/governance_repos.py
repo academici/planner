@@ -13,6 +13,7 @@ from planner.adapters.postgres.core.jsonb import require_aware
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, NotFound, PreconditionFailed
 from planner.kernel.ids import (
+    AttemptId,
     EntityId,
     PlanId,
     PrincipalId,
@@ -252,12 +253,13 @@ class PostgresInboxRepository:
             created_at=cast("datetime", row[8]),
             answered_at=cast("datetime | None", row[9]),
             row_version=int(row[10]),
+            criterion_id=cast("str | None", row[11]),
         )
 
     def get_request(self, request_id: UUID) -> DecisionRequest:
         sql = """
         SELECT id, workspace_id, project_id, run_id, task_id, prompt, options, status,
-               created_at, answered_at, row_version
+               created_at, answered_at, row_version, criterion_id
           FROM planner_execution.decision_requests
          WHERE id = %s
         """
@@ -274,8 +276,8 @@ class PostgresInboxRepository:
         sql = """
         INSERT INTO planner_execution.decision_requests
             (id, workspace_id, project_id, run_id, task_id, prompt, options, status,
-             created_at, answered_at, row_version)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+             created_at, answered_at, row_version, criterion_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         with self._conn.cursor() as cur:
             cur.execute(
@@ -292,6 +294,7 @@ class PostgresInboxRepository:
                     require_aware(request.created_at),
                     None if request.answered_at is None else require_aware(request.answered_at),
                     request.row_version,
+                    request.criterion_id,
                 ),
             )
 
@@ -364,7 +367,7 @@ class PostgresInboxRepository:
     def list_open_for_run(self, run_id: RunId) -> tuple[DecisionRequest, ...]:
         sql = """
         SELECT id, workspace_id, project_id, run_id, task_id, prompt, options, status,
-               created_at, answered_at, row_version
+               created_at, answered_at, row_version, criterion_id
           FROM planner_execution.decision_requests
          WHERE run_id = %s AND status = 'open'
          ORDER BY created_at, id
@@ -442,8 +445,9 @@ class PostgresReviewRepository:
     def add_review(self, record: ReviewRecord) -> None:
         sql = """
         INSERT INTO planner_execution.reviews
-            (id, run_id, task_id, profile, verdict, tree_digest, open_blockers, summary, recorded_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            (id, run_id, task_id, profile, verdict, tree_digest, open_blockers, summary,
+             recorded_at, attempt_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         with self._conn.cursor() as cur:
             cur.execute(
@@ -458,6 +462,7 @@ class PostgresReviewRepository:
                     record.open_blockers,
                     record.summary,
                     require_aware(record.recorded_at),
+                    record.attempt_id,
                 ),
             )
 
@@ -472,11 +477,13 @@ class PostgresReviewRepository:
             open_blockers=int(row[6]),
             summary=cast("str", row[7]),
             recorded_at=cast("datetime", row[8]),
+            attempt_id=None if row[9] is None else AttemptId(cast("UUID", row[9])),
         )
 
     def list_for_task(self, task_id: TaskId) -> tuple[ReviewRecord, ...]:
         sql = """
-        SELECT id, run_id, task_id, profile, verdict, tree_digest, open_blockers, summary, recorded_at
+        SELECT id, run_id, task_id, profile, verdict, tree_digest, open_blockers, summary,
+               recorded_at, attempt_id
           FROM planner_execution.reviews
          WHERE task_id = %s
          ORDER BY recorded_at, id
@@ -487,7 +494,8 @@ class PostgresReviewRepository:
 
     def list_for_run(self, run_id: RunId) -> tuple[ReviewRecord, ...]:
         sql = """
-        SELECT id, run_id, task_id, profile, verdict, tree_digest, open_blockers, summary, recorded_at
+        SELECT id, run_id, task_id, profile, verdict, tree_digest, open_blockers, summary,
+               recorded_at, attempt_id
           FROM planner_execution.reviews
          WHERE run_id = %s
          ORDER BY recorded_at, id

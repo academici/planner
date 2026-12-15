@@ -12,7 +12,16 @@ from uuid import UUID
 
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import PreconditionFailed, ValidationFailed
-from planner.kernel.ids import PlanId, PrincipalId, ProjectId, RevisionId, RunId, TaskId, WorkspaceId
+from planner.kernel.ids import (
+    AttemptId,
+    PlanId,
+    PrincipalId,
+    ProjectId,
+    RevisionId,
+    RunId,
+    TaskId,
+    WorkspaceId,
+)
 
 from .models import TERMINAL_TASK_STATUSES, CheckExecution, RunTask, TaskStatus
 
@@ -121,6 +130,18 @@ class DecisionRequest:
     created_at: datetime
     answered_at: datetime | None = None
     row_version: int = 1
+    criterion_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.criterion_id is not None:
+            normalized = self.criterion_id.strip()
+            if not normalized:
+                raise ValidationFailed(
+                    ErrorCode.SCHEMA_INVALID,
+                    "criterion_id must be non-empty when provided",
+                    details={"field": "criterion_id"},
+                )
+            object.__setattr__(self, "criterion_id", normalized)
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,6 +188,7 @@ class ReviewRecord:
     open_blockers: int
     summary: str
     recorded_at: datetime
+    attempt_id: AttemptId | None = None
 
     def __post_init__(self) -> None:
         if not _DIGEST_RE.fullmatch(self.tree_digest):
