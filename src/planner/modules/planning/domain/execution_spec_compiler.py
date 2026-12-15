@@ -430,6 +430,15 @@ def _resolve_profile(
             return _bounded(role_profiles.get("reviewer", "reviewer"), limit=128)
         if unit.unit_kind is UnitKind.PREPARATION:
             return _bounded(role_profiles.get("scout", default_profile), limit=128)
+    return _bounded(default_profile, limit=128)
+
+
+def _resolve_reviewer_profile(
+    node: TaskNode,
+    *,
+    item: Item | None,
+    role_profiles: Mapping[str, str],
+) -> str:
     if (
         node.review is ReviewMode.REQUIRED
         and item is not None
@@ -437,7 +446,7 @@ def _resolve_profile(
         and item.review.profile
     ):
         return _bounded(item.review.profile, limit=128)
-    return _bounded(default_profile, limit=128)
+    return _bounded(role_profiles.get("reviewer", "reviewer"), limit=128)
 
 
 def _format_write_scope(node: TaskNode) -> tuple[str, ...]:
@@ -657,7 +666,6 @@ def compile_revision_to_execution_spec(
     for edge in graph.edges:
         edges_by_dependent.setdefault(edge.dependent, []).append(edge.prerequisite)
 
-    reviewer_profile = _bounded(role_profiles.get("reviewer", "reviewer"), limit=128)
     compiled_tasks: list[ExecutionTaskSpec] = []
     derived_max_review_rounds = 0
 
@@ -673,6 +681,7 @@ def compile_revision_to_execution_spec(
             default_profile=default_profile,
             role_profiles=role_profiles,
         )
+        reviewer_profile = _resolve_reviewer_profile(node, item=item, role_profiles=role_profiles)
         title, instruction_text = _format_instruction(spec, node, unit=unit, item=item, phase=phase)
         write_scope = _format_write_scope(node)
         checks = tuple(_bounded(binding.check_key, limit=128) for binding in node.checks)

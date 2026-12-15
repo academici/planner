@@ -1,21 +1,18 @@
-"""Built-in planner resources loader and ``planner-skills-bundle`` generator."""
+"""Pure built-in planner resources parsing and ``planner-skills-bundle`` builder/verifier."""
 
 from __future__ import annotations
 
 import gzip
 import io
 import json
+import re
 import tarfile
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
-from importlib import resources
-from importlib.resources.abc import Traversable
-from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
-import planner
 from planner.kernel._ai_core import contracts_module
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, NotFound, ValidationFailed
@@ -36,12 +33,10 @@ __all__ = [
     "BuiltinResources",
     "BuiltinSkillResource",
     "BuiltinWorkflow",
-    "PlannerSkillsBundle",
     "SkillBundleEntry",
     "SkillBundleManifest",
-    "build_planner_skills_bundle",
-    "builtin_resources_root",
-    "load_builtin_resources",
+    "build_skills_bundle_payload",
+    "parse_builtin_resources",
     "verify_planner_skills_bundle",
 ]
 
@@ -53,6 +48,13 @@ BUILTIN_WORKFLOW_KEYS: Final = ("plan-audit", "reviewed-development")
 PLANNER_BUNDLE_ID: Final = "planner-skills-bundle"
 PLANNER_BUNDLE_PUBLISHER: Final = "academici/planner"
 PLANNER_BUNDLE_LICENSE: Final = "MIT AND Apache-2.0"
+
+_BUNDLE_ID_RE: Final = re.compile(r"\A[a-z0-9][a-z0-9_-]{0,63}\Z")
+_SKILL_KEY_RE: Final = re.compile(r"\A[a-z0-9][a-z0-9-]{0,63}\Z")
+_SAFE_RELATIVE_PATH_RE: Final = re.compile(
+    r"\A(?:[A-Za-z0-9_-][A-Za-z0-9._-]*|\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\.\.[A-Za-z0-9._-]+)"
+    r"(?:/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*|\.[A-Za-z0-9_-][A-Za-z0-9._-]*|\.\.[A-Za-z0-9._-]+))*\Z"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +104,21 @@ class BuiltinWorkflow:
     digest: str
 
 
+def _validate_safe_relative_path(path: object, *, field: str) -> str:
+    if (
+        not isinstance(path, str)
+        or not (1 <= len(path) <= 256)
+        or "\n" in path
+        or _SAFE_RELATIVE_PATH_RE.fullmatch(path) is None
+    ):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            f"invalid SafeRelativePath for {field}",
+            details={"field": field, "path": str(path)},
+        )
+    return path
+
+
 @dataclass(frozen=True, slots=True)
 class SkillBundleEntry:
     """Contract-compatible skill entry in ``SkillBundleManifest`` (v1)."""
@@ -116,24 +133,52 @@ class SkillBundleEntry:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> SkillBundleEntry:
+        key = data.get("key")
+        if not isinstance(key, str) or "\n" in key or _SKILL_KEY_RE.fullmatch(key) is None:
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "invalid skill key in bundle entry")
+        parse_resource_key(key, prompt_block=False)
+        version = data.get("version")
+        if not isinstance(version, str):
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "skill entry version must be a string")
+        SemVer.parse(version)
+        path = _validate_safe_relative_path(data.get("path"), field=f"skills[{key}].path")
+        digest = data.get("digest")
+        if not is_digest(digest):
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                f"invalid digest for skill entry {key}",
+            )
+        raw_license = data.get("license")
+        if raw_license is not None and (
+            not isinstance(raw_license, str) or not (1 <= len(raw_license) <= 128)
+        ):
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                f"invalid license for skill entry {key}",
+            )
         roles_raw = data.get("roles", ())
         requires_raw = data.get("requires", ())
+        if not isinstance(roles_raw, (list, tuple)) or not isinstance(requires_raw, (list, tuple)):
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                f"roles and requires must be arrays for skill entry {key}",
+            )
+        roles = tuple(str(item) for item in cast("list[object] | tuple[object, ...]", roles_raw))
+        requires = tuple(str(item) for item in cast("list[object] | tuple[object, ...]", requires_raw))
+        for role in roles:
+            if not (1 <= len(role) <= 64):
+                raise ValidationFailed(ErrorCode.SCHEMA_INVALID, f"invalid role in skill entry {key}")
+        for req in requires:
+            if "\n" in req or _SKILL_KEY_RE.fullmatch(req) is None:
+                raise ValidationFailed(ErrorCode.SCHEMA_INVALID, f"invalid requires key in skill entry {key}")
         return cls(
-            key=str(data["key"]),
-            version=str(data["version"]),
-            path=str(data["path"]),
-            digest=str(data["digest"]),
-            license=None if data.get("license") is None else str(data["license"]),
-            roles=(
-                tuple(str(item) for item in cast("list[object] | tuple[object, ...]", roles_raw))
-                if isinstance(roles_raw, (list, tuple))
-                else ()
-            ),
-            requires=(
-                tuple(str(item) for item in cast("list[object] | tuple[object, ...]", requires_raw))
-                if isinstance(requires_raw, (list, tuple))
-                else ()
-            ),
+            key=key,
+            version=version,
+            path=path,
+            digest=cast("str", digest),
+            license=raw_license,
+            roles=roles,
+            requires=requires,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -169,15 +214,27 @@ class SkillBundleManifest:
                 details={"schema_version": str(data.get("schema_version"))},
             )
         skills_raw = data.get("skills")
-        if not isinstance(skills_raw, (list, tuple)):
-            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "skill bundle manifest skills must be a list")
-        bundle_id = str(data.get("bundle_id", ""))
-        bundle_version = str(data.get("bundle_version", ""))
-        publisher = str(data.get("publisher", ""))
-        license_id = str(data.get("license", ""))
-        archive_digest = str(data.get("archive_digest", ""))
-        if not bundle_id or not publisher or not license_id:
-            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "skill bundle metadata fields must be non-empty")
+        if not isinstance(skills_raw, (list, tuple)) or not skills_raw:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "skill bundle manifest skills must be a non-empty list",
+            )
+        bundle_id = data.get("bundle_id")
+        bundle_version = data.get("bundle_version")
+        publisher = data.get("publisher")
+        license_id = data.get("license")
+        archive_digest = data.get("archive_digest")
+        if not isinstance(bundle_id, str) or "\n" in bundle_id or _BUNDLE_ID_RE.fullmatch(bundle_id) is None:
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "invalid bundle_id in bundle manifest")
+        if (
+            not isinstance(publisher, str)
+            or not (1 <= len(publisher) <= 128)
+            or not isinstance(license_id, str)
+            or not (1 <= len(license_id) <= 128)
+        ):
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "skill bundle metadata fields must be valid")
+        if not isinstance(bundle_version, str):
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "bundle_version must be a string")
         SemVer.parse(bundle_version)
         if not is_digest(archive_digest):
             raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "invalid archive_digest in bundle manifest")
@@ -185,22 +242,14 @@ class SkillBundleManifest:
         for raw_entry in cast("list[object] | tuple[object, ...]", skills_raw):
             if not isinstance(raw_entry, Mapping):
                 raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "skill entry must be an object")
-            entry = SkillBundleEntry.from_dict(cast("Mapping[str, Any]", raw_entry))
-            parse_resource_key(entry.key, prompt_block=False)
-            SemVer.parse(entry.version)
-            if not is_digest(entry.digest):
-                raise ValidationFailed(
-                    ErrorCode.SCHEMA_INVALID,
-                    f"invalid digest for skill entry {entry.key}",
-                )
-            parsed_entries.append(entry)
+            parsed_entries.append(SkillBundleEntry.from_dict(cast("Mapping[str, Any]", raw_entry)))
         return cls(
             schema_version="v1",
             bundle_id=bundle_id,
             bundle_version=bundle_version,
             publisher=publisher,
             license=license_id,
-            archive_digest=archive_digest,
+            archive_digest=cast("str", archive_digest),
             skills=tuple(parsed_entries),
         )
 
@@ -222,7 +271,13 @@ def _validate_bundle_contract(manifest_dict: Mapping[str, Any]) -> SkillBundleMa
     if contracts is not None:
         validate_fn = getattr(contracts, "validate_contract", None)
         if callable(validate_fn):
-            validate_fn("skill_bundle_manifest.schema.json", dict(manifest_dict))
+            try:
+                validate_fn("skill_bundle_manifest.schema.json", dict(manifest_dict))
+            except Exception as exc:
+                raise ValidationFailed(
+                    ErrorCode.SCHEMA_INVALID,
+                    f"skill bundle manifest failed ai_core schema validation: {exc}",
+                ) from exc
     return SkillBundleManifest.from_dict(manifest_dict)
 
 
@@ -274,47 +329,12 @@ class BuiltinResources:
         return found
 
 
-@dataclass(frozen=True, slots=True)
-class PlannerSkillsBundle:
-    manifest: SkillBundleManifest
-    archive_bytes: bytes
-    archive_path: Path | None = None
-    manifest_path: Path | None = None
-
-
-def builtin_resources_root() -> Traversable:
-    """Return the packaged ``planner/resources`` directory without reading cwd or env."""
-    packaged = resources.files("planner") / "resources"
-    if packaged.is_dir():
-        return packaged
-    package_file = getattr(planner, "__file__", None)
-    if package_file is not None:
-        for parent in Path(package_file).resolve().parents:
-            candidate = parent / "src" / "planner" / "resources"
-            if candidate.is_dir():
-                return candidate
-    raise RuntimeError("planner builtin resources not found")
-
-
-def _collect_files(directory: Traversable, prefix: str = "") -> dict[str, bytes]:
-    collected: dict[str, bytes] = {}
-    for entry in sorted(directory.iterdir(), key=lambda item: item.name):
-        rel = f"{prefix}/{entry.name}" if prefix else entry.name
-        if entry.is_dir():
-            collected.update(_collect_files(entry, rel))
-        elif entry.is_file():
-            collected[rel] = entry.read_bytes()
-    return collected
-
-
-def _load_skills(root: Traversable) -> dict[str, BuiltinSkillResource]:
-    skills_dir = root / "skills"
+def _parse_skills(skill_files: Mapping[str, Mapping[str, bytes]]) -> dict[str, BuiltinSkillResource]:
     loaded: dict[str, BuiltinSkillResource] = {}
     for key in BUILTIN_SKILL_KEYS:
-        skill_dir = skills_dir / key
-        if not skill_dir.is_dir():
+        files = skill_files.get(key)
+        if files is None:
             raise RuntimeError(f"missing builtin skill directory: {key}")
-        files = _collect_files(skill_dir)
         if "manifest.toml" not in files or "SKILL.md" not in files:
             raise RuntimeError(f"builtin skill {key} requires manifest.toml and SKILL.md")
         manifest = tomllib.loads(files["manifest.toml"].decode("utf-8"))
@@ -332,21 +352,21 @@ def _load_skills(root: Traversable) -> dict[str, BuiltinSkillResource]:
             license=license_id,
             requires=requires,
             manifest=MappingProxyType(manifest),
-            files=MappingProxyType(files),
+            files=MappingProxyType(dict(sorted(files.items()))),
             digest=resource_digest(files),
             skill_md_digest=file_digest(files["SKILL.md"]),
         )
     return loaded
 
 
-def _load_plan_templates(root: Traversable) -> dict[str, BuiltinPlanTemplate]:
-    templates_dir = root / "plan-templates"
+def _parse_plan_templates(
+    template_files: Mapping[str, Mapping[str, bytes]],
+) -> dict[str, BuiltinPlanTemplate]:
     loaded: dict[str, BuiltinPlanTemplate] = {}
     for key in BUILTIN_PLAN_TEMPLATE_KEYS:
-        tmpl_dir = templates_dir / key
-        if not tmpl_dir.is_dir():
+        files = template_files.get(key)
+        if files is None:
             raise RuntimeError(f"missing builtin plan template directory: {key}")
-        files = _collect_files(tmpl_dir)
         if "manifest.toml" not in files or "template.json" not in files:
             raise RuntimeError(f"builtin plan template {key} requires manifest.toml and template.json")
         manifest = tomllib.loads(files["manifest.toml"].decode("utf-8"))
@@ -364,20 +384,18 @@ def _load_plan_templates(root: Traversable) -> dict[str, BuiltinPlanTemplate]:
             inputs_schema=MappingProxyType(dict(inputs_schema)),
             template_json=template_text,
             manifest=MappingProxyType(manifest),
-            files=MappingProxyType(files),
+            files=MappingProxyType(dict(sorted(files.items()))),
             digest=resource_digest(files),
         )
     return loaded
 
 
-def _load_agent_profiles(root: Traversable) -> dict[str, BuiltinAgentProfile]:
-    profiles_dir = root / "agent-profiles"
+def _parse_agent_profiles(profile_files: Mapping[str, bytes]) -> dict[str, BuiltinAgentProfile]:
     loaded: dict[str, BuiltinAgentProfile] = {}
     for key in BUILTIN_AGENT_PROFILE_KEYS:
-        node = profiles_dir / f"{key}.toml"
-        if not node.is_file():
+        raw_bytes = profile_files.get(key)
+        if raw_bytes is None:
             raise RuntimeError(f"missing builtin agent profile: {key}.toml")
-        raw_bytes = node.read_bytes()
         raw_toml = raw_bytes.decode("utf-8")
         doc = tomllib.loads(raw_toml)
         profile = parse_agent_profile(doc)
@@ -394,14 +412,12 @@ def _load_agent_profiles(root: Traversable) -> dict[str, BuiltinAgentProfile]:
     return loaded
 
 
-def _load_workflows(root: Traversable) -> dict[str, BuiltinWorkflow]:
-    workflows_dir = root / "workflows"
+def _parse_workflows(workflow_files: Mapping[str, bytes]) -> dict[str, BuiltinWorkflow]:
     loaded: dict[str, BuiltinWorkflow] = {}
     for key in BUILTIN_WORKFLOW_KEYS:
-        node = workflows_dir / f"{key}.toml"
-        if not node.is_file():
+        raw_bytes = workflow_files.get(key)
+        if raw_bytes is None:
             raise RuntimeError(f"missing builtin workflow: {key}.toml")
-        raw_bytes = node.read_bytes()
         raw_toml = raw_bytes.decode("utf-8")
         doc = tomllib.loads(raw_toml)
         if doc.get("id") != key:
@@ -422,14 +438,19 @@ def _load_workflows(root: Traversable) -> dict[str, BuiltinWorkflow]:
     return loaded
 
 
-def load_builtin_resources(root: Traversable | None = None) -> BuiltinResources:
-    """Load and validate all built-in planner skills, templates, profiles, and workflows."""
-    resolved_root = builtin_resources_root() if root is None else root
+def parse_builtin_resources(
+    *,
+    skill_files: Mapping[str, Mapping[str, bytes]],
+    template_files: Mapping[str, Mapping[str, bytes]],
+    profile_files: Mapping[str, bytes],
+    workflow_files: Mapping[str, bytes],
+) -> BuiltinResources:
+    """Validate and assemble ``BuiltinResources`` from in-memory file byte mappings."""
     return BuiltinResources(
-        skills=MappingProxyType(_load_skills(resolved_root)),
-        plan_templates=MappingProxyType(_load_plan_templates(resolved_root)),
-        agent_profiles=MappingProxyType(_load_agent_profiles(resolved_root)),
-        workflows=MappingProxyType(_load_workflows(resolved_root)),
+        skills=MappingProxyType(_parse_skills(skill_files)),
+        plan_templates=MappingProxyType(_parse_plan_templates(template_files)),
+        agent_profiles=MappingProxyType(_parse_agent_profiles(profile_files)),
+        workflows=MappingProxyType(_parse_workflows(workflow_files)),
     )
 
 
@@ -453,18 +474,15 @@ def _deterministic_tar_gz(entries: Mapping[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
-def build_planner_skills_bundle(
-    output_dir: Path | None = None,
+def build_skills_bundle_payload(
+    builtins: BuiltinResources,
     *,
     bundle_version: str = "0.1.0",
     publisher: str = PLANNER_BUNDLE_PUBLISHER,
     license_id: str = PLANNER_BUNDLE_LICENSE,
-    root: Traversable | None = None,
-) -> PlannerSkillsBundle:
-    """Build deterministic ``planner-skills-bundle`` archive and ``SkillBundleManifest``."""
+) -> tuple[SkillBundleManifest, bytes]:
+    """Build deterministic ``planner-skills-bundle`` manifest and tar.gz bytes in memory."""
     SemVer.parse(bundle_version)
-    builtins = load_builtin_resources(root)
-
     archive_files: dict[str, bytes] = {}
     skill_entries: list[SkillBundleEntry] = []
     for key in sorted(builtins.skills):
@@ -495,24 +513,7 @@ def build_planner_skills_bundle(
         skills=tuple(skill_entries),
     )
     _validate_bundle_contract(manifest.to_dict())
-
-    archive_path: Path | None = None
-    manifest_path: Path | None = None
-    if output_dir is not None:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        archive_path = output_dir / f"{PLANNER_BUNDLE_ID}-{bundle_version}.tar.gz"
-        manifest_path = output_dir / f"{PLANNER_BUNDLE_ID}-{bundle_version}.manifest.json"
-        archive_path.write_bytes(archive_bytes)
-        manifest_path.write_text(
-            json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8"
-        )
-
-    return PlannerSkillsBundle(
-        manifest=manifest,
-        archive_bytes=archive_bytes,
-        archive_path=archive_path,
-        manifest_path=manifest_path,
-    )
+    return manifest, archive_bytes
 
 
 def verify_planner_skills_bundle(

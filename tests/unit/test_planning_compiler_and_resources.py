@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import copy
+import importlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tomllib
 from collections.abc import Generator, Mapping
@@ -52,9 +54,8 @@ from planner.modules.planning.ports import AgentTypeRepository
 T = TypeVar("T")
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_AI_CORE_ROOT = _REPO_ROOT.parent / "ai-core"
-if not _AI_CORE_ROOT.exists():
-    _AI_CORE_ROOT = Path("/home/vostrikov/projects/packages/ai-core")
+_ENV_AI_CORE_ROOT = os.environ.get("AI_CORE_ROOT")
+_AI_CORE_ROOT = Path(_ENV_AI_CORE_ROOT) if _ENV_AI_CORE_ROOT else (_REPO_ROOT.parent / "ai-core")
 
 
 class _DeterministicIdGen:
@@ -330,18 +331,20 @@ def _sample_spec_doc(ids: _DeterministicIdGen, *, goal_suffix: str = "v1") -> Js
 
 def _validate_against_ai_core_schema(schema_name: str, payload: dict[str, Any]) -> None:
     """Validate against the real ai-core v1 JSON schema when ai_core/jsonschema is present."""
-    schema_dir = _AI_CORE_ROOT / "schemas" / "v1"
-    if not schema_dir.is_dir():
-        return
-    if importlib.util.find_spec("jsonschema") is None:
-        return
-    ai_core_python = _AI_CORE_ROOT / "python" / "src"
-    if importlib.util.find_spec("ai_core") is None and ai_core_python.is_dir():
-        sys.path.insert(0, str(ai_core_python))
     if importlib.util.find_spec("ai_core") is not None:
         ai_core = importlib.import_module("ai_core")
         ai_core.validate_contract(schema_name, payload)
         return
+    schema_dir = _AI_CORE_ROOT / "schemas" / "v1"
+    if not schema_dir.is_dir() or importlib.util.find_spec("jsonschema") is None:
+        return
+    ai_core_python = _AI_CORE_ROOT / "python" / "src"
+    if ai_core_python.is_dir():
+        sys.path.insert(0, str(ai_core_python))
+        if importlib.util.find_spec("ai_core") is not None:
+            ai_core = importlib.import_module("ai_core")
+            ai_core.validate_contract(schema_name, payload)
+            return
     if importlib.util.find_spec("referencing") is not None:
         jsonschema = importlib.import_module("jsonschema")
         referencing = importlib.import_module("referencing")
@@ -866,3 +869,401 @@ def test_builtin_planner_resources_and_skills_bundle_without_skills_package(tmp_
     with pytest.raises(Conflict) as skill_tamper_err:
         ext_public.verify_planner_skills_bundle(bad_archive, bad_manifest)
     assert skill_tamper_err.value.code is ErrorCode.EXTENSION_DIGEST_CONFLICT
+
+
+def test_execution_spec_compiler_preserves_custom_review_profile_on_unit_and_unitless_items() -> None:
+    ids = _DeterministicIdGen("compiler-review-profile")
+    ws_id = WorkspaceId(ids.new_id())
+    proj_id = ProjectId(ids.new_id())
+    actor = PrincipalId(ids.new_id())
+    plan = new_plan(
+        PlanId(ids.new_id()),
+        _ProjectRefObj(ws_id, proj_id),
+        "review-profile-plan",
+        "Review profile preservation",
+        actor,
+        _now(),
+        purpose=PlanPurpose.STANDARD,
+    )
+    doc = _sample_spec_doc(ids)
+    cast("list[dict[str, Any]]", doc["items"]).append(
+        {
+            "id": str(ids.new_id()),
+            "key": "P1.2",
+            "phase": "P1",
+            "title": "Harden policy boundary",
+            "summary": "Unitless item with dedicated security reviewer",
+            "why": "Keep execute on executor profile and agent_review on security-reviewer",
+            "work_kind": "code",
+            "deliverables": ["Hardened policy checks"],
+            "change_hints": [{"mount": "repo", "pattern": "src/planner/security/**", "change": "modify"}],
+            "review": {
+                "mode": "required",
+                "profile": "security-reviewer",
+                "independence": "separate_runtime",
+                "max_rounds": 4,
+                "covers": ["P1.2"],
+                "required_evidence": ["diff"],
+            },
+        }
+    )
+    schemas = plan_public.load_planning_schemas()
+    schemas.require_valid(SPECIFICATION_URN, doc)
+    norm_doc = normalize_document(doc)
+    spec, _findings = from_document(norm_doc)
+    meta = new_revision_meta(
+        RevisionId(ids.new_id()),
+        plan,
+        content_digest=specification_digest(norm_doc),
+        origin=RevisionOrigin.DRAFT,
+        restored_from=None,
+        change_reason="verify per-task review profiles",
+        actor=actor,
+        now=_now(10),
+    )
+
+    compiled = plan_public.compile_revision_to_execution_spec(spec, meta)
+    by_key = {task.task_key: task for task in compiled.tasks}
+
+    # Unit-bearing item: P1.1#gate and its agent_review step both keep 'plan-auditor'
+    item_gate = by_key["P1.1#gate"]
+    gate_steps = {step.step_id: step for step in (item_gate.steps or ())}
+    assert item_gate.profile == "plan-auditor"
+    assert gate_steps["agent-review"].kind == "agent_review"
+    assert gate_steps["agent-review"].profile == "plan-auditor"
+
+    # Unit-less item: task/execute stay on 'executor', while agent_review uses 'security-reviewer'
+    unitless = by_key["P1.2"]
+    unitless_steps = {step.step_id: step for step in (unitless.steps or ())}
+    assert unitless.profile == "executor"
+    assert unitless.write_scope == ("src/planner/security/**",)
+    assert unitless.review_required is True
+    assert unitless_steps["execute"].kind == "agent_step"
+    assert unitless_steps["execute"].profile == "executor"
+    assert unitless_steps["agent-review"].kind == "agent_review"
+    assert unitless_steps["agent-review"].profile == "security-reviewer"
+    assert compiled.limits.max_review_rounds == 4
+    _validate_against_ai_core_schema("execution_spec.schema.json", compiled.to_dict())
+
+
+def test_agent_type_validation_blocks_capabilities_compound_secrets_truthy_bypass_and_nested_profiles() -> (
+    None
+):
+    ids = _DeterministicIdGen("agent-type-hardening")
+    scope_id = ScopeId(ids.new_id())
+    actor = PrincipalId(ids.new_id())
+    repo = _InMemoryAgentTypeRepo()
+    uow = _TestUnitOfWork({AgentTypeRepository: repo})
+
+    # Legitimate plural token budget and explicit False bypass flags remain valid
+    valid = plan_public.create_agent_type_entry(
+        uow,
+        scope_id=scope_id,
+        key="hardened-reviewer",
+        spec=AgentTypeSpec(
+            role="advisor",
+            title="Hardened Reviewer",
+            description="Validates budgets without leaking secrets.",
+            permission_layer={"tools": {"allow": ["fs.read"]}, "bypass_host_policy": False},
+            context={"inherit_user_global": False, "skills_budget_tokens": 6000},
+        ),
+        actor=actor,
+        now=_now(),
+        ids=ids,
+    )
+    exported = plan_public.export_agent_profile(valid)
+    assert exported.host_policy_bypass is False
+
+    # 1 & 2: Secret patterns inside required_capabilities / optional_capabilities
+    for idx, spec in enumerate(
+        (
+            AgentTypeSpec(
+                role="executor",
+                title="Cap Leak 1",
+                description="Token in required_capabilities",
+                required_capabilities=("sk-proj-1234567890abcdef",),
+            ),
+            AgentTypeSpec(
+                role="executor",
+                title="Cap Leak 2",
+                description="Secret URI in optional_capabilities",
+                optional_capabilities=("secret://vault/prod/api-token",),
+            ),
+        )
+    ):
+        with pytest.raises(Forbidden) as cap_err:
+            plan_public.create_agent_type_entry(
+                uow,
+                scope_id=scope_id,
+                key=f"bad-cap-{idx}",
+                spec=spec,
+                actor=actor,
+                now=_now(idx + 1),
+                ids=ids,
+            )
+        assert cap_err.value.code is ErrorCode.FORBIDDEN
+
+    # 3: Compound secret keys in permission_layer / context (snake, kebab, camelCase)
+    for idx, layer in enumerate(
+        (
+            {"github_token": "plain-placeholder"},
+            {"openai_api_key": "plain-placeholder"},
+            {"x-api-key": "plain-placeholder"},
+            {"db_password": "plain-placeholder"},
+            {"githubToken": "plain-placeholder"},
+        )
+    ):
+        with pytest.raises(Forbidden) as key_err:
+            plan_public.create_agent_type_entry(
+                uow,
+                scope_id=scope_id,
+                key=f"bad-secret-key-{idx}",
+                spec=AgentTypeSpec(
+                    role="executor",
+                    title="Compound Secret Key",
+                    description="Attempts compound secret key",
+                    permission_layer=layer,
+                ),
+                actor=actor,
+                now=_now(10 + idx),
+                ids=ids,
+            )
+        assert key_err.value.code is ErrorCode.FORBIDDEN
+
+    # 4 & 5: Non-False/non-None values on HOST_BYPASS_KEYS (string "true", int 1, int 0, string "false")
+    for idx, layer in enumerate(
+        (
+            {"bypass_host_policy": "true"},
+            {"bypass_host_policy": 1},
+            {"bypass_host_policy": 0},
+            {"bypass-host-policy": "false"},
+        )
+    ):
+        with pytest.raises(ValidationFailed) as bypass_val_err:
+            plan_public.create_agent_type_entry(
+                uow,
+                scope_id=scope_id,
+                key=f"bad-bypass-val-{idx}",
+                spec=AgentTypeSpec(
+                    role="executor",
+                    title="Truthy Bypass",
+                    description="Attempts non-boolean bypass value",
+                    permission_layer=layer,
+                ),
+                actor=actor,
+                now=_now(20 + idx),
+                ids=ids,
+            )
+        assert bypass_val_err.value.code is ErrorCode.EXTENSION_WIDENS_PERMISSIONS
+
+    # 6: Nested policy_profile / isolation_profile overrides inside permission_layer or context
+    for idx, (layer, ctx) in enumerate(
+        (
+            ({"policy_profile": "trusted-full-access"}, {"inherit_user_global": False}),
+            ({"nested": {"policy_profile": "unconfined"}}, {"inherit_user_global": False}),
+            ({}, {"inherit_user_global": False, "isolation_profile": "privileged"}),
+        )
+    ):
+        with pytest.raises(ValidationFailed) as nested_err:
+            plan_public.create_agent_type_entry(
+                uow,
+                scope_id=scope_id,
+                key=f"bad-nested-profile-{idx}",
+                spec=AgentTypeSpec(
+                    role="executor",
+                    title="Nested Profile Override",
+                    description="Attempts forbidden nested profile override",
+                    permission_layer=layer,
+                    context=ctx,
+                ),
+                actor=actor,
+                now=_now(30 + idx),
+                ids=ids,
+            )
+        assert nested_err.value.code is ErrorCode.EXTENSION_WIDENS_PERMISSIONS
+
+
+def test_extensions_resolve_resource_resolves_all_builtins_with_empty_pack_repos() -> None:
+    class _EmptyPackRepo:
+        def list_versions(self) -> tuple[Any, ...]:
+            return ()
+
+    class _EmptyResourceRepo:
+        def versions_of(self, kind: Any, key: str, pack_version_ids: Any) -> tuple[Any, ...]:
+            del kind, key, pack_version_ids
+            return ()
+
+        def list_in_pack_versions(self, pack_version_ids: Any, *, kind: Any = None) -> tuple[Any, ...]:
+            del pack_version_ids, kind
+            return ()
+
+    class _EmptyQuarantineRepo:
+        def quarantined_ids(self, version_ids: Any) -> frozenset[Any]:
+            del version_ids
+            return frozenset()
+
+    from planner.modules.extensions.ports import QuarantineRepository
+
+    class _DefaultExtConfig:
+        def __init__(self) -> None:
+            self._values: dict[str, Any] = {
+                "extensions.packs.priority": {},
+                "extensions.packs.enabled": [],
+                "extensions.packs.versions": {},
+                "extensions.resources.pinned": {},
+                "extensions.role_profiles": {},
+            }
+
+        def get(self, key: str) -> Any:
+            return self._values[key]
+
+    uow = _TestUnitOfWork(
+        {
+            ext_public.PackRepository: _EmptyPackRepo(),
+            ext_public.ResourceRepository: _EmptyResourceRepo(),
+            QuarantineRepository: _EmptyQuarantineRepo(),
+        }
+    )
+    cfg = cast("Any", _DefaultExtConfig())
+
+    for skill_key in ext_public.BUILTIN_SKILL_KEYS:
+        view = ext_public.resolve_resource(uow, ext_public.ResourceKind.SKILL, skill_key, config=cfg)
+        assert view.key == skill_key
+        loaded = ext_public.get_resource_version(
+            uow, cast("Any", view.resource_version_id), include_bodies=True
+        )
+        assert loaded.bodies is not None
+        assert "SKILL.md" in loaded.bodies
+
+    for tmpl_key in ext_public.BUILTIN_PLAN_TEMPLATE_KEYS:
+        view = ext_public.resolve_resource(uow, ext_public.ResourceKind.PLAN_TEMPLATE, tmpl_key, config=cfg)
+        assert view.key == tmpl_key
+        loaded = ext_public.get_resource_version(
+            uow, cast("Any", view.resource_version_id), include_bodies=True
+        )
+        assert loaded.bodies is not None
+        assert "template.json" in loaded.bodies
+
+    for prof_key in ext_public.BUILTIN_AGENT_PROFILE_KEYS:
+        view = ext_public.resolve_resource(uow, ext_public.ResourceKind.AGENT_PROFILE, prof_key, config=cfg)
+        assert view.key == prof_key
+
+    for wf_key in ext_public.BUILTIN_WORKFLOW_KEYS:
+        view = ext_public.resolve_resource(uow, ext_public.ResourceKind.WORKFLOW, wf_key, config=cfg)
+        assert view.key == wf_key
+
+    with pytest.raises(NotFound):
+        ext_public.resolve_resource(uow, ext_public.ResourceKind.SKILL, "unknown-skill", config=cfg)
+
+
+def test_postgres_agent_type_repository_serializes_nested_frozen_mappings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if importlib.util.find_spec("psycopg") is None:
+        from types import ModuleType
+
+        class _StubJsonb:
+            def __init__(self, obj: object, dumps: Any = json.dumps) -> None:
+                self.obj = obj
+                self.dumps = dumps
+
+        psycopg_mod = ModuleType("psycopg")
+        psycopg_types = ModuleType("psycopg.types")
+        psycopg_types_json = ModuleType("psycopg.types.json")
+        psycopg_errors = ModuleType("psycopg.errors")
+        psycopg_pool = ModuleType("psycopg_pool")
+
+        cast("Any", psycopg_mod).Connection = object
+        cast("Any", psycopg_mod).Cursor = object
+        cast("Any", psycopg_mod).Error = Exception
+        cast("Any", psycopg_mod).OperationalError = Exception
+        cast("Any", psycopg_types_json).Jsonb = _StubJsonb
+        cast("Any", psycopg_types).json = psycopg_types_json
+        cast("Any", psycopg_errors).Diagnostic = object
+        cast("Any", psycopg_mod).types = psycopg_types
+        cast("Any", psycopg_mod).errors = psycopg_errors
+        cast("Any", psycopg_pool).PoolTimeout = Exception
+
+        for name, mod in (
+            ("psycopg", psycopg_mod),
+            ("psycopg.types", psycopg_types),
+            ("psycopg.types.json", psycopg_types_json),
+            ("psycopg.errors", psycopg_errors),
+            ("psycopg_pool", psycopg_pool),
+        ):
+            monkeypatch.setitem(sys.modules, name, mod)
+        for stale in list(sys.modules):
+            if stale.startswith("planner.adapters.postgres"):
+                monkeypatch.delitem(sys.modules, stale, raising=False)
+
+    from planner.adapters.postgres.planning.agent_types import PostgresAgentTypeRepository
+    from planner.modules.planning.domain.agent_type import create_agent_type, update_agent_type
+
+    class _FakeCursor:
+        def __init__(self, row: tuple[Any, ...] | None) -> None:
+            self._row = row
+
+        def fetchone(self) -> tuple[Any, ...] | None:
+            return self._row
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.recorded_dumps: list[str] = []
+
+        def execute(self, query: str, params: tuple[Any, ...]) -> _FakeCursor:
+            del query
+            for param in params:
+                dumps_fn = getattr(param, "dumps", None)
+                if callable(dumps_fn):
+                    self.recorded_dumps.append(str(dumps_fn(param.obj)))
+            return _FakeCursor((params[-2],))
+
+    ids = _DeterministicIdGen("pg-agent-type")
+    scope_id = ScopeId(ids.new_id())
+    actor = PrincipalId(ids.new_id())
+    spec = AgentTypeSpec(
+        role="advisor",
+        title="Plan Auditor",
+        description="Nested permission_layer and context budgets",
+        permission_layer={"tools": {"allow": ["fs.read"]}},
+        context={"inherit_user_global": False, "budgets": {"supporting": 0}},
+        prompt={"role_contract": ("advisor/role", "advisor/plan_auditor")},
+    )
+    created = create_agent_type(
+        AgentTypeId(ids.new_id()),
+        scope_id,
+        "plan-auditor",
+        spec,
+        actor=actor,
+        now=_now(),
+    )
+    updated = update_agent_type(
+        created,
+        spec,
+        expected_version=1,
+        actor=actor,
+        now=_now(5),
+    )
+
+    conn = _FakeConn()
+    pg_repo = PostgresAgentTypeRepository(cast("Any", conn))
+    pg_repo.add(created)
+    pg_repo.save(updated, expected_version=1)
+
+    assert any('"allow":["fs.read"]' in dumped for dumped in conn.recorded_dumps)
+    assert any('"supporting":0' in dumped for dumped in conn.recorded_dumps)
+
+
+def test_skill_bundle_manifest_rejects_empty_skills_and_unsafe_paths(tmp_path: Path) -> None:
+    bundle = ext_public.build_planner_skills_bundle(tmp_path / "b", bundle_version="0.1.0")
+    empty_skills = bundle.manifest.to_dict()
+    empty_skills["skills"] = []
+    with pytest.raises(ValidationFailed) as empty_err:
+        ext_public.verify_planner_skills_bundle(bundle.archive_bytes, empty_skills)
+    assert empty_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    unsafe_path = bundle.manifest.to_dict()
+    unsafe_path["skills"][0]["path"] = "../escape/SKILL.md"
+    with pytest.raises(ValidationFailed) as path_err:
+        ext_public.verify_planner_skills_bundle(bundle.archive_bytes, unsafe_path)
+    assert path_err.value.code is ErrorCode.SCHEMA_INVALID

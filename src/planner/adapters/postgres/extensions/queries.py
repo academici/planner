@@ -149,6 +149,8 @@ _ADD_PINNED_RESOURCE: Final = """
 INSERT INTO planner_extensions.pinned_resources
     (id, scope_id, kind, key, version, digest, manifest, pinned_by, pinned_at)
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (scope_id, kind, key, version) DO NOTHING
+RETURNING id
 """
 _FIND_PINNED_RESOURCE: Final = """
 SELECT id, scope_id, kind, key, version, digest, manifest, pinned_by, pinned_at
@@ -267,8 +269,8 @@ def release_quarantine(conn: psycopg.Connection, params: Params) -> Row | None:
     return conn.execute(_RELEASE_QUARANTINE, params).fetchone()
 
 
-def add_pinned_resource(conn: psycopg.Connection, params: Params) -> None:
-    conn.execute(_ADD_PINNED_RESOURCE, params)
+def add_pinned_resource(conn: psycopg.Connection, params: Params) -> Row | None:
+    return conn.execute(_ADD_PINNED_RESOURCE, params).fetchone()
 
 
 def find_pinned_resource(conn: psycopg.Connection, params: Params) -> Row | None:

@@ -18,7 +18,7 @@ from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, Forbidden, ValidationFailed
 from planner.kernel.ids import PrincipalId, ScopeId
 from planner.kernel.json_types import JsonValue
-from planner.modules.extensions.domain.keys import SemVer, parse_resource_key
+from planner.modules.extensions.public import SemVer, parse_resource_key
 
 __all__ = [
     "ALLOWED_ISOLATION_PROFILES",
@@ -34,6 +34,7 @@ __all__ = [
     "create_agent_type",
     "export_agent_profile",
     "freeze_value",
+    "thaw_value",
     "update_agent_type",
 ]
 
@@ -104,6 +105,52 @@ _SECRET_VALUE_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
 
 _DIGEST_SHA256: Final = re.compile(r"sha256:[0-9a-f]{64}")
 
+_SECRET_KEY_TOKENS: Final = frozenset(
+    {
+        "token",
+        "apikey",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "passwd",
+        "credential",
+        "credentials",
+        "authorization",
+        "bearer",
+        "cookie",
+        "cookies",
+        "passphrase",
+    }
+)
+
+_SECRET_KEY_BIGRAMS: Final = frozenset(
+    {
+        ("api", "key"),
+        ("api", "keys"),
+        ("api", "token"),
+        ("api", "tokens"),
+        ("access", "key"),
+        ("access", "keys"),
+        ("access", "tokens"),
+        ("auth", "header"),
+        ("auth", "key"),
+        ("auth", "token"),
+        ("auth", "tokens"),
+        ("bearer", "token"),
+        ("client", "key"),
+        ("encryption", "key"),
+        ("master", "key"),
+        ("pem", "key"),
+        ("private", "key"),
+        ("secret", "key"),
+        ("session", "tokens"),
+        ("signing", "key"),
+        ("ssh", "key"),
+        ("tls", "key"),
+    }
+)
+
 
 class AgentTypeState(StrEnum):
     ACTIVE = "active"
@@ -123,16 +170,32 @@ def freeze_value(value: object) -> object:
     return value
 
 
-def _thaw_value(value: object) -> JsonValue:
+def thaw_value(value: object) -> JsonValue:
     """Convert frozen values back into plain JSON-serializable copies."""
     if isinstance(value, Mapping):
         mapping = cast("Mapping[str, object]", value)
-        return {str(k): _thaw_value(v) for k, v in mapping.items()}
+        return {str(k): thaw_value(v) for k, v in mapping.items()}
     if isinstance(value, (list, tuple)):
-        return [_thaw_value(item) for item in cast("Iterable[object]", value)]
+        return [thaw_value(item) for item in cast("Iterable[object]", value)]
     if isinstance(value, bool | int | float | str) or value is None:
         return value
     return str(value)
+
+
+def _normalize_key(key: str) -> tuple[str, tuple[str, ...]]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", key)
+    normalized = re.sub(r"[^a-z0-9]+", "_", spaced.lower()).strip("_")
+    tokens = tuple(part for part in normalized.split("_") if part)
+    return normalized, tokens
+
+
+def _is_secret_key(key: str) -> bool:
+    normalized, tokens = _normalize_key(key)
+    if normalized in SECRET_KEY_NAMES:
+        return True
+    if any(tok in _SECRET_KEY_TOKENS for tok in tokens):
+        return True
+    return any((tokens[idx], tokens[idx + 1]) in _SECRET_KEY_BIGRAMS for idx in range(len(tokens) - 1))
 
 
 def _check_text_no_secrets(text: str, *, field_path: str) -> None:
@@ -153,19 +216,41 @@ def _validate_structure_no_secrets_or_bypass(value: object, *, path: str) -> Non
         mapping = cast("Mapping[object, object]", value)
         for raw_key, item in mapping.items():
             key = str(raw_key)
-            key_lower = key.lower()
+            normalized, _tokens = _normalize_key(key)
             child_path = f"{path}.{key}"
-            if key_lower in SECRET_KEY_NAMES:
+            if _is_secret_key(key):
                 raise Forbidden(
                     ErrorCode.FORBIDDEN,
                     f"secret/token key {child_path!r} is forbidden in agent type profiles",
                     details={"field": child_path, "reason": "secret_key_forbidden"},
                 )
-            if key_lower in HOST_BYPASS_KEYS and item is True:
+            if normalized in HOST_BYPASS_KEYS and item is not False and item is not None:
                 raise ValidationFailed(
                     ErrorCode.EXTENSION_WIDENS_PERMISSIONS,
-                    f"host policy bypass flag {child_path!r}=true is forbidden in agent types",
+                    f"host policy bypass flag {child_path!r} must be false or null in agent types",
                     details={"field": child_path, "reason": "host_policy_bypass"},
+                )
+            if normalized == "policy_profile" and (
+                not isinstance(item, str)
+                or item in FORBIDDEN_POLICY_PROFILES
+                or item not in ALLOWED_POLICY_PROFILES
+            ):
+                raise ValidationFailed(
+                    ErrorCode.EXTENSION_WIDENS_PERMISSIONS,
+                    f"nested policy_profile {item!r} at {child_path!r} is not permitted for agent types",
+                    details={"field": child_path, "policy_profile": str(item)},
+                )
+            if (
+                normalized == "isolation_profile" or (normalized == "profile" and path.endswith(".isolation"))
+            ) and (
+                not isinstance(item, str)
+                or item in FORBIDDEN_ISOLATION_PROFILES
+                or item not in ALLOWED_ISOLATION_PROFILES
+            ):
+                raise ValidationFailed(
+                    ErrorCode.EXTENSION_WIDENS_PERMISSIONS,
+                    f"nested isolation_profile {item!r} at {child_path!r} is not permitted for agent types",
+                    details={"field": child_path, "isolation_profile": str(item)},
                 )
             _validate_structure_no_secrets_or_bypass(item, path=child_path)
         return
@@ -183,6 +268,8 @@ def _validate_agent_type_fields(  # noqa: PLR0913 -- validates discrete value fi
     result_schema: str,
     model_class: str,
     effort: str,
+    required_capabilities: Sequence[str] = (),
+    optional_capabilities: Sequence[str] = (),
     isolation_profile: str,
     policy_profile: str,
     permission_layer: Mapping[str, JsonValue],
@@ -206,6 +293,22 @@ def _validate_agent_type_fields(  # noqa: PLR0913 -- validates discrete value fi
                 details={"field": label},
             )
         _check_text_no_secrets(text, field_path=label)
+
+    for field_name, caps in (
+        ("required_capabilities", required_capabilities),
+        ("optional_capabilities", optional_capabilities),
+    ):
+        for idx, cap in enumerate(caps):
+            cap_text = str(cap)
+            cap_path = f"{field_name}[{idx}]"
+            _check_text_no_secrets(cap_text, field_path=cap_path)
+            normalized_cap, _ = _normalize_key(cap_text)
+            if normalized_cap in HOST_BYPASS_KEYS or cap_text.lower() in FORBIDDEN_POLICY_PROFILES:
+                raise ValidationFailed(
+                    ErrorCode.EXTENSION_WIDENS_PERMISSIONS,
+                    f"capability {cap_text!r} at {cap_path!r} is forbidden in agent types",
+                    details={"field": cap_path, "reason": "host_policy_bypass"},
+                )
 
     if policy_profile in FORBIDDEN_POLICY_PROFILES or policy_profile not in ALLOWED_POLICY_PROFILES:
         raise ValidationFailed(
@@ -248,6 +351,7 @@ def _validate_agent_type_fields(  # noqa: PLR0913 -- validates discrete value fi
     _validate_structure_no_secrets_or_bypass(permission_layer, path="permission_layer")
     _validate_structure_no_secrets_or_bypass(prompt, path="prompt")
     _validate_structure_no_secrets_or_bypass(context, path="context")
+    _validate_structure_no_secrets_or_bypass(limits, path="limits")
 
     timeout = limits.get("timeout_seconds", 0)
     idle_timeout = limits.get("idle_timeout_seconds", 0)
@@ -326,6 +430,8 @@ class AgentType:
             result_schema=self.result_schema,
             model_class=self.model_class,
             effort=self.effort,
+            required_capabilities=self.required_capabilities,
+            optional_capabilities=self.optional_capabilities,
             isolation_profile=self.isolation_profile,
             policy_profile=self.policy_profile,
             permission_layer=self.permission_layer,
@@ -562,12 +668,12 @@ class ExportedAgentProfile:
             "title": self.title,
             "description": self.description,
             "result_schema": self.result_schema,
-            "routing": _thaw_value(self.routing),
-            "isolation": _thaw_value(self.isolation),
-            "permissions": _thaw_value(self.permissions),
-            "prompt": _thaw_value(self.prompt),
-            "context": _thaw_value(self.context),
-            "limits": _thaw_value(self.limits),
+            "routing": thaw_value(self.routing),
+            "isolation": thaw_value(self.isolation),
+            "permissions": thaw_value(self.permissions),
+            "prompt": thaw_value(self.prompt),
+            "context": thaw_value(self.context),
+            "limits": thaw_value(self.limits),
             "llm": self.llm,
             "inherit_user_global": self.inherit_user_global,
             "host_policy_bypass": self.host_policy_bypass,
@@ -636,6 +742,8 @@ def export_agent_profile(
         result_schema=agent_type.result_schema,
         model_class=agent_type.model_class,
         effort=agent_type.effort,
+        required_capabilities=agent_type.required_capabilities,
+        optional_capabilities=agent_type.optional_capabilities,
         isolation_profile=agent_type.isolation_profile,
         policy_profile=agent_type.policy_profile,
         permission_layer=agent_type.permission_layer,
@@ -646,14 +754,14 @@ def export_agent_profile(
     _check_host_ceiling(agent_type, host_policy_ceiling)
 
     semver_str = str(SemVer(agent_type.version, 0, 0))
-    context_body = dict(cast("Mapping[str, object]", _thaw_value(agent_type.context)))
+    context_body = dict(cast("Mapping[str, object]", thaw_value(agent_type.context)))
     context_body["inherit_user_global"] = False
 
     permissions_body: dict[str, object] = {
         "policy_profile": agent_type.policy_profile,
     }
     if agent_type.permission_layer:
-        permissions_body["layer"] = _thaw_value(agent_type.permission_layer)
+        permissions_body["layer"] = thaw_value(agent_type.permission_layer)
 
     routing_body: dict[str, object] = {
         "model_class": agent_type.model_class,
@@ -662,7 +770,7 @@ def export_agent_profile(
         "optional_capabilities": list(agent_type.optional_capabilities),
     }
     isolation_body: dict[str, object] = {"profile": agent_type.isolation_profile}
-    prompt_body = _thaw_value(agent_type.prompt)
+    prompt_body = thaw_value(agent_type.prompt)
     limits_body = dict(agent_type.limits)
 
     canonical_payload = {

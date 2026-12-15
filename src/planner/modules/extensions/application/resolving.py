@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING, cast
 
 from planner.kernel.ids import ResourceVersionId
 from planner.kernel.outcomes import Diagnostic
-from planner.modules.extensions.domain.bundle import (
-    BuiltinResources,
+from planner.modules.extensions.application.bundle import (
     builtin_resources_root,
     load_builtin_resources,
 )
+from planner.modules.extensions.domain.bundle import BuiltinResources
 from planner.modules.extensions.domain.digest_rules import file_digest
 from planner.modules.extensions.domain.keys import VersionConstraint, uuid5_from_parts
 from planner.modules.extensions.domain.kinds import ResourceKind

@@ -11,6 +11,12 @@ from typing import TYPE_CHECKING, cast
 
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import NotFound, PreconditionFailed
+from planner.modules.extensions.application.bundle import (
+    PlannerSkillsBundle,
+    build_planner_skills_bundle,
+    builtin_resources_root,
+    load_builtin_resources,
+)
 from planner.modules.extensions.application.resolving import (
     active_decision,
     builtin_resource_view,
@@ -43,12 +49,8 @@ from planner.modules.extensions.domain.bundle import (
     BuiltinResources,
     BuiltinSkillResource,
     BuiltinWorkflow,
-    PlannerSkillsBundle,
     SkillBundleEntry,
     SkillBundleManifest,
-    build_planner_skills_bundle,
-    builtin_resources_root,
-    load_builtin_resources,
     verify_planner_skills_bundle,
 )
 from planner.modules.extensions.domain.digest_rules import digest_lines
@@ -60,6 +62,7 @@ from planner.modules.extensions.domain.keys import (
     ResourceKey,
     SemVer,
     VersionConstraint,
+    parse_resource_key,
     uuid5_from_parts,
 )
 from planner.modules.extensions.domain.kinds import KindSpec, ResourceKind
@@ -153,6 +156,7 @@ __all__ = [
     "load_agent_profile",
     "load_builtin_resources",
     "parse_agent_profile",
+    "parse_resource_key",
     "pin_resource",
     "pinned_pack_versions",
     "require_role",
@@ -180,7 +184,7 @@ def resolve_resource(
     pins: PackPins | None = None,
 ) -> ResourceVersionView:
     decision, _diagnostics, missing = decide(uow, kind, key, config=config, pins=pins)
-    if decision.chosen is None and not decision.candidates and not missing:
+    if decision.chosen is None and not decision.candidates:
         builtin = builtin_resource_view(kind, key)
         if builtin is not None:
             return builtin

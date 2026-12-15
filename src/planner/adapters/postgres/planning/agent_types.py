@@ -14,12 +14,18 @@ from planner.adapters.postgres.planning.mapping import (
     already_exists,
     damaged,
     not_found,
-    require_unchanged,
     run,
 )
+from planner.kernel.error_codes import ErrorCode
+from planner.kernel.errors import Conflict
 from planner.kernel.ids import PrincipalId, ScopeId
 from planner.kernel.json_types import JsonValue
-from planner.modules.planning.domain.agent_type import AgentType, AgentTypeId, AgentTypeState
+from planner.modules.planning.domain.agent_type import (
+    AgentType,
+    AgentTypeId,
+    AgentTypeState,
+    thaw_value,
+)
 
 __all__ = ["PostgresAgentTypeRepository"]
 
@@ -50,6 +56,8 @@ INSERT INTO planner_planning.agent_types (
     %s, %s, %s, %s, %s, %s, %s,
     %s, %s, %s, %s
 )
+ON CONFLICT DO NOTHING
+RETURNING id
 """
 
 _SAVE: Final = """
@@ -151,20 +159,19 @@ class PostgresAgentTypeRepository:
             to_jsonb(list(agent_type.optional_capabilities)),
             agent_type.isolation_profile,
             agent_type.policy_profile,
-            to_jsonb(dict(agent_type.permission_layer)),
-            to_jsonb({k: list(vs) for k, vs in agent_type.prompt.items()}),
-            to_jsonb(dict(agent_type.context)),
-            to_jsonb(dict(agent_type.limits)),
+            to_jsonb(thaw_value(agent_type.permission_layer)),
+            to_jsonb(thaw_value(agent_type.prompt)),
+            to_jsonb(thaw_value(agent_type.context)),
+            to_jsonb(thaw_value(agent_type.limits)),
             agent_type.llm,
             agent_type.created_by,
             require_aware(agent_type.created_at),
             agent_type.updated_by,
             require_aware(agent_type.updated_at),
         )
-        run(
-            lambda: self._conn.execute(_INSERT, params),
-            on_unique=already_exists("agent_type", agent_type.id),
-        )
+        inserted = run(lambda: self._conn.execute(_INSERT, params).fetchone())
+        if inserted is None:
+            raise already_exists("agent_type", ref=str(agent_type.id), key=agent_type.key)
 
     def save(self, agent_type: AgentType, *, expected_version: int) -> None:
         params = (
@@ -180,10 +187,10 @@ class PostgresAgentTypeRepository:
             to_jsonb(list(agent_type.optional_capabilities)),
             agent_type.isolation_profile,
             agent_type.policy_profile,
-            to_jsonb(dict(agent_type.permission_layer)),
-            to_jsonb({k: list(vs) for k, vs in agent_type.prompt.items()}),
-            to_jsonb(dict(agent_type.context)),
-            to_jsonb(dict(agent_type.limits)),
+            to_jsonb(thaw_value(agent_type.permission_layer)),
+            to_jsonb(thaw_value(agent_type.prompt)),
+            to_jsonb(thaw_value(agent_type.context)),
+            to_jsonb(thaw_value(agent_type.limits)),
             agent_type.llm,
             agent_type.updated_by,
             require_aware(agent_type.updated_at),
@@ -192,7 +199,16 @@ class PostgresAgentTypeRepository:
         )
         updated = run(lambda: self._conn.execute(_SAVE, params).fetchone())
         if updated is None:
-            require_unchanged("agent_type", agent_type.id)
+            current = self.lock(agent_type.id)
+            raise Conflict(
+                ErrorCode.VERSION_CONFLICT,
+                f"agent type version mismatch: expected {expected_version}, found {current.version}",
+                details={
+                    "agent_type_id": str(agent_type.id),
+                    "expected_version": expected_version,
+                    "actual_version": current.version,
+                },
+            )
 
     def list_for_scope(
         self, scope_id: ScopeId, *, state: AgentTypeState | None = None

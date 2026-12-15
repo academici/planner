@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import cast
 from uuid import UUID
@@ -162,7 +162,7 @@ class PostgresResourceRepository:
             version.pack_version_id,
             str(version.version),
             version.digest,
-            to_jsonb(dict(version.manifest)),
+            to_jsonb(_plain_json(version.manifest)),
             version.tokens_estimate,
             version.compat.verdict.value,
             to_jsonb(compat_report_to_json(version.compat)),
@@ -256,19 +256,20 @@ class PostgresPinnedResourceRepository:
             entry.key,
             str(entry.version),
             entry.digest,
-            to_jsonb(dict(entry.manifest)),
+            to_jsonb(_plain_json(entry.manifest)),
             entry.pinned_by,
             require_aware(entry.pinned_at),
         )
-        try:
-            run(lambda: sql.add_pinned_resource(self._conn, params))
-        except Conflict as exc:
-            if exc.code is not ErrorCode.ALREADY_EXISTS:
-                raise
+        inserted = run(lambda: sql.add_pinned_resource(self._conn, params))
+        if inserted is None:
             concurrent = self.find(entry.scope_id, entry.kind, entry.key, version=entry.version)
             if concurrent is not None:
                 return self._check_digest(concurrent, entry)
-            raise
+            raise Conflict(
+                ErrorCode.ALREADY_EXISTS,
+                f"pinned resource {entry.kind.value}:{entry.key}@{entry.version} already exists",
+                details={"kind": entry.kind.value, "key": entry.key, "version": str(entry.version)},
+            )
         return entry
 
     def find(
@@ -315,6 +316,15 @@ class PostgresPinnedResourceRepository:
                 },
             )
         return existing
+
+
+def _plain_json(value: object) -> object:
+    if isinstance(value, Mapping):
+        mapping = cast("Mapping[object, object]", value)
+        return {str(k): _plain_json(v) for k, v in mapping.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain_json(item) for item in cast("Iterable[object]", value)]
+    return value
 
 
 def _ids(values: Sequence[UUID]) -> list[UUID]:
