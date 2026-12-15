@@ -10,7 +10,7 @@ from planner.application_bus.client import PlannerClient
 from planner.kernel.actor import Actor, PrincipalKind, TokenGrant
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Forbidden, NotFound, PreconditionFailed, Unauthenticated
-from planner.kernel.ids import PrincipalId, ProjectId, RunId, ScopeId, WorkspaceId
+from planner.kernel.ids import PrincipalId, ProjectId, RunId, ScopeId, TaskId, WorkspaceId
 from planner.kernel.json_types import JsonObject, JsonValue
 from planner.modules.access import public as access
 from planner.modules.workspace import public as workspace
@@ -77,11 +77,15 @@ class McpSession:
     limits: JsonObject = field(default_factory=dict[str, JsonValue])
     stage_tools: frozenset[str] | None = None
     run_id_override: RunId | None = None
+    task_id_override: TaskId | None = None
     assignment_id_override: UUID | None = None
+    step_id_override: UUID | None = None
     app: App | None = field(default=None, repr=False, compare=False)
 
     def allows_tool(self, name: str) -> bool:
         if self.stage_tools is None:
+            return True
+        if name == "planner_fetch" and bool(self.stage_tools):
             return True
         return (
             "*" in self.stage_tools
@@ -98,7 +102,9 @@ class McpSession:
         project_id: UUID | None = None,
         stage_tools: frozenset[str] | None = None,
         run_id: RunId | None = None,
+        task_id: TaskId | None = None,
         assignment_id: UUID | None = None,
+        step_id: UUID | None = None,
         app: App | None = None,
     ) -> McpSession:
         identity = cast("access.WhoAmIView", client.ask(access.WhoAmI()))
@@ -118,7 +124,9 @@ class McpSession:
             client=client,
             stage_tools=stage_tools,
             run_id_override=run_id,
+            task_id_override=task_id,
             assignment_id_override=assignment_id,
+            step_id_override=step_id,
             app=app,
         )
 
@@ -148,13 +156,24 @@ class McpSession:
         return None if grant is None else grant.assignment_id
 
     @property
+    def task_id(self) -> TaskId | None:
+        return self.task_id_override
+
+    @property
+    def is_stage_bound(self) -> bool:
+        return self.assignment_id is not None or self.task_id_override is not None
+
+    @property
     def step_id(self) -> UUID | None:
+        if self.step_id_override is not None:
+            return self.step_id_override
         grant = self.actor.grant
         return None if grant is None else grant.step_id
 
     def refresh(self) -> access.WhoAmIView:
         """Re-check the live credential and project read authority before every MCP operation."""
-        identity = cast("access.WhoAmIView", self.client.ask(access.WhoAmI(scope_id=self.project_id)))
+        target_scope: UUID = self.run_id if self.run_id is not None else self.project_id
+        identity = cast("access.WhoAmIView", self.client.ask(access.WhoAmI(scope_id=target_scope)))
         live = _actor_from_whoami(identity)
         if live.principal_id != self.actor.principal_id or live.kind != self.actor.kind:
             raise _unauthenticated()

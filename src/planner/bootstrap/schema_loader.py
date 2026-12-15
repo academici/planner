@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterable, Mapping, Sequence
 from enum import Enum
 from importlib import import_module
@@ -61,6 +62,7 @@ _SCALAR_SCHEMAS: Mapping[str, JsonObject] = {
     "null": {"type": "null"},
     "uuid": {"type": "string", "format": "uuid"},
     "datetime": {"type": "string", "format": "date-time"},
+    "date": {"type": "string", "format": "date"},
     "any": {},
     "object": {"type": "object"},
     "secret": {"type": "string", "x-planner-secret": True},
@@ -81,7 +83,12 @@ def _ref_schema(target: Sequence[Any], seen: frozenset[tuple[str, str]]) -> Json
         if all(isinstance(v, str) for v in values):
             schema["type"] = "string"
         return schema
-    if isinstance(cls, type) and hasattr(cls, "_FIELDS"):
+    descriptor: object = getattr(mod, f"_SPEC_{key[1]}", None)
+    if isinstance(descriptor, tuple):
+        desc_tuple = cast("tuple[Any, ...]", descriptor)
+        if desc_tuple and str(desc_tuple[0]) != "record":
+            return _spec_to_schema(desc_tuple, seen | {key})
+    if cls is not None and hasattr(cast("Any", cls), "_FIELDS"):
         return _fields_object_schema(cast("type[Any]", cls), seen | {key})
     return {"type": "object"}
 
@@ -91,11 +98,30 @@ def _enum_schema(target: Sequence[Any]) -> JsonObject:
         mod = import_module(str(target[0]))
         enum_cls = getattr(mod, str(target[1]), None)
         if enum_cls is not None:
-            return {"enum": [item.value for item in enum_cls]}
+            values = [item.value for item in enum_cls]
+            schema: JsonObject = {"enum": values}
+            if all(isinstance(v, str) for v in values):
+                schema["type"] = "string"
+            return schema
     return {"type": "string"}
 
 
-def _spec_to_schema(spec: tuple[Any, ...], seen: frozenset[tuple[str, str]] = frozenset()) -> JsonObject:
+def _literal_schema(literals: Sequence[Any]) -> JsonObject:
+    vals = list(literals)
+    schema: JsonObject = {"enum": vals}
+    if vals:
+        if all(isinstance(v, str) for v in vals):
+            schema["type"] = "string"
+        elif all(type(v) is int for v in vals):
+            schema["type"] = "integer"
+        elif all(isinstance(v, bool) for v in vals):
+            schema["type"] = "boolean"
+    return schema
+
+
+def _spec_to_schema(  # noqa: PLR0911 -- explicit codec tag dispatch
+    spec: tuple[Any, ...], seen: frozenset[tuple[str, str]] = frozenset()
+) -> JsonObject:
     kind = str(spec[0])
     if kind in _SCALAR_SCHEMAS:
         return dict(_SCALAR_SCHEMAS[kind])
@@ -103,29 +129,40 @@ def _spec_to_schema(spec: tuple[Any, ...], seen: frozenset[tuple[str, str]] = fr
     literals = spec[2] if len(spec) > 2 else ()
     target = spec[3] if len(spec) > 3 else ()
     if kind == "literal":
-        return {"enum": list(literals)}
+        return _literal_schema(literals)
     if kind == "enum":
         return _enum_schema(target)
     if kind == "array":
         return {"type": "array", "items": _spec_to_schema(args[0], seen) if args else {}}
+    if kind == "tuple":
+        items: list[JsonValue] = [_spec_to_schema(branch, seen) for branch in args]
+        return {"type": "array", "prefixItems": items, "minItems": len(items), "maxItems": len(items)}
     if kind == "map":
         return {"type": "object", "additionalProperties": _spec_to_schema(args[0], seen) if args else {}}
     if kind == "union":
         return {"anyOf": [_spec_to_schema(branch, seen) for branch in args]}
     if kind in {"ref", "record"}:
         return _ref_schema(target, seen)
+    if kind == "never":
+        return {"not": {}}
     return {}
 
 
-def _fields_object_schema(cls: type[Any], seen: frozenset[tuple[str, str]]) -> JsonObject:
+def _fields_object_schema(
+    cls: type[Any],
+    seen: frozenset[tuple[str, str]],
+    *,
+    additional_properties: bool = False,
+) -> JsonObject:
     raw_fields = getattr(cls, "_FIELDS", ())
     properties: dict[str, JsonValue] = {}
     required: list[JsonValue] = []
     for entry in cast("Sequence[tuple[Any, ...]]", raw_fields):
-        wire_name = str(entry[1])
+        # _codec.py tuple layout: (wire, name, spec, required, default, has_default, settings_key)
+        wire_name = str(entry[0])
         spec = cast("tuple[Any, ...]", entry[2])
         is_req = bool(entry[3])
-        is_secret = bool(entry[5]) if len(entry) > 5 else False
+        is_secret = str(spec[0]) == "secret"
         prop = _spec_to_schema(spec, seen)
         if is_secret:
             prop = {**prop, "x-planner-secret": True}
@@ -135,7 +172,7 @@ def _fields_object_schema(cls: type[Any], seen: frozenset[tuple[str, str]]) -> J
     schema: JsonObject = {
         "type": "object",
         "properties": properties,
-        "additionalProperties": True,
+        "additionalProperties": additional_properties,
     }
     if required:
         schema["required"] = required
@@ -143,7 +180,7 @@ def _fields_object_schema(cls: type[Any], seen: frozenset[tuple[str, str]]) -> J
 
 
 def schema_for_dataclass(cls: type[Any], urn: str) -> JsonObject:
-    """Synthesize a Draft 2020-12 JSON schema from a generated contract class."""
+    """Synthesize a Draft 2020-12 JSON schema from a generated contract class or TypedDict."""
     body = _fields_object_schema(cls, frozenset({(cls.__module__, cls.__name__)}))
     return {
         "$schema": DRAFT_2020_12,
@@ -153,14 +190,68 @@ def schema_for_dataclass(cls: type[Any], urn: str) -> JsonObject:
     }
 
 
-def _collect_event_schema(event_cls: type[Any], urn: str) -> JsonObject:
-    return {
+def _discover_generated_event_models(
+    manifests: Iterable[ModuleManifest],
+) -> tuple[dict[str, Any], dict[tuple[str, str], Any]]:
+    """Index generated event payload models by URN and by ``(module_id, ClassName)``."""
+    by_urn: dict[str, Any] = {}
+    by_name: dict[tuple[str, str], Any] = {}
+    for manifest in manifests:
+        try:
+            events_mod = import_module(f"planner.modules.{manifest.id}.generated.events")
+        except ImportError:
+            continue
+        for attr_name in dir(events_mod):
+            if attr_name.startswith("_"):
+                continue
+            obj = getattr(events_mod, attr_name)
+            if not hasattr(obj, "_FIELDS"):
+                continue
+            by_name[(manifest.id, attr_name)] = obj
+            urn = getattr(obj, "SCHEMA_URN", None)
+            if isinstance(urn, str):
+                by_urn[urn] = obj
+    return by_urn, by_name
+
+
+def _schema_from_domain_event_fields(event_cls: type[Any], urn: str) -> JsonObject:
+    """Fallback schema synthesis from dataclass fields when no generated wire model exists."""
+    properties: dict[str, JsonValue] = {}
+    required: list[JsonValue] = []
+    if dataclasses.is_dataclass(event_cls):
+        for f in dataclasses.fields(event_cls):
+            if f.name in {"event_type", "stream_kind"}:
+                continue
+            properties[f.name] = {}
+            if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING:
+                required.append(f.name)
+    schema: JsonObject = {
         "$schema": DRAFT_2020_12,
         "$id": urn,
         "title": event_cls.__name__,
         "type": "object",
-        "additionalProperties": True,
+        "properties": properties,
+        "additionalProperties": False,
     }
+    if required:
+        schema["required"] = required
+    return schema
+
+
+def _collect_event_schema(
+    event_cls: type[Any],
+    urn: str,
+    *,
+    module_id: str,
+    gen_by_urn: Mapping[str, Any],
+    gen_by_name: Mapping[tuple[str, str], Any],
+) -> JsonObject:
+    model = gen_by_name.get((module_id, event_cls.__name__)) or gen_by_urn.get(urn)
+    if model is not None and hasattr(model, "_FIELDS"):
+        return schema_for_dataclass(cast("type[Any]", model), urn)
+    if hasattr(event_cls, "_FIELDS"):
+        return schema_for_dataclass(event_cls, urn)
+    return _schema_from_domain_event_fields(event_cls, urn)
 
 
 def _default_to_json(value: Any) -> JsonValue:
@@ -237,7 +328,7 @@ def _settings_group_properties(
     properties: dict[str, JsonValue] = {}
     raw_fields = getattr(cls, "_FIELDS", ())
     for entry in cast("Sequence[tuple[Any, ...]]", raw_fields):
-        wire_name = str(entry[1])
+        wire_name = str(entry[0])
         spec = cast("tuple[Any, ...]", entry[2])
         default_val = entry[4] if len(entry) > 4 else None
         has_default = bool(entry[5]) if len(entry) > 5 else False
@@ -352,6 +443,8 @@ def build_schema_registry(
                 default_overrides=default_overrides,
             )
 
+    gen_events_by_urn, gen_events_by_name = _discover_generated_event_models(manifest_tuple)
+
     for manifest in manifest_tuple:
         for op in cast("tuple[AnyCommandSpec | AnyQuerySpec, ...]", (*manifest.commands, *manifest.queries)):
             for model in (op.dto, op.result):
@@ -361,7 +454,13 @@ def build_schema_registry(
         for event_cls in manifest.events:
             urn = getattr(event_cls, "event_type", None)
             if isinstance(urn, str) and urn not in docs:
-                docs[urn] = _collect_event_schema(event_cls, urn)
+                docs[urn] = _collect_event_schema(
+                    event_cls,
+                    urn,
+                    module_id=manifest.id,
+                    gen_by_urn=gen_events_by_urn,
+                    gen_by_name=gen_events_by_name,
+                )
     return SchemaRegistry.from_documents(docs)
 
 

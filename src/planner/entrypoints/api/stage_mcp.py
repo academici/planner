@@ -3,11 +3,16 @@
 Remote ``orch worker`` processes forward local Unix-socket Stage MCP JSON-RPC traffic to:
     ``POST /api/v1/worker/assignments/{assignment_id}/mcp``
 
+Transport headers follow ``orch-worker`` protocol (``X-Orch-Fencing-Token``,
+``X-Orch-Attempt-Id``, ``X-Orch-Worker-Id``, ``X-Orch-Stage-Record-Id``,
+``X-Orch-Step-Id``) with ``X-Planner-*`` aliases supported for compatibility.
+
 Every request performs live database/UoW verification of:
 - token and principal status (revocation/expiry -> 401 UNAUTHENTICATED)
 - worker or assignment token binding & live workspace/project permissions (revoked -> 403 FORBIDDEN)
-- active assignment state, matching ``fencing_token`` == ``task.fencing_epoch``, live lease expiry,
-  and optional active ``stage_record_id`` (stale/expired -> 409 LEASE_LOST / RUN_NOT_ACTIVE)
+- active assignment state, matching ``fencing_token`` == ``task.fencing_epoch``, matching
+  ``attempt_id``/``worker_id``, live lease expiry, run state, and optional active
+  ``stage_record_id`` (stale/expired -> 409 LEASE_LOST / RUN_NOT_ACTIVE)
 """
 
 from __future__ import annotations
@@ -23,9 +28,10 @@ from planner.application_bus.context import AuthBasis
 from planner.bootstrap.composition import App
 from planner.entrypoints.mcp.server import McpServer, handle_jsonrpc
 from planner.entrypoints.mcp.session import McpSession
+from planner.entrypoints.mcp.truncation import AuthoringReceipts
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, Forbidden, NotFound, PreconditionFailed, ValidationFailed
-from planner.kernel.ids import ProjectId, RunId, ScopeId, WorkspaceId
+from planner.kernel.ids import ProjectId, RunId, ScopeId, TaskId, WorkspaceId
 from planner.kernel.json_types import JsonObject, JsonValue
 from planner.kernel.ports_uow import Isolation, RequestMeta, Surface
 from planner.modules.access.public import RbacAuthorizer, effective_permissions, worker_credential_current
@@ -58,17 +64,29 @@ class StageAccessContext:
     workspace_id: WorkspaceId
     project_id: ProjectId
     run_id: RunId
+    task_id: TaskId
     attempt_id: UUID
     worker_id: UUID
     fencing_token: int
     stage_record_id: UUID | None
+    step_id: UUID | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _StageTransportMeta:
+    fencing_token: int
+    attempt_id: UUID | None
+    worker_id: UUID | None
+    stage_record_id: UUID | None
+    step_id: UUID | None
+    stage_tools: frozenset[str] | None
 
 
 def _parse_uuid(value: str | None, field: str) -> UUID:
     if not value:
         raise ValidationFailed(ErrorCode.SCHEMA_INVALID, f"{field} is required", details={"field": field})
     try:
-        return UUID(value)
+        return UUID(value.strip())
     except ValueError:
         raise ValidationFailed(
             ErrorCode.SCHEMA_INVALID, f"Invalid {field} UUID", details={"field": field}
@@ -84,12 +102,29 @@ def _parse_fencing_token(raw: object) -> int:
             return parsed
     raise ValidationFailed(
         ErrorCode.SCHEMA_INVALID,
-        "Positive integer fencing_token required (X-Planner-Fencing-Token or fencing_token param)",
+        (
+            "Positive integer fencing_token required "
+            "(X-Orch-Fencing-Token, X-Planner-Fencing-Token, or fencing_token param)"
+        ),
         details={"field": "fencing_token"},
     )
 
 
-def verify_stage_access(  # noqa: PLR0912 -- explicit live security checks
+def _header_pair(request: Request, primary: str, alias: str, *, field: str) -> str | None:
+    first = request.headers.get(primary)
+    second = request.headers.get(alias)
+    first_val = first.strip() if first is not None and first.strip() else None
+    second_val = second.strip() if second is not None and second.strip() else None
+    if first_val is not None and second_val is not None and first_val != second_val:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            f"Conflicting {primary} and {alias} headers",
+            details={"field": field},
+        )
+    return first_val if first_val is not None else second_val
+
+
+def verify_stage_access(  # noqa: PLR0912, PLR0913 -- explicit live security checks
     app: App,
     *,
     basis: AuthBasis,
@@ -97,8 +132,11 @@ def verify_stage_access(  # noqa: PLR0912 -- explicit live security checks
     assignment_id: UUID,
     fencing_token: int,
     stage_record_id: UUID | None = None,
+    attempt_id: UUID | None = None,
+    worker_id: UUID | None = None,
+    step_id: UUID | None = None,
 ) -> StageAccessContext:
-    """Verify live credential, permissions, fencing token, lease, run, and optional stage state."""
+    """Verify live credential, permissions, fencing token, lease, attempt, worker, run, and stage state."""
     authorizer = RbacAuthorizer(app.clock)
     now = app.clock.now()
     with app.uow_factory(meta, readonly=True, isolation=Isolation.REPEATABLE_READ) as uow:
@@ -127,6 +165,12 @@ def verify_stage_access(  # noqa: PLR0912 -- explicit live security checks
         run = uow.repo(RunRepository).get(assignment.run_id)
 
         # 2. Live token binding & permission checks (revoked permissions -> 403 FORBIDDEN).
+        if worker_id is not None and worker_id != assignment.worker_id:
+            raise Forbidden(
+                ErrorCode.FORBIDDEN,
+                "X-Orch-Worker-Id does not match assignment worker_id",
+                details={"assignment_id": str(assignment_id)},
+            )
         if grant.kind == "worker":
             if grant.worker_id is not None and grant.worker_id != assignment.worker_id:
                 raise Forbidden(
@@ -161,6 +205,12 @@ def verify_stage_access(  # noqa: PLR0912 -- explicit live security checks
                     "Assignment token does not match assignment_id",
                     details={"assignment_id": str(assignment_id)},
                 )
+            if step_id is not None and grant.step_id is not None and grant.step_id != step_id:
+                raise Forbidden(
+                    ErrorCode.FORBIDDEN,
+                    "Assignment token step_id does not match X-Orch-Step-Id",
+                    details={"assignment_id": str(assignment_id)},
+                )
             proj_perms = effective_permissions(uow, basis.actor, ScopeId(run.project_id))
             if "project.read" not in proj_perms:
                 raise Forbidden(
@@ -169,12 +219,28 @@ def verify_stage_access(  # noqa: PLR0912 -- explicit live security checks
                     details={"reason": "project_permission_revoked", "project_id": str(run.project_id)},
                 )
 
-        # 3. Live assignment state, fencing token, lease expiry, run state, and stage state.
+        # 3. Live assignment state, fencing token, attempt binding, lease expiry, run state, and stage state.
         if assignment.state is not AssignmentState.ACTIVE:
             raise Conflict(
                 ErrorCode.LEASE_LOST,
                 f"Assignment {assignment_id} is no longer active ({assignment.state.value})",
                 details={"assignment_id": str(assignment_id), "state": assignment.state.value},
+            )
+        if attempt_id is not None and attempt_id != assignment.attempt_id:
+            raise Conflict(
+                ErrorCode.LEASE_LOST,
+                "Stale or mismatched attempt_id rejected",
+                details={
+                    "assignment_id": str(assignment_id),
+                    "supplied_attempt_id": str(attempt_id),
+                    "active_attempt_id": str(assignment.attempt_id),
+                },
+            )
+        if task.current_attempt_id != assignment.attempt_id:
+            raise Conflict(
+                ErrorCode.LEASE_LOST,
+                "Assignment attempt is no longer the task's active attempt",
+                details={"assignment_id": str(assignment_id), "task_id": str(task.id)},
             )
         if fencing_token != assignment.fencing_token or fencing_token != task.fencing_epoch:
             raise Conflict(
@@ -205,9 +271,20 @@ def verify_stage_access(  # noqa: PLR0912 -- explicit live security checks
                 details={"run_id": str(run.id)},
             )
         if stage_record_id is not None:
-            stage = uow.repo(AttemptRepository).get_stage(stage_record_id)
+            try:
+                stage = uow.repo(AttemptRepository).get_stage(stage_record_id)
+            except NotFound:
+                raise Conflict(
+                    ErrorCode.LEASE_LOST,
+                    "Stage record not found for active assignment",
+                    details={
+                        "assignment_id": str(assignment_id),
+                        "stage_record_id": str(stage_record_id),
+                    },
+                ) from None
             if (
                 stage.attempt_id != assignment.attempt_id
+                or stage.task_id != assignment.task_id
                 or stage.state is not StageState.RUNNING
                 or stage.fencing_token != fencing_token
             ):
@@ -226,16 +303,16 @@ def verify_stage_access(  # noqa: PLR0912 -- explicit live security checks
             workspace_id=assignment.workspace_id,
             project_id=run.project_id,
             run_id=run.id,
+            task_id=assignment.task_id,
             attempt_id=assignment.attempt_id,
             worker_id=assignment.worker_id,
             fencing_token=fencing_token,
             stage_record_id=stage_record_id,
+            step_id=step_id,
         )
 
 
-def _extract_stage_meta(
-    request: Request, payload: JsonValue
-) -> tuple[int, UUID | None, frozenset[str] | None]:
+def _extract_stage_meta(request: Request, payload: JsonValue) -> _StageTransportMeta:
     meta_dict: Mapping[str, Any] = {}
     if isinstance(payload, dict):
         params = payload.get("params")
@@ -243,25 +320,55 @@ def _extract_stage_meta(
             raw_meta = params.get("_meta")
             if isinstance(raw_meta, dict):
                 meta_dict = raw_meta
+
     raw_fencing: object = (
-        request.headers.get("x-planner-fencing-token")
+        _header_pair(request, "x-orch-fencing-token", "x-planner-fencing-token", field="fencing_token")
         or request.query_params.get("fencing_token")
         or meta_dict.get("fencing_token")
     )
     fencing = _parse_fencing_token(raw_fencing)
 
+    raw_attempt = (
+        _header_pair(request, "x-orch-attempt-id", "x-planner-attempt-id", field="attempt_id")
+        or request.query_params.get("attempt_id")
+        or meta_dict.get("attempt_id")
+    )
+    attempt_id = _parse_uuid(str(raw_attempt), "attempt_id") if raw_attempt else None
+
+    raw_worker = (
+        _header_pair(request, "x-orch-worker-id", "x-planner-worker-id", field="worker_id")
+        or request.query_params.get("worker_id")
+        or meta_dict.get("worker_id")
+    )
+    worker_id = _parse_uuid(str(raw_worker), "worker_id") if raw_worker else None
+
     raw_stage = (
-        request.headers.get("x-planner-stage-record-id")
+        _header_pair(request, "x-orch-stage-record-id", "x-planner-stage-record-id", field="stage_record_id")
         or request.query_params.get("stage_record_id")
         or meta_dict.get("stage_record_id")
     )
     stage_id = _parse_uuid(str(raw_stage), "stage_record_id") if raw_stage else None
 
-    raw_tools = request.headers.get("x-planner-stage-tools")
+    raw_step = (
+        _header_pair(request, "x-orch-step-id", "x-planner-step-id", field="step_id")
+        or request.query_params.get("step_id")
+        or meta_dict.get("step_id")
+    )
+    step_id = _parse_uuid(str(raw_step), "step_id") if raw_step else None
+
+    raw_tools = _header_pair(request, "x-orch-stage-tools", "x-planner-stage-tools", field="stage_tools")
     tools: frozenset[str] | None = None
     if raw_tools is not None and raw_tools.strip():
         tools = frozenset(part.strip() for part in raw_tools.split(",") if part.strip())
-    return fencing, stage_id, tools
+
+    return _StageTransportMeta(
+        fencing_token=fencing,
+        attempt_id=attempt_id,
+        worker_id=worker_id,
+        stage_record_id=stage_id,
+        step_id=step_id,
+        stage_tools=tools,
+    )
 
 
 def _strip_transport_meta(payload: JsonValue) -> JsonValue:
@@ -278,9 +385,8 @@ def _dispatch_stage_mcp_sync(
     basis: AuthBasis,
     meta: RequestMeta,
     assignment_id: UUID,
-    fencing_token: int,
-    stage_record_id: UUID | None,
-    stage_tools: frozenset[str] | None,
+    transport: _StageTransportMeta,
+    receipts: AuthoringReceipts,
     message: JsonValue,
 ) -> JsonObject | None:
     access_ctx = verify_stage_access(
@@ -288,8 +394,11 @@ def _dispatch_stage_mcp_sync(
         basis=basis,
         meta=meta,
         assignment_id=assignment_id,
-        fencing_token=fencing_token,
-        stage_record_id=stage_record_id,
+        fencing_token=transport.fencing_token,
+        stage_record_id=transport.stage_record_id,
+        attempt_id=transport.attempt_id,
+        worker_id=transport.worker_id,
+        step_id=transport.step_id,
     )
     client = app.client(actor=basis.actor, surface=Surface.MCP)
     if isinstance(client, EmbeddedClient):
@@ -299,17 +408,20 @@ def _dispatch_stage_mcp_sync(
         project_id=access_ctx.project_id,
         workspace_id=access_ctx.workspace_id,
         client=client,
-        stage_tools=stage_tools,
+        stage_tools=transport.stage_tools,
         run_id_override=access_ctx.run_id,
+        task_id_override=access_ctx.task_id,
         assignment_id_override=access_ctx.assignment_id,
+        step_id_override=access_ctx.step_id,
         app=app,
     )
-    server = McpServer(session)
+    server = McpServer(session, receipts=receipts)
     return handle_jsonrpc(server, _strip_transport_meta(message))
 
 
 def build_stage_mcp_routes(app: App) -> tuple[AsgiRoute, ...]:
     """Build ``POST /api/v1/worker/assignments/{assignment_id}/mcp`` and stage access query route."""
+    shared_receipts = AuthoringReceipts()
 
     async def stage_mcp_endpoint(request: Request) -> Response:
         assignment_id = _parse_uuid(request.path_params.get("assignment_id"), "assignment_id")
@@ -320,28 +432,37 @@ def build_stage_mcp_routes(app: App) -> tuple[AsgiRoute, ...]:
             message = cast("JsonValue", json.loads(raw_body.decode("utf-8")))
         except (ValueError, UnicodeDecodeError):
             raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Invalid JSON-RPC request body") from None
-        fencing_token, stage_record_id, stage_tools = _extract_stage_meta(request, message)
+        transport = _extract_stage_meta(request, message)
         rpc_response = await run_in_threadpool(
             _dispatch_stage_mcp_sync,
             app,
             basis=basis,
             meta=meta,
             assignment_id=assignment_id,
-            fencing_token=fencing_token,
-            stage_record_id=stage_record_id,
-            stage_tools=stage_tools,
+            transport=transport,
+            receipts=shared_receipts,
             message=message,
         )
         if rpc_response is None:
-            return Response(status_code=204)
+            # orch-worker parses every 2xx Stage MCP response as JSON (client.rs:handle_json_response).
+            return JSONResponse({"jsonrpc": "2.0", "result": {}}, status_code=200)
         return JSONResponse(rpc_response, status_code=200)
 
     async def verify_stage_access_endpoint(request: Request) -> Response:
         stage_record_id = _parse_uuid(request.path_params.get("stage_record_id"), "stage_record_id")
         assignment_id = _parse_uuid(request.query_params.get("assignment_id"), "assignment_id")
         fencing_token = _parse_fencing_token(
-            request.headers.get("x-planner-fencing-token") or request.query_params.get("fencing_token")
+            _header_pair(request, "x-orch-fencing-token", "x-planner-fencing-token", field="fencing_token")
+            or request.query_params.get("fencing_token")
         )
+        raw_attempt = _header_pair(
+            request, "x-orch-attempt-id", "x-planner-attempt-id", field="attempt_id"
+        ) or request.query_params.get("attempt_id")
+        attempt_id = _parse_uuid(raw_attempt, "attempt_id") if raw_attempt else None
+        raw_worker = _header_pair(
+            request, "x-orch-worker-id", "x-planner-worker-id", field="worker_id"
+        ) or request.query_params.get("worker_id")
+        worker_id = _parse_uuid(raw_worker, "worker_id") if raw_worker else None
         basis = request_auth_basis(request)
         meta = request_meta(request)
         ctx = await run_in_threadpool(
@@ -352,6 +473,8 @@ def build_stage_mcp_routes(app: App) -> tuple[AsgiRoute, ...]:
             assignment_id=assignment_id,
             fencing_token=fencing_token,
             stage_record_id=stage_record_id,
+            attempt_id=attempt_id,
+            worker_id=worker_id,
         )
         return JSONResponse(
             {
@@ -360,6 +483,7 @@ def build_stage_mcp_routes(app: App) -> tuple[AsgiRoute, ...]:
                 "workspace_id": str(ctx.workspace_id),
                 "project_id": str(ctx.project_id),
                 "run_id": str(ctx.run_id),
+                "task_id": str(ctx.task_id),
                 "attempt_id": str(ctx.attempt_id),
                 "worker_id": str(ctx.worker_id),
                 "fencing_token": ctx.fencing_token,

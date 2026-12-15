@@ -488,7 +488,7 @@ class WorkspaceEvents:
                 doc: JsonObject = event.to_json()
                 data = json.dumps(redactor.document(doc), separators=(",", ":"))
                 frames.append(f"id: {visible_through}\nevent: {name}\ndata: {data}\n\n")
-        if feed.project is None and advanced > visible_through:
+        if advanced > visible_through:
             frames.append(_cursor(advanced))
         more = len(events) == self._batch_size and (feed.snapshot_end is None or advanced < feed.snapshot_end)
         return advanced, "".join(frames), more
@@ -504,7 +504,7 @@ class WorkspaceEvents:
     ) -> AsyncGenerator[str]:
         loop = asyncio.get_running_loop()
         heartbeat_at = loop.time() + self._heartbeat
-        yield _RETRY + (_cursor(after) if feed.after is None and feed.project is None else "")
+        yield _RETRY + (_cursor(after) if feed.after is None else "")
         try:
             while not subscription.closed.done():
                 if loop.time() >= heartbeat_at:

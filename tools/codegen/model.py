@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
+from planner.bootstrap.modules import MANIFESTS
+from planner.bootstrap.schema_loader import build_schema_registry
+
 __all__ = [
     "CodegenError",
     "SchemaBundle",
@@ -17,11 +20,14 @@ __all__ = [
     "canonical_json",
     "discover_schema_roots",
     "load_schema_bundle",
+    "schema_class_name",
+    "schema_class_names",
     "schema_digest",
 ]
 
 _SCHEMA_FILE_RE = re.compile(r".+\.v[1-9][0-9]*\.json")
 _URN_RE = re.compile(r"urn:planner:(?P<module>[a-z][a-z0-9_-]*)(?::[a-z0-9][a-z0-9._-]*)+:v[1-9][0-9]*")
+_CONTRACT_KINDS = frozenset({"command", "query", "result", "view", "event", "document", "api"})
 
 
 class CodegenError(Exception):
@@ -66,8 +72,13 @@ def discover_schema_roots(root: Path) -> tuple[Path, ...]:
     return tuple(roots)
 
 
-def load_schema_bundle(root: Path) -> SchemaBundle:
-    """Load and index all ``*.v<N>.json`` schema documents across planner."""
+def _is_contract_urn(urn: str) -> bool:
+    parts = urn.split(":")
+    return len(parts) >= 5 and parts[3] in _CONTRACT_KINDS
+
+
+def load_schema_bundle(root: Path, *, include_registered: bool = True) -> SchemaBundle:
+    """Load all packaged ``*.v<N>.json`` schemas plus registered planner DTO/event contracts."""
     docs: dict[str, SchemaDocument] = {}
     for schema_root in discover_schema_roots(root):
         for path in sorted(schema_root.rglob("*.json")):
@@ -97,6 +108,24 @@ def load_schema_bundle(root: Path) -> SchemaBundle:
                 content=document,
                 digest=schema_digest(document),
             )
+
+    if include_registered:
+        registry = build_schema_registry(MANIFESTS)
+        for urn in sorted(registry.urns()):
+            if urn in docs or not _is_contract_urn(urn):
+                continue
+            match = _URN_RE.fullmatch(urn)
+            if match is None:
+                continue
+            document = dict(registry.get(urn))
+            docs[urn] = SchemaDocument(
+                urn=urn,
+                rel_path=f"<registry>/{urn}",
+                module=match.group("module"),
+                content=document,
+                digest=schema_digest(document),
+            )
+
     ordered = {urn: docs[urn] for urn in sorted(docs)}
     bundle_digest = schema_digest({urn: doc.content for urn, doc in ordered.items()})
     return SchemaBundle(documents=ordered, digest=bundle_digest)
@@ -113,6 +142,36 @@ def schema_class_name(doc: SchemaDocument) -> str:
         return title
     segments = doc.urn.split(":")
     return to_pascal_case("-".join(segments[2:-1]))
+
+
+def schema_class_names(bundle: SchemaBundle) -> dict[str, str]:
+    """Assign deterministic, globally unique type names for every object schema in ``bundle``."""
+    object_docs = [doc for doc in bundle.documents.values() if doc.content.get("type") == "object"]
+    raw_counts: dict[str, int] = {}
+    for doc in object_docs:
+        base = schema_class_name(doc)
+        raw_counts[base] = raw_counts.get(base, 0) + 1
+
+    assigned: dict[str, str] = {}
+    used: set[str] = set()
+    for doc in object_docs:
+        base = schema_class_name(doc)
+        if raw_counts[base] == 1 and base not in used:
+            candidate = base
+        else:
+            segments = doc.urn.split(":")
+            candidate = to_pascal_case("-".join(segments[2:-1]))
+            if candidate in used:
+                candidate = f"{to_pascal_case(doc.module)}{base}"
+            suffix = 2
+            final_name = candidate
+            while final_name in used:
+                final_name = f"{candidate}{suffix}"
+                suffix += 1
+            candidate = final_name
+        assigned[doc.urn] = candidate
+        used.add(candidate)
+    return assigned
 
 
 def object_properties(doc: Mapping[str, Any]) -> tuple[dict[str, Any], set[str]]:

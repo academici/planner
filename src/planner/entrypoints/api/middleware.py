@@ -34,7 +34,9 @@ _KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _DIGITS = re.compile(r"[0-9]+")
 _ALLOW_HEADERS = (
     "Authorization, Content-Type, Idempotency-Key, If-Match, If-None-Match, X-Request-Id, "
-    "X-Planner-CSRF, X-Planner-Fencing-Token, X-Planner-Stage-Record-Id, Last-Event-ID, "
+    "X-Planner-CSRF, X-Orch-Fencing-Token, X-Orch-Attempt-Id, X-Orch-Worker-Id, "
+    "X-Orch-Stage-Record-Id, X-Orch-Step-Id, X-Orch-Host-Id, "
+    "X-Planner-Fencing-Token, X-Planner-Stage-Record-Id, Last-Event-ID, "
     "Planner-Client-Version, Planner-Expected-Digest, Planner-Host-Id, "
     "Planner-Instance-Id, Planner-Idempotency-Deadline"
 )

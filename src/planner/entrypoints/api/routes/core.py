@@ -47,7 +47,7 @@ CORE_ROUTES: tuple[Route, ...] = (
         access.CreateTokenResult,
         command=access.CreateToken,
         success_status=201,
-        idempotency=IdempotencyMode.OPTIONAL,
+        idempotency=IdempotencyMode.FORBIDDEN,
         tags=("access",),
     ),
     Route(
@@ -140,7 +140,7 @@ CORE_ROUTES: tuple[Route, ...] = (
         workspace.RegisterWorkerResult,
         command=workspace.RegisterWorker,
         success_status=201,
-        idempotency=IdempotencyMode.OPTIONAL,
+        idempotency=IdempotencyMode.FORBIDDEN,
         tags=("workspace",),
     ),
     # Settings
@@ -177,7 +177,7 @@ CORE_ROUTES: tuple[Route, ...] = (
         planning.CreatePlanResult,
         command=planning.CreatePlan,
         success_status=201,
-        idempotency=IdempotencyMode.OPTIONAL,
+        idempotency=IdempotencyMode.REQUIRED,
         tags=("planning",),
     ),
     Route(
@@ -208,7 +208,7 @@ CORE_ROUTES: tuple[Route, ...] = (
         path_params={"plan_id": "plan_id"},
         success_status=201,
         etag_from="edit_version",
-        idempotency=IdempotencyMode.OPTIONAL,
+        idempotency=IdempotencyMode.REQUIRED,
         tags=("planning",),
     ),
     Route(
@@ -231,6 +231,7 @@ CORE_ROUTES: tuple[Route, ...] = (
         if_match_to="expected_edit_version",
         idempotency=IdempotencyMode.OPTIONAL,
         tags=("planning",),
+        operation_id="planning_replace_draft",
     ),
     Route(
         "PATCH",
@@ -243,6 +244,7 @@ CORE_ROUTES: tuple[Route, ...] = (
         if_match_to="expected_edit_version",
         idempotency=IdempotencyMode.OPTIONAL,
         tags=("planning",),
+        operation_id="planning_patch_draft",
     ),
     Route(
         "POST",
@@ -251,7 +253,7 @@ CORE_ROUTES: tuple[Route, ...] = (
         command=planning.PublishRevision,
         path_params={"plan_id": "plan_id", "draft_id": "draft_id"},
         if_match_to="expected_edit_version",
-        idempotency=IdempotencyMode.OPTIONAL,
+        idempotency=IdempotencyMode.REQUIRED,
         tags=("planning",),
     ),
     # Knowledge (optional module)
@@ -261,7 +263,7 @@ CORE_ROUTES: tuple[Route, ...] = (
         knowledge.RememberResult,
         command=knowledge.Remember,
         success_status=201,
-        idempotency=IdempotencyMode.OPTIONAL,
+        idempotency=IdempotencyMode.REQUIRED,
         tags=("knowledge",),
     ),
     Route(

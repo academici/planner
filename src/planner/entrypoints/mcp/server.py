@@ -46,11 +46,11 @@ def _invalid_params(name: str, issues: list[JsonValue]) -> protocol.RpcError:
 
 
 class McpServer:
-    """Stateless-per-request JSON-RPC 2.0 MCP server bound to an ``McpSession``."""
+    """JSON-RPC 2.0 MCP server bound to an ``McpSession`` and continuation receipt store."""
 
-    def __init__(self, session: McpSession) -> None:
+    def __init__(self, session: McpSession, *, receipts: AuthoringReceipts | None = None) -> None:
         self.session = session
-        self.receipts = AuthoringReceipts()
+        self.receipts = receipts if receipts is not None else AuthoringReceipts()
 
     @staticmethod
     def _validate_args(name: str, schema: JsonObject, value: JsonValue) -> JsonObject:
@@ -67,17 +67,24 @@ class McpServer:
             raise Forbidden(ErrorCode.FORBIDDEN, f"Access denied for {_FETCH}")
         args = self._validate_args(_FETCH, _FETCH_INPUT_SCHEMA, arguments)
         token = str(args["receipt"])
-        receipt = self.receipts.get(token)
+        receipt = self.receipts.get(
+            token,
+            assignment_id=self.session.assignment_id,
+            principal_id=self.session.actor.principal_id,
+        )
         tool = registry.lookup_tool(registry.all_tools(), receipt.tool)
-        if tool is None:
+        if tool is None or not tool.visible_in(self.session):
             raise protocol.RpcError(protocol.METHOD_NOT_FOUND, "unknown tool")
         identity = self.session.refresh()
+        if not tool.enabled(self.session):
+            raise PreconditionFailed(
+                ErrorCode.MODULE_DISABLED,
+                f"Module {tool.module} is disabled",
+                details={"module": tool.module},
+            )
         if not tool.permitted(identity):
             raise Forbidden(ErrorCode.FORBIDDEN, f"Access denied for {tool.name}")
-        payload = tool.handler(self.session, receipt.arguments)
-        return self.receipts.render(
-            tool.name, receipt.arguments, payload, self.session.max_response_tokens, resume=receipt
-        )
+        return self.receipts.fetch_next(receipt, self.session.max_response_tokens)
 
     def _call(self, params: JsonObject) -> JsonObject:
         name = params.get("name")
@@ -106,7 +113,14 @@ class McpServer:
             if not permitted:
                 raise Forbidden(ErrorCode.FORBIDDEN, f"Access denied for {tool.name}")
             payload = tool.handler(self.session, args)
-            rendered = self.receipts.render(name, args, payload, self.session.max_response_tokens)
+            rendered = self.receipts.render(
+                name,
+                args,
+                payload,
+                self.session.max_response_tokens,
+                assignment_id=self.session.assignment_id,
+                principal_id=self.session.actor.principal_id,
+            )
             return _tool_result(rendered)
         except PlannerError as error:
             problem = error.to_problem()

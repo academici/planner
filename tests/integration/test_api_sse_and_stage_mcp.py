@@ -62,6 +62,7 @@ from planner.modules.execution.domain.models import (
     Attempt,
     AttemptStage,
     AttemptState,
+    ExecutionBundle,
     Run,
     RunKind,
     RunStatus,
@@ -69,12 +70,21 @@ from planner.modules.execution.domain.models import (
     StageState,
     TaskKind,
     TaskStatus,
+    default_workflow_for_run_kind,
 )
 from planner.modules.execution.ports import (
     AssignmentRepository,
     AttemptRepository,
+    ExecutionBundleRepository,
+    InboxRepository,
     RunRepository,
     RunTaskRepository,
+)
+from planner.modules.execution.public import (
+    AdhocRequestInput,
+    build_adhoc_execution_spec,
+    canonical_digest,
+    expire_leases,
 )
 from planner.modules.workspace.domain.project import Project, ProjectState
 from planner.modules.workspace.domain.slug import Slug
@@ -217,6 +227,7 @@ class _FixtureEnv:
     task_id: TaskId
     attempt_id: AttemptId
     assignment_id: UUID
+    step_id: UUID
     stage_record_id: UUID
     fencing_token: int
     assignment_token: str
@@ -383,6 +394,29 @@ def _build_env() -> _FixtureEnv:
             max_units=2,
         )
         uow.repo(RunRepository).add(run)
+        seed_spec = build_adhoc_execution_spec(
+            AdhocRequestInput(request_id="spec-1", title="Seed Run", instruction_text="Seed task")
+        ).to_dict()
+        seed_spec["spec_id"] = "spec-1"
+        seed_spec["mode"] = "plan_compiled"
+        seed_spec["origin"] = {"source": "planner_revision", "ref_id": str(seed_revision_id)}
+        seed_spec["spec_digest"] = canonical_digest(
+            {k: v for k, v in seed_spec.items() if k != "spec_digest"}
+        )
+        uow.repo(ExecutionBundleRepository).add(
+            ExecutionBundle(
+                run_id=run_id,
+                spec_id="spec-1",
+                spec_digest=str(seed_spec["spec_digest"]),
+                spec_document=seed_spec,
+                workflow_definition=default_workflow_for_run_kind(RunKind.PLAN),
+                config_snapshot={},
+                config_digest=canonical_digest({}),
+                policy_digest=canonical_digest({}),
+                resource_pins=(),
+                created_at=now,
+            )
+        )
         task = RunTask(
             id=task_id,
             run_id=run_id,
@@ -442,7 +476,7 @@ def _build_env() -> _FixtureEnv:
             task_id=task_id,
             attempt_id=attempt_id,
             stage_id="implement",
-            stage_type="agent_work",
+            stage_type="agent_step",
             round_no=1,
             state=StageState.RUNNING,
             fencing_token=fencing_token,
@@ -511,6 +545,7 @@ def _build_env() -> _FixtureEnv:
         task_id=task_id,
         attempt_id=attempt_id,
         assignment_id=assignment_id,
+        step_id=step_id,
         stage_record_id=stage_record_id,
         fencing_token=fencing_token,
         assignment_token=str(assign_secret),
@@ -906,7 +941,7 @@ def _parse_sse_frames(text: str) -> list[dict[str, str]]:
     return frames
 
 
-def test_sse_cursor_recovery_and_live_permission_recheck() -> None:
+def test_sse_cursor_recovery_and_live_permission_recheck() -> None:  # noqa: PLR0915 -- full SSE lifecycle
     """Acceptance criterion: SSE recovers missed events by cursor and rechecks permissions."""
     env = _build_env()
 
@@ -1024,12 +1059,21 @@ def test_sse_cursor_recovery_and_live_permission_recheck() -> None:
         with env.app.uow_factory(meta, readonly=False) as uow:
             uow.repo(MembershipRepository).delete(ScopeId(env.workspace_id), env.worker_principal_id)
             uow.commit()
+        post_revoke = await _asgi_call(
+            env.asgi,
+            "POST",
+            "/api/v1/plans",
+            headers=_auth(env.owner_token, {"Idempotency-Key": "idem-sse-post-revoke"}),
+            body={"project_id": str(env.project_id), "title": "Secret Post-Revoke Plan"},
+        )
+        assert post_revoke.status == 201
         await asyncio.wait_for(stream_task, timeout=2.0)
         return status_holder[0], b"".join(chunks).decode("utf-8")
 
     live_status, live_body = asyncio.run(_run_live_revocation())
     assert live_status == 200
     assert "retry: 3000" in live_body
+    assert "Secret Post-Revoke Plan" not in live_body
 
     # Reconnect after revocation -> SSE immediately denies access (403 FORBIDDEN)
     denied_sse = _req(
@@ -1185,3 +1229,1038 @@ def test_codegen_and_schema_check_pass_cleanly(tmp_path: Path) -> None:
     )
     assert paused_res.status == 409
     assert paused_res.json()["code"] == "RUN_NOT_ACTIVE"
+
+
+# ---------------------------------------------------------------------------
+# Round-2 Regression Tests (B1-B3, M1-M9, N1-N2)
+# ---------------------------------------------------------------------------
+
+
+def _ensure_orch_native(monkeypatch: Any) -> bool:
+    """Use real ``orch_native`` if importable; else install a minimal protocol-compliant test shim."""
+    try:
+        import importlib
+
+        importlib.import_module("orch_native")
+    except ModuleNotFoundError:
+        pass
+    else:
+        return True
+
+    from types import ModuleType
+
+    fake = ModuleType("orch_native")
+
+    def _select_ready_tasks(inputs: Mapping[str, Any], limit: int | None = None) -> list[str]:
+        if inputs.get("run_status") != "running":
+            return []
+        max_units = int(inputs.get("max_units", 1))
+        in_flight = list(inputs.get("in_flight", ()))
+        remaining = max(0, max_units - len(in_flight))
+        if limit is not None:
+            remaining = min(remaining, int(limit))
+        if remaining <= 0:
+            return []
+        ready = [t for t in inputs.get("tasks", ()) if t.get("status") == "ready"]
+        ready.sort(key=lambda t: (int(t.get("position", 0)), str(t.get("id", ""))))
+        return [str(t["id"]) for t in ready[:remaining]]
+
+    def _decide_advance(
+        state: Mapping[str, Any],
+        workflow: Mapping[str, Any],
+        _policy: Mapping[str, Any],
+        now: str,
+        *,
+        expected_state_version: int | None = None,
+    ) -> dict[str, Any]:
+        task = state["task"]
+        row_ver = int(task["row_version"])
+        if expected_state_version is not None and row_ver != expected_state_version:
+            raise ValueError(f"VERSION_CONFLICT: expected {expected_state_version}, got {row_ver}")
+        history = list(state.get("history", ()))
+        completed_stages = {
+            entry["record"]["stage_id"]
+            for entry in history
+            if entry["record"].get("state") in {"completed", "succeeded"}
+        }
+        stages = [st for st in workflow.get("stages", ()) if task["kind"] in st.get("for_kinds", ())]
+        next_stage = next((st for st in stages if st["id"] not in completed_stages), None)
+        if next_stage is not None:
+            return {
+                "schema_version": "v1",
+                "task_key": task["display_key"],
+                "expected_state_version": row_ver,
+                "action": "run_stage",
+                "advance_rule": "next_stage",
+                "stage_id": next_stage["id"],
+                "round_no": 1,
+                "reason_codes": [],
+                "blocking_code": None,
+                "cause_refs": [],
+                "decided_at": now,
+            }
+        return {
+            "schema_version": "v1",
+            "task_key": task["display_key"],
+            "expected_state_version": row_ver,
+            "action": "accept",
+            "advance_rule": "all_stages_succeeded",
+            "stage_id": None,
+            "round_no": None,
+            "reason_codes": [],
+            "blocking_code": None,
+            "cause_refs": [],
+            "decided_at": now,
+        }
+
+    def _verify_finalization(req: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "manifest": {
+                **dict(req["stored_draft"]),
+                "state": "final",
+                "mode": "budgeted",
+                "task_digest": "sha256:" + "c" * 64,
+                "prompt_digest": req["rendered_prompt_digest"],
+                "total_tokens_estimate": int(req["claimed_selection"].get("total_tokens", 128)),
+            },
+            "host_rows": list(req["host_meta"]),
+            "finalization_digest": req["expected_finalization_digest"],
+        }
+
+    fake.select_ready_tasks = _select_ready_tasks  # type: ignore[attr-defined]
+    fake.decide_advance = _decide_advance  # type: ignore[attr-defined]
+    fake.verify_finalization = _verify_finalization  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "orch_native", fake)
+    return False
+
+
+def test_r2_b1_stage_mcp_orch_worker_headers_and_notifications() -> None:
+    """B1 regression: HTTP Stage MCP accepts orch-worker X-Orch-* headers and JSON notifications."""
+    env = _build_env()
+    mcp_path = f"/api/v1/worker/assignments/{env.assignment_id}/mcp"
+    orch_headers = {
+        "X-Orch-Fencing-Token": str(env.fencing_token),
+        "X-Orch-Attempt-Id": str(env.attempt_id),
+        "X-Orch-Worker-Id": str(env.worker_id),
+        "X-Orch-Stage-Record-Id": str(env.stage_record_id),
+        "X-Orch-Step-Id": str(env.step_id),
+    }
+
+    # Both worker_token and assignment_token work with exact orch-worker wire headers
+    for token in (env.worker_token, env.assignment_token):
+        init_res = _req(
+            env.asgi,
+            "POST",
+            mcp_path,
+            headers=_auth(token, orch_headers),
+            body={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18"},
+            },
+        )
+        assert init_res.status == 200
+        assert init_res.json()["result"]["serverInfo"]["name"] == "planner"
+
+        # Notification MUST return HTTP 200 valid JSON so orch-worker handle_json_response succeeds
+        notif_res = _req(
+            env.asgi,
+            "POST",
+            mcp_path,
+            headers=_auth(token, orch_headers),
+            body={"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+        )
+        assert notif_res.status == 200
+        assert notif_res.headers["content-type"].startswith("application/json")
+        notif_doc = notif_res.json()
+        assert notif_doc == {"jsonrpc": "2.0", "result": {}}
+
+        list_res = _req(
+            env.asgi,
+            "POST",
+            mcp_path,
+            headers=_auth(token, orch_headers),
+            body={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        )
+        assert list_res.status == 200
+        names = {t["name"] for t in list_res.json()["result"]["tools"]}
+        assert {"planner_record_note", "planner_ask_question", "planner_fetch"} <= names
+
+        call_res = _req(
+            env.asgi,
+            "POST",
+            mcp_path,
+            headers=_auth(token, orch_headers),
+            body={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "planner_record_note", "arguments": {"note": "orch-worker note"}},
+            },
+        )
+        assert call_res.status == 200
+        assert call_res.json()["result"]["isError"] is False
+
+    # Mismatched X-Orch-Attempt-Id -> 409 LEASE_LOST
+    bad_attempt = _req(
+        env.asgi,
+        "POST",
+        mcp_path,
+        headers=_auth(env.worker_token, {**orch_headers, "X-Orch-Attempt-Id": str(env.app.ids.new_id())}),
+        body={"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {}},
+    )
+    assert bad_attempt.status == 409
+    assert bad_attempt.json()["code"] == "LEASE_LOST"
+
+    # Mismatched X-Orch-Worker-Id -> 403 FORBIDDEN
+    bad_worker = _req(
+        env.asgi,
+        "POST",
+        mcp_path,
+        headers=_auth(env.worker_token, {**orch_headers, "X-Orch-Worker-Id": str(env.app.ids.new_id())}),
+        body={"jsonrpc": "2.0", "id": 5, "method": "tools/list", "params": {}},
+    )
+    assert bad_worker.status == 403
+    assert bad_worker.json()["code"] == "FORBIDDEN"
+
+    # Conflicting X-Orch-Fencing-Token vs X-Planner-Fencing-Token -> 422 SCHEMA_INVALID
+    conflict_hdr = _req(
+        env.asgi,
+        "POST",
+        mcp_path,
+        headers=_auth(
+            env.worker_token, {**orch_headers, "X-Planner-Fencing-Token": str(env.fencing_token + 1)}
+        ),
+        body={"jsonrpc": "2.0", "id": 6, "method": "tools/list", "params": {}},
+    )
+    assert conflict_hdr.status == 422
+    assert conflict_hdr.json()["code"] == "SCHEMA_INVALID"
+
+    # Expired lease -> 409 LEASE_LOST even with valid X-Orch-* headers
+    env.clock.advance(timedelta(seconds=301))
+    expired = _req(
+        env.asgi,
+        "POST",
+        mcp_path,
+        headers=_auth(env.worker_token, orch_headers),
+        body={"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}},
+    )
+    assert expired.status == 409
+    assert expired.json()["code"] == "LEASE_LOST"
+
+
+def test_r2_b3_stage_mcp_ask_question_bound_to_assignment_task() -> None:
+    """B3 regression: planner_ask_question targets ONLY the assignment's task and rejects foreign refs."""
+    env = _build_env()
+    p10_id = TaskId(env.app.ids.new_id())
+    meta = RequestMeta("seed-b3-two-tasks", Surface.TEST, None, env.clock.now())
+    with env.app.uow_factory(meta, readonly=False) as uow:
+        task_repo = uow.repo(RunTaskRepository)
+        p11 = task_repo.get(env.task_id)
+        # Move assigned P1.1 to position 1 and place READY P1.0 at position 0
+        task_repo.save(
+            replace(p11, position=1, row_version=p11.row_version + 1), expected_version=p11.row_version
+        )
+        p10 = replace(
+            p11,
+            id=p10_id,
+            display_key="P1.0",
+            position=0,
+            status=TaskStatus.READY,
+            current_attempt_id=None,
+            attempt_count=0,
+            fencing_epoch=0,
+            row_version=1,
+        )
+        task_repo.add_many((p10,), ())
+        uow.commit()
+
+    mcp_path = f"/api/v1/worker/assignments/{env.assignment_id}/mcp"
+    headers = _auth(
+        env.worker_token,
+        {
+            "X-Orch-Fencing-Token": str(env.fencing_token),
+            "X-Orch-Attempt-Id": str(env.attempt_id),
+            "X-Orch-Worker-Id": str(env.worker_id),
+            "X-Orch-Stage-Record-Id": str(env.stage_record_id),
+        },
+    )
+
+    # 1. Mismatched explicit task_id (P1.0) MUST be rejected with ZERO mutations
+    wrong_task = _req(
+        env.asgi,
+        "POST",
+        mcp_path,
+        headers=headers,
+        body={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "planner_ask_question",
+                "arguments": {"task_id": str(p10_id), "prompt": "Should fail"},
+            },
+        },
+    )
+    assert wrong_task.status == 200
+    assert wrong_task.json()["result"]["isError"] is True
+    err_doc = json.loads(wrong_task.json()["result"]["content"][0]["text"])
+    assert err_doc["error"]["code"] == "FORBIDDEN"
+
+    # Mismatched explicit run_id MUST also be rejected with ZERO mutations
+    wrong_run = _req(
+        env.asgi,
+        "POST",
+        mcp_path,
+        headers=headers,
+        body={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "planner_ask_question",
+                "arguments": {"run_id": str(env.app.ids.new_id()), "prompt": "Wrong run"},
+            },
+        },
+    )
+    assert wrong_run.status == 200
+    assert wrong_run.json()["result"]["isError"] is True
+
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        assert uow.repo(RunTaskRepository).get(p10_id).status is TaskStatus.READY
+        assert uow.repo(RunTaskRepository).get(env.task_id).status is TaskStatus.EXECUTING
+        assert len(uow.repo(InboxRepository).list_open_for_run(env.run_id)) == 0
+
+    # 2. Valid call with ONLY prompt binds automatically to assigned task P1.1 (NOT P1.0!)
+    ok_q = _req(
+        env.asgi,
+        "POST",
+        mcp_path,
+        headers=headers,
+        body={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "planner_ask_question", "arguments": {"prompt": "Approve migration?"}},
+        },
+    )
+    assert ok_q.status == 200
+    res = ok_q.json()["result"]
+    assert res["isError"] is False
+    parsed = json.loads(res["content"][0]["text"])
+    assert parsed["task_id"] == str(env.task_id)
+    assert parsed["run_id"] == str(env.run_id)
+
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        assert uow.repo(RunTaskRepository).get(p10_id).status is TaskStatus.READY
+        assert uow.repo(RunTaskRepository).get(env.task_id).status is TaskStatus.AWAITING_DECISION
+        open_reqs = uow.repo(InboxRepository).list_open_for_run(env.run_id)
+        assert len(open_reqs) == 1
+        assert open_reqs[0].task_id == env.task_id
+
+
+def test_r2_b2_m2_m3_m4_worker_protocol_idempotency_empty_queue_and_release(  # noqa: PLR0915 -- full worker E2E
+    monkeypatch: Any,
+) -> None:
+    """B2/M2/M3/M4 regression: orch-worker DTOs, empty queue, idempotency, renew->begin->result, release."""
+    _ensure_orch_native(monkeypatch)
+    env = _build_env()
+
+    claim_dto = {
+        "worker_id": str(env.worker_id),
+        "host_id": str(env.host_id),
+        "workspace_id": str(env.workspace_id),
+        "offer": {
+            "capabilities": [],
+            "labels": [],
+            "environment_kinds": [],
+            "isolation_profiles": [],
+        },
+    }
+
+    # M2: Empty queue (only P1.1 exists and is executing) -> HTTP 200 NothingToClaim (NOT 500!)
+    empty_res = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8800"}),
+        body=claim_dto,
+    )
+    assert empty_res.status == 200
+    assert empty_res.json() == {"outcome": "nothing_to_claim"}
+
+    # Seed two READY tasks (P1.2 and P1.3) and increase max_units to 4
+    p12_id = TaskId(env.app.ids.new_id())
+    p13_id = TaskId(env.app.ids.new_id())
+    meta = RequestMeta("seed-worker-tasks", Surface.TEST, None, env.clock.now())
+    with env.app.uow_factory(meta, readonly=False) as uow:
+        run_repo = uow.repo(RunRepository)
+        run = run_repo.get(env.run_id)
+        run_repo.save(
+            replace(run, max_units=4, row_version=run.row_version + 1),
+            expected_version=run.row_version,
+        )
+        task_repo = uow.repo(RunTaskRepository)
+        base_task = task_repo.get(env.task_id)
+        t12 = replace(
+            base_task,
+            id=p12_id,
+            display_key="P1.2",
+            position=2,
+            status=TaskStatus.READY,
+            current_attempt_id=None,
+            attempt_count=0,
+            fencing_epoch=0,
+            declared_write_scope=(),
+            row_version=1,
+        )
+        t13 = replace(t12, id=p13_id, display_key="P1.3", position=3)
+        task_repo.add_many((t12, t13), ())
+        uow.commit()
+
+    # M3 + B2: Repeated claim with identical Idempotency-Key returns SAME assignment and claims ONLY one task
+    idem_key = "129f58d0-d040-485b-88cc-445cd75e8801"
+    claim_1 = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": idem_key}),
+        body=claim_dto,
+    )
+    assert claim_1.status == 200
+    claimed = claim_1.json()
+    assert claimed["task_id"] == str(p12_id)
+    assert claimed["lease_ttl_seconds"] == 300
+    assert claimed["renew_every_seconds"] >= 1
+    assert claimed["instruction"]["kind"] == "run_stage"
+    assert claimed["instruction"]["stage_id"] == "prepare"
+    assert claimed["instruction"]["stage_type"] == "prepare_environment"
+    assert claimed["instruction"]["round_no"] == 1
+    assert claimed["instruction"]["input_digest"]
+    assert claimed["task"]["display_key"] == "P1.2"
+    assert claimed["reaped"] == []
+
+    claim_2 = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": idem_key}),
+        body=claim_dto,
+    )
+    assert claim_2.status == 200
+    assert claim_2.headers.get("idempotency-replayed") == "true"
+    assert claim_2.json() == claimed
+
+    # P1.3 must remain READY (not claimed by the retry!)
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        assert uow.repo(RunTaskRepository).get(p13_id).status is TaskStatus.READY
+
+    # Reusing the same Idempotency-Key with a different payload -> 409 IDEMPOTENCY_KEY_REUSED
+    reused_diff = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": idem_key}),
+        body={**claim_dto, "lease_ttl_seconds": 600},
+    )
+    assert reused_diff.status == 409
+    assert reused_diff.json()["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+    # Assignment token still gets 403 on claim
+    assign_claim = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.assignment_token),
+        body=claim_dto,
+    )
+    assert assign_claim.status == 403
+
+    # B2: RenewLeaseRequest with nested claim -> 200 RenewLeaseResponse
+    worker_claim = {
+        "assignment_id": claimed["assignment_id"],
+        "attempt_id": claimed["attempt_id"],
+        "worker_id": str(env.worker_id),
+        "fencing_token": claimed["fencing_token"],
+    }
+    renew_res = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/heartbeat",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8802"}),
+        body={"claim": worker_claim, "progress": {"phase": "prepare"}},
+    )
+    assert renew_res.status == 200
+    renew_doc = renew_res.json()
+    assert renew_doc["lease_expires_at"]
+    assert renew_doc["cancel_requested"] is False
+    assert renew_doc["snapshot_requested"] is False
+
+    # B2: BeginStageRequest with nested claim (no stage_type, after renew!) -> 201 BeginStageResponse
+    begin_res = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8803"}),
+        body={
+            "claim": worker_claim,
+            "stage_id": claimed["instruction"]["stage_id"],
+            "round_no": claimed["instruction"]["round_no"],
+            "input_digest": claimed["instruction"]["input_digest"],
+        },
+    )
+    assert begin_res.status == 201
+    begin_doc = begin_res.json()
+    assert begin_doc["outcome"] == "started"
+    assert begin_doc["already_completed"] is False
+    stage_rec_id = begin_doc["stage_record_id"]
+
+    # B2: RecordStageResultRequest with nested claim + outcome/outcome_kind -> 200 RecordStageResultResponse
+    result_res = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages/{stage_rec_id}/result",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8804"}),
+        body={
+            "claim": worker_claim,
+            "stage_record_id": stage_rec_id,
+            "outcome_kind": "success",
+            "outcome": {"prepared": True},
+            "evidence": [],
+        },
+    )
+    assert result_res.status == 200
+    result_doc = result_res.json()
+    assert result_doc["task_status"] == "executing"
+    assert result_doc["next"]["kind"] == "run_stage"
+    assert result_doc["next"]["stage_id"] == "implement"
+    assert result_doc["next"]["stage_type"] == "agent_step"
+
+    # M4 (case 1): Claim P1.3, then release BEFORE starting a stage -> task returns to READY with new epoch
+    claim_p13 = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8805"}),
+        body=claim_dto,
+    )
+    assert claim_p13.status == 200
+    p13_claimed = claim_p13.json()
+    assert p13_claimed["task_id"] == str(p13_id)
+    p13_first_epoch = int(p13_claimed["fencing_token"])
+
+    rel_p13 = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{p13_claimed['assignment_id']}/release",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8806"}),
+        body={
+            "claim": {
+                "assignment_id": p13_claimed["assignment_id"],
+                "attempt_id": p13_claimed["attempt_id"],
+                "worker_id": str(env.worker_id),
+                "fencing_token": p13_first_epoch,
+            },
+            "reason": "worker_shutdown",
+            "retain_environment": True,
+        },
+    )
+    assert rel_p13.status == 200
+    assert rel_p13.json()["state"] == "released"
+    assert rel_p13.json()["task_status"] == "ready"
+
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        t13_after = uow.repo(RunTaskRepository).get(p13_id)
+        att13_after = uow.repo(AttemptRepository).get(AttemptId(UUID(p13_claimed["attempt_id"])))
+        assert t13_after.status is TaskStatus.READY
+        assert t13_after.current_attempt_id is None
+        assert t13_after.fencing_epoch > p13_first_epoch
+        assert att13_after.state is AttemptState.CANCELLED
+
+    # Re-claiming P1.3 succeeds with strictly higher fencing epoch
+    reclaim_p13 = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8807"}),
+        body=claim_dto,
+    )
+    assert reclaim_p13.status == 200
+    assert reclaim_p13.json()["task_id"] == str(p13_id)
+    assert int(reclaim_p13.json()["fencing_token"]) > p13_first_epoch + 1
+
+    # M4 (case 2): Releasing while a stage is actively RUNNING (env.assignment_id) is rejected BEFORE commit
+    rel_running = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{env.assignment_id}/release",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e8808"}),
+        body={
+            "claim": {
+                "assignment_id": str(env.assignment_id),
+                "attempt_id": str(env.attempt_id),
+                "worker_id": str(env.worker_id),
+                "fencing_token": env.fencing_token,
+            },
+            "reason": "premature",
+            "retain_environment": False,
+        },
+    )
+    assert rel_running.status == 409
+    assert rel_running.json()["code"] == "INVALID_TRANSITION"
+
+    # Because release was rejected before commit, assignment remains ACTIVE and expire_leases reclaims it
+    env.clock.advance(timedelta(seconds=301))
+    with env.app.uow_factory(meta, readonly=False) as uow:
+        expired_count = expire_leases(uow, now=env.clock.now())
+        uow.commit()
+    assert expired_count >= 1
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        assert uow.repo(AssignmentRepository).get(env.assignment_id).state is AssignmentState.EXPIRED
+        assert uow.repo(RunTaskRepository).get(env.task_id).status is TaskStatus.READY
+        assert uow.repo(AttemptRepository).get(env.attempt_id).state is AttemptState.TIMED_OUT
+
+    # Finalize-manifest rejects Idempotency-Key (per orch-worker IdempotencyPolicy::Forbidden)
+    fin_idem = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/context-manifests/{env.app.ids.new_id()}/finalize",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "forbidden-key-1"}),
+        body={},
+    )
+    assert fin_idem.status == 422
+    assert fin_idem.json()["code"] == "SCHEMA_INVALID"
+
+
+def test_r2_m1_project_hooks_evaluate_endpoint_contract() -> None:
+    """M1 regression: POST /api/v1/projects/{project_id}/hooks/evaluate matches orch-local response."""
+    env = _build_env()
+    url = f"/api/v1/projects/{env.project_id}/hooks/evaluate"
+    allowed_response_keys = {"decision", "policy_context", "mode"}
+    required_decision_keys = {
+        "schema_version",
+        "surface",
+        "mode",
+        "verdict",
+        "reason_code",
+        "user_message",
+        "agent_message",
+        "additional_context",
+    }
+
+    def _assert_valid_planner_hook_response(doc: dict[str, Any], expected_surface: str) -> None:
+        assert set(doc.keys()) <= allowed_response_keys
+        assert doc.get("decision") is not None or doc.get("policy_context") is not None
+        dec = doc.get("decision")
+        if dec is not None:
+            assert set(dec.keys()) == required_decision_keys
+            assert dec["schema_version"] == "v1"
+            assert dec["surface"] == expected_surface
+            assert dec["mode"] in {"off", "warn", "strict"}
+            assert dec["verdict"] in {"none", "allow", "warn", "ask", "deny", "context"}
+
+    # 1. lifecycle.plan_guard -> Deny on .skm/plan.json (MANAGED_FILE)
+    pg_managed = _req(
+        env.asgi,
+        "POST",
+        url,
+        headers=_auth(env.owner_token),
+        body={
+            "schema_version": "v1",
+            "project_id": str(env.project_id),
+            "target": "claude_code",
+            "surface": "lifecycle.plan_guard",
+            "event": {
+                "target": "claude_code",
+                "kind": "pre_tool",
+                "session_id": None,
+                "cwd": "/repo",
+                "tool_name": "Write",
+                "command": None,
+                "paths": ["/repo/.skm/plan.json"],
+                "prompt": None,
+                "stop_status": None,
+                "raw_event_name": "PreToolUse",
+            },
+        },
+    )
+    assert pg_managed.status == 200
+    pg_doc = pg_managed.json()
+    _assert_valid_planner_hook_response(pg_doc, "lifecycle.plan_guard")
+    assert pg_doc["decision"]["verdict"] == "deny"
+    assert pg_doc["decision"]["reason_code"] == "MANAGED_FILE"
+
+    # 2. lifecycle.plan_guard -> Deny on active task write scope (PLAN_STAGE_BYPASS)
+    pg_scope = _req(
+        env.asgi,
+        "POST",
+        url,
+        headers=_auth(env.owner_token),
+        body={
+            "schema_version": "v1",
+            "project_id": str(env.project_id),
+            "target": "codex",
+            "surface": "lifecycle.plan_guard",
+            "event": {
+                "target": "codex",
+                "kind": "pre_tool",
+                "session_id": None,
+                "cwd": "/repo",
+                "tool_name": "Edit",
+                "command": None,
+                "paths": [],
+                "prompt": None,
+                "stop_status": None,
+                "raw_event_name": "PreToolUse",
+                "file_operations": [{"action": "edit", "path": "/repo/src/protected/a.py"}],
+            },
+        },
+    )
+    assert pg_scope.status == 200
+    pg_scope_doc = pg_scope.json()
+    _assert_valid_planner_hook_response(pg_scope_doc, "lifecycle.plan_guard")
+    assert pg_scope_doc["decision"]["verdict"] == "deny"
+    assert pg_scope_doc["decision"]["reason_code"] == "PLAN_STAGE_BYPASS"
+
+    # 3. lifecycle.review_gate -> Deny when active run requires review without fresh green receipt
+    rg = _req(
+        env.asgi,
+        "POST",
+        url,
+        headers=_auth(env.owner_token),
+        body={
+            "schema_version": "v1",
+            "project_id": str(env.project_id),
+            "target": "claude_code",
+            "surface": "lifecycle.review_gate",
+            "event": {
+                "target": "claude_code",
+                "kind": "stop",
+                "session_id": None,
+                "cwd": "/repo",
+                "tool_name": None,
+                "command": None,
+                "paths": [],
+                "prompt": None,
+                "stop_status": None,
+                "raw_event_name": "Stop",
+            },
+        },
+    )
+    assert rg.status == 200
+    rg_doc = rg.json()
+    _assert_valid_planner_hook_response(rg_doc, "lifecycle.review_gate")
+    assert rg_doc["decision"]["verdict"] == "deny"
+    assert rg_doc["policy_context"] == {"review_fresh": False, "open_blockers": False}
+
+    # 4. context.session_start -> Context with non-empty session_context fact
+    sc = _req(
+        env.asgi,
+        "POST",
+        url,
+        headers=_auth(env.owner_token),
+        body={
+            "schema_version": "v1",
+            "project_id": str(env.project_id),
+            "target": "claude_code",
+            "surface": "context.session_start",
+            "event": {
+                "target": "claude_code",
+                "kind": "session_start",
+                "session_id": None,
+                "cwd": "/repo",
+                "tool_name": None,
+                "command": None,
+                "paths": [],
+                "prompt": None,
+                "stop_status": None,
+                "raw_event_name": "SessionStart",
+            },
+        },
+    )
+    assert sc.status == 200
+    sc_doc = sc.json()
+    _assert_valid_planner_hook_response(sc_doc, "context.session_start")
+    assert sc_doc["decision"]["verdict"] == "context"
+    assert "demo-proj" in sc_doc["policy_context"]["session_context"]
+
+
+def test_r2_m8_http_stage_mcp_continuation_fetch_preserves_snapshot() -> None:
+    """M8 regression: HTTP Stage MCP persists continuation receipts without re-executing tools."""
+    env = _build_env()
+    meta = RequestMeta("seed-400-tasks", Surface.TEST, None, env.clock.now())
+    with env.app.uow_factory(meta, readonly=False) as uow:
+        task_repo = uow.repo(RunTaskRepository)
+        base = task_repo.get(env.task_id)
+        extras = [
+            replace(
+                base,
+                id=TaskId(env.app.ids.new_id()),
+                display_key=f"P1.{idx}",
+                position=idx,
+                status=TaskStatus.READY,
+                current_attempt_id=None,
+                attempt_count=0,
+                fencing_epoch=0,
+                row_version=1,
+            )
+            for idx in range(2, 402)
+        ]
+        task_repo.add_many(extras, ())
+        uow.commit()
+
+    mcp_path = f"/api/v1/worker/assignments/{env.assignment_id}/mcp"
+    headers = _auth(
+        env.worker_token,
+        {
+            "X-Orch-Fencing-Token": str(env.fencing_token),
+            "X-Orch-Attempt-Id": str(env.attempt_id),
+            "X-Orch-Worker-Id": str(env.worker_id),
+            "X-Orch-Stage-Record-Id": str(env.stage_record_id),
+        },
+    )
+
+    # planner_fetch must be published in tools/list
+    tools_res = _req(
+        env.asgi,
+        "POST",
+        mcp_path,
+        headers=headers,
+        body={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+    )
+    assert tools_res.status == 200
+    assert any(t["name"] == "planner_fetch" for t in tools_res.json()["result"]["tools"])
+
+    # Oversized planner_task_list returns truncated response + next_receipt
+    first = _req(
+        env.asgi,
+        "POST",
+        mcp_path,
+        headers=headers,
+        body={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "planner_task_list", "arguments": {}},
+        },
+    )
+    assert first.status == 200
+    page = json.loads(first.json()["result"]["content"][0]["text"])
+    assert page["truncated"] is True
+    assert page["total_chars"] > 40_000
+    assert page["next_receipt"]
+
+    # Mutate task list mid-pagination to prove planner_fetch serves immutable snapshot without re-running
+    with env.app.uow_factory(meta, readonly=False) as uow:
+        task_repo = uow.repo(RunTaskRepository)
+        base = task_repo.get(env.task_id)
+        task_repo.add_many(
+            (
+                replace(
+                    base,
+                    id=TaskId(env.app.ids.new_id()),
+                    display_key="P1.999",
+                    position=999,
+                    status=TaskStatus.READY,
+                    current_attempt_id=None,
+                    attempt_count=0,
+                    fencing_epoch=0,
+                    row_version=1,
+                ),
+            ),
+            (),
+        )
+        uow.commit()
+
+    chunks = [page["chunk"]]
+    next_receipt = page["next_receipt"]
+    req_id = 3
+    while next_receipt is not None:
+        cont = _req(
+            env.asgi,
+            "POST",
+            mcp_path,
+            headers=headers,
+            body={
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": "planner_fetch", "arguments": {"receipt": next_receipt}},
+            },
+        )
+        assert cont.status == 200
+        res = cont.json()["result"]
+        assert res["isError"] is False
+        page = json.loads(res["content"][0]["text"])
+        chunks.append(page["chunk"])
+        next_receipt = page["next_receipt"]
+        req_id += 1
+
+    assembled = json.loads("".join(chunks))
+    assert assembled["run_id"] == str(env.run_id)
+    assert len(assembled["items"]) == 401
+    assert all(item["display_key"] != "P1.999" for item in assembled["items"])
+
+
+def test_r2_m9_project_sse_initial_cursor_and_filtered_advancement() -> None:
+    """M9 regression: project SSE emits initial cursor frame and advances cursor when filtering."""
+    env = _build_env()
+    stream_path = f"/api/v1/projects/{env.project_id}/events/stream"
+
+    # 1. Open project stream WITHOUT after and disconnect before any event -> MUST emit initial id + cursor
+    initial = _req(env.asgi, "GET", stream_path, headers=_auth(env.owner_token))
+    assert initial.status == 200
+    init_frames = _parse_sse_frames(initial.text)
+    cursor_frames = [f for f in init_frames if f.get("event") == "cursor" and "id" in f]
+    assert len(cursor_frames) >= 1
+    initial_cursor = int(cursor_frames[-1]["id"])
+
+    # 2. While disconnected, create a plan in this project
+    created = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/plans",
+        headers=_auth(env.owner_token, {"Idempotency-Key": "idem-m9-project-plan-1"}),
+        body={"project_id": str(env.project_id), "title": "Missed While Disconnected"},
+    )
+    assert created.status == 201
+
+    # 3. Reconnect with Last-Event-ID = initial_cursor -> MUST receive exactly the missed PlanCreated
+    reconnected = _req(
+        env.asgi,
+        "GET",
+        stream_path,
+        headers=_auth(env.owner_token, {"Last-Event-ID": str(initial_cursor)}),
+        query="snapshot=true",
+    )
+    assert reconnected.status == 200
+    ev_frames = [f for f in _parse_sse_frames(reconnected.text) if "event" in f and f["event"] != "cursor"]
+    assert len(ev_frames) == 1
+    assert ev_frames[0]["event"] == "PlanCreated"
+    missed_seq = int(ev_frames[0]["id"])
+    assert missed_seq > initial_cursor
+
+    # 4. Filtered project stream (types=NoSuchEvent) MUST emit cursor advancement past missed_seq
+    filtered = _req(
+        env.asgi,
+        "GET",
+        stream_path,
+        headers=_auth(env.owner_token),
+        query=f"after={initial_cursor}&types=NoSuchEvent&snapshot=true",
+    )
+    assert filtered.status == 200
+    filt_cursors = [f for f in _parse_sse_frames(filtered.text) if f.get("event") == "cursor"]
+    assert any(int(f["id"]) >= missed_seq for f in filt_cursors)
+
+
+def test_r2_m5_m6_m7_n1_openapi_codegen_events_and_405_problem() -> None:
+    """M5/M6/M7/N1 regression: unique operationIds, DTO codegen/OpenAPI, real event schemas, 405 problem."""
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from tools import gen
+    from tools.codegen import load_schema_bundle
+
+    from planner.entrypoints.api.openapi import build_openapi_document
+    from planner.entrypoints.api.routes.core import CORE_ROUTES
+
+    env = _build_env()
+
+    # N1: HTTP 405 Method Not Allowed MUST have status=405 inside problem+json body AND Allow header
+    mna = _req(
+        env.asgi,
+        "DELETE",
+        "/api/v1/plans",
+        headers=_auth(env.owner_token),
+        body={},
+    )
+    assert mna.status == 405
+    assert "allow" in mna.headers
+    assert mna.headers["content-type"].startswith("application/problem+json")
+    assert mna.json()["status"] == 405
+
+    # M5: Every operationId in OpenAPI is globally unique and both draft routes appear in PLANNER_API_ROUTES
+    openapi_doc = build_openapi_document()
+    op_ids: list[str] = []
+    for path_item in openapi_doc["paths"].values():
+        for method, op in path_item.items():
+            if method in {"get", "post", "put", "patch", "delete"}:
+                op_ids.append(str(op["operationId"]))
+    assert len(op_ids) == len(set(op_ids))
+    assert "planning_replace_draft" in op_ids
+    assert "planning_patch_draft" in op_ids
+
+    ts_outputs = gen.outputs(repo_root, only="typescript")
+    openapi_ts = next(v for k, v in ts_outputs.items() if k.name == "openapi.ts")
+    contracts_ts = next(v for k, v in ts_outputs.items() if k.name == "contracts.ts")
+    assert '"planning_replace_draft":' in openapi_ts
+    assert '"planning_patch_draft":' in openapi_ts
+
+    # M6: All 54 CORE_ROUTES DTOs & results are covered in bundle, Python/TS codegen, and OpenAPI components
+    bundle = load_schema_bundle(repo_root)
+    route_urns = {str(m.SCHEMA_URN) for r in CORE_ROUTES for m in (r.dto_type, r.result_type)}
+    assert route_urns <= set(bundle.documents.keys())
+
+    py_src = next(iter(gen.outputs(repo_root, only="python").values()))
+    ns: dict[str, Any] = {}
+    exec(compile(py_src, "contracts_generated.py", "exec"), ns)  # noqa: S102
+    assert "CreatePlan" in ns
+    assert "CreatePlanResult" in ns
+    assert "SaveDraft" in ns
+    assert "export interface CreatePlan " in contracts_ts
+    assert "export interface CreatePlanResult " in contracts_ts
+    assert "export interface SaveDraft " in contracts_ts
+
+    # OpenAPI POST /api/v1/plans declares required Idempotency-Key and real request/response $refs
+    create_plan_op = openapi_doc["paths"]["/api/v1/plans"]["post"]
+    idem_params = [p for p in create_plan_op["parameters"] if p["name"] == "Idempotency-Key"]
+    assert len(idem_params) == 1
+    assert idem_params[0]["in"] == "header"
+    assert idem_params[0]["required"] is True
+    assert create_plan_op["requestBody"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/CreatePlanRequest"
+    }
+    assert create_plan_op["responses"]["201"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/CreatePlanResult"
+    }
+    cp_schema = openapi_doc["components"]["schemas"]["CreatePlanRequest"]
+    assert set(cp_schema["required"]) == {"project_id", "title"}
+
+    # Request constructed strictly from OpenAPI spec succeeds with HTTP 201
+    spec_req = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/plans",
+        headers=_auth(env.owner_token, {"Idempotency-Key": "idem-from-openapi-spec"}),
+        body={"project_id": str(env.project_id), "title": "Spec Driven Plan"},
+    )
+    assert spec_req.status == 201
+
+
+def test_r2_m7_registered_event_schemas_validate_real_contracts() -> None:
+    """M7 regression: all 71 registered event schemas reject invalid payloads and validate real fields."""
+    from planner.bootstrap.modules import MANIFESTS
+    from planner.bootstrap.schema_loader import build_schema_registry
+
+    env = _build_env()
+    reg = build_schema_registry(MANIFESTS)
+    event_urns = [u for u in reg.urns() if ":event:" in u]
+    assert len(event_urns) >= 71
+    for urn in event_urns:
+        assert len(reg.validate(urn, {"wrong": 42})) > 0, f"Event {urn} failed to reject invalid payload"
+
+    plan_created_urn = "urn:planner:planning:event:plan-created:v1"
+    valid_plan_created = {
+        "plan_id": str(env.app.ids.new_id()),
+        "workspace_id": str(env.workspace_id),
+        "project_id": str(env.project_id),
+        "alias": "spec-plan",
+        "title": "Valid Plan",
+        "purpose": "standard",
+    }
+    assert not reg.validate(plan_created_urn, valid_plan_created)
+    assert len(reg.validate(plan_created_urn, {**valid_plan_created, "title": 123})) > 0
+    missing_title = dict(valid_plan_created)
+    missing_title.pop("title")
+    assert len(reg.validate(plan_created_urn, missing_title)) > 0

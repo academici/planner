@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,6 +22,7 @@ from tools.codegen.model import discover_schema_roots  # noqa: E402
 from planner.bootstrap.modules import MANIFESTS  # noqa: E402
 from planner.bootstrap.schema_loader import build_schema_registry  # noqa: E402
 from planner.entrypoints.api.openapi import build_openapi_document  # noqa: E402
+from planner.entrypoints.api.routes.core import CORE_ROUTES  # noqa: E402
 from planner.kernel.error_codes import CATALOG, ErrorCode  # noqa: E402
 from planner.platform.schema.findings import SchemaLoadError  # noqa: E402
 from planner.platform.schema.registry import DRAFT_2020_12, SchemaRegistry  # noqa: E402
@@ -39,6 +40,7 @@ _REQUIRED_OPENAPI_PATHS = frozenset(
         "/api/v1/worker/assignments/claim",
         "/api/v1/worker/assignments/{assignment_id}/heartbeat",
         "/api/v1/worker/assignments/{assignment_id}/mcp",
+        "/api/v1/projects/{project_id}/hooks/evaluate",
         "/api/v1/projects/{project_id}/hooks/plan-guard",
         "/api/v1/runs/{run_id}/hooks/review-gate",
     }
@@ -68,7 +70,22 @@ def _validate_bundle(root: Path, errors: list[str]) -> int:
             direction(urn)
         except ValueError as exc:
             errors.append(str(exc))
+    for route in CORE_ROUTES:
+        for model in (route.dto_type, route.result_type):
+            urn = str(model.SCHEMA_URN)
+            if urn not in bundle.documents:
+                errors.append(f"CODEGEN_MISSING_DTO_SCHEMA {urn}")
     return len(bundle.documents)
+
+
+def _validate_registered_events(registry: SchemaRegistry, errors: list[str]) -> int:
+    event_urns = [urn for urn in sorted(registry.urns()) if ":event:" in urn]
+    for urn in event_urns:
+        schema = registry.get(urn)
+        props = schema.get("properties")
+        if not isinstance(props, Mapping) or not props:
+            errors.append(f"EVENT_SCHEMA_EMPTY {urn}: event schema lacks typed properties")
+    return len(event_urns)
 
 
 def _validate_error_catalog(errors: list[str]) -> int:
@@ -81,6 +98,26 @@ def _validate_error_catalog(errors: list[str]) -> int:
     return len(CATALOG)
 
 
+def _validate_openapi_operations(paths: Mapping[str, Any], errors: list[str]) -> None:
+    seen_ops: dict[str, str] = {}
+    for path, item in sorted(paths.items()):
+        if not isinstance(item, Mapping):
+            continue
+        for method, op in sorted(cast("Mapping[str, Any]", item).items()):
+            if method.lower() not in {"get", "post", "put", "patch", "delete"}:
+                continue
+            op_id = cast("Mapping[str, Any]", op).get("operationId")
+            if not isinstance(op_id, str) or not op_id:
+                errors.append(f"OPENAPI_MISSING_OPERATION_ID {method.upper()} {path}")
+                continue
+            if op_id in seen_ops:
+                errors.append(
+                    f"OPENAPI_DUPLICATE_OPERATION_ID {op_id} on {method.upper()} {path} and {seen_ops[op_id]}"
+                )
+            else:
+                seen_ops[op_id] = f"{method.upper()} {path}"
+
+
 def _validate_openapi(root: Path, errors: list[str]) -> int:
     doc = build_openapi_document()
     if doc.get("openapi") != "3.1.0":
@@ -89,10 +126,28 @@ def _validate_openapi(root: Path, errors: list[str]) -> int:
     errors.extend(
         f"OPENAPI_MISSING_PATH {req}" for req in sorted(_REQUIRED_OPENAPI_PATHS) if req not in paths
     )
+    _validate_openapi_operations(paths, errors)
+
+    cmd_specs = {spec.name: spec for manifest in MANIFESTS for spec in manifest.commands}
+    for route in CORE_ROUTES:
+        if route.command is not None:
+            spec = cmd_specs.get(route.bus_name)
+            if spec is not None and route.idempotency != spec.idempotency:
+                errors.append(
+                    f"ROUTE_IDEMPOTENCY_MISMATCH {route.method} {route.path}: "
+                    f"route={route.idempotency.value} spec={spec.idempotency.value}"
+                )
+
     components = cast("dict[str, Any]", doc.get("components", {}))
     schemas = cast("dict[str, Any]", components.get("schemas", {}))
     if "Problem" not in schemas:
         errors.append("OPENAPI_MISSING_SCHEMA Problem")
+    errors.extend(
+        f"OPENAPI_MISSING_RESULT_SCHEMA {route.result_type.__name__}"
+        for route in CORE_ROUTES
+        if route.result_type.__name__ not in schemas
+    )
+
     openapi_file = root / gen.OPENAPI_OUTPUT
     if not openapi_file.is_file():
         errors.append(f"GEN_STALE {gen.OPENAPI_OUTPUT}")
@@ -105,6 +160,7 @@ def check(root: Path = ROOT) -> dict[str, Any]:
     packaged_count = _validate_schema_roots(root, errors)
     bundle_count = _validate_bundle(root, errors)
     registry = build_schema_registry(MANIFESTS)
+    event_count = _validate_registered_events(registry, errors)
     error_count = _validate_error_catalog(errors)
     openapi_paths = _validate_openapi(root, errors)
     errors.extend(f"GEN_STALE {path}" for path in gen.generate(root, check=True))
@@ -114,6 +170,7 @@ def check(root: Path = ROOT) -> dict[str, Any]:
         "packaged_schemas": packaged_count,
         "bundle_schemas": bundle_count,
         "registered_contracts": len(registry.urns()),
+        "validated_events": event_count,
         "error_codes": error_count,
         "openapi_paths": openapi_paths,
     }

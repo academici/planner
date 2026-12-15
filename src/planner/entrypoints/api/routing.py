@@ -258,11 +258,16 @@ class RouteTable:
     def __init__(self, routes: Iterable[Route]) -> None:
         items = tuple(routes)
         seen: set[tuple[str, str]] = set()
+        seen_ops: set[str] = set()
         for route in items:
             key = (route.method, route.path)
             if key in seen:
                 raise ValueError(f"Duplicate HTTP route {route.method} {route.path}")
             seen.add(key)
+            op_id = route.effective_operation_id
+            if op_id in seen_ops:
+                raise ValueError(f"Duplicate HTTP operationId {op_id!r}")
+            seen_ops.add(op_id)
         self._routes = items
 
     def describe(self) -> tuple[Route, ...]:

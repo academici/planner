@@ -168,17 +168,17 @@ def build_routes(table: RouteTable, schemas: SchemaRegistry) -> tuple[AsgiRoute,
 
 
 async def _http_error(request: Request, error: Exception) -> Response:
-    status = getattr(error, "status_code", 500)
+    status = int(getattr(error, "status_code", 500))
     code = ErrorCode.NOT_FOUND if status == 404 else ErrorCode.SCHEMA_INVALID
-    response = problem_response(
-        request, error_for(code, "Route not found" if status == 404 else "Method not allowed")
+    message = "Route not found" if status == 404 else "Method not allowed"
+    extra_headers = getattr(error, "headers", None)
+    headers_map = cast("Mapping[str, str]", extra_headers) if isinstance(extra_headers, Mapping) else None
+    return problem_response(
+        request,
+        error_for(code, message),
+        status_override=status,
+        extra_headers=headers_map,
     )
-    if status == 405:
-        response.status_code = 405
-        extra_headers = getattr(error, "headers", None)
-        if isinstance(extra_headers, Mapping):
-            response.headers.update(cast("Mapping[str, str]", extra_headers))
-    return response
 
 
 @asynccontextmanager

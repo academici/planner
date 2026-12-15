@@ -51,6 +51,7 @@ def _record_note(session: McpSession, arguments: JsonObject) -> JsonValue:
         "note_id": str(entry.id),
         "project_id": str(session.project_id),
         "assignment_id": None if session.assignment_id is None else str(session.assignment_id),
+        "task_id": None if session.task_id is None else str(session.task_id),
         "recorded_at": now.isoformat(),
     }
 

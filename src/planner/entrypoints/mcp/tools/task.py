@@ -7,7 +7,7 @@ from uuid import UUID
 from planner.entrypoints.mcp.registry import ToolSpec
 from planner.entrypoints.mcp.session import McpSession
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import CapabilityUnavailable, NotFound, ValidationFailed
+from planner.kernel.errors import CapabilityUnavailable, Forbidden, NotFound, ValidationFailed
 from planner.kernel.ids import RunId
 from planner.kernel.json_types import JsonObject, JsonValue
 from planner.kernel.ports_uow import RequestMeta, Surface
@@ -18,11 +18,22 @@ __all__ = ["TOOLS"]
 
 def _resolve_run_id(session: McpSession, arguments: JsonObject) -> RunId:
     raw = arguments.get("run_id")
+    supplied: RunId | None = None
     if isinstance(raw, str):
         try:
-            return RunId(UUID(raw))
+            supplied = RunId(UUID(raw))
         except ValueError:
             raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Invalid run_id") from None
+    if session.is_stage_bound and session.run_id is not None:
+        if supplied is not None and supplied != session.run_id:
+            raise Forbidden(
+                ErrorCode.FORBIDDEN,
+                "Stage MCP call cannot reference a different run_id than the active assignment",
+                details={"assignment_run_id": str(session.run_id), "supplied_run_id": str(supplied)},
+            )
+        return session.run_id
+    if supplied is not None:
+        return supplied
     if session.run_id is not None:
         return session.run_id
     raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "run_id is required")
