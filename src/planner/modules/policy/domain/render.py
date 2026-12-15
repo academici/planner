@@ -262,11 +262,10 @@ def operation_document(rule: OperationRule) -> JsonObject:
     risk: JsonObject = {} if rule.risk is None else {"risk": rule.risk.value}
     if rule.deny:
         return {"decision": OperationDecision.DENY.value, **risk}
-    if Requirement.INTENT in rule.requires:
-        return {"decision": OperationDecision.INTENT.value, **risk}
     conditions = [
         name
         for name, present in (
+            ("intent", Requirement.INTENT in rule.requires),
             ("task_authority", Requirement.TASK_AUTHORITY in rule.requires),
             ("capability", bool(rule.capabilities)),
             ("ask", Requirement.ASK in rule.requires),
@@ -417,11 +416,16 @@ def _commands_violations(requested: CommandPolicy, ceiling: CommandPolicy) -> li
 def _rule_violation(
     name: OperationName, requested: OperationRule, ceiling: OperationRule
 ) -> Violation | None:
-    if requested.deny or Requirement.INTENT in requested.requires:
+    if requested.deny:
+        return None
+    if ceiling.deny:
+        return Violation(f"operations.{name.value}", "widens", "")
+    if Requirement.INTENT in requested.requires and (
+        Requirement.INTENT not in ceiling.requires or ceiling.requires <= requested.requires
+    ):
         return None
     if (
-        ceiling.deny
-        or Requirement.INTENT in ceiling.requires
+        Requirement.INTENT in ceiling.requires
         or not ceiling.requires <= requested.requires
         or not ceiling.capabilities <= requested.capabilities
         or (ceiling.warn and not requested.warn and not requested.requires)

@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         OperationRule,
         PathOrigin,
         Requirement,
+        SnapshotPathFacts,
         StaticPathFacts,
         TaskAuthority,
     )
@@ -152,6 +153,7 @@ _LAZY_EXPORTS: dict[str, str] = {
             "OperationRule",
             "PathOrigin",
             "Requirement",
+            "SnapshotPathFacts",
             "StaticPathFacts",
             "TaskAuthority",
         ),
@@ -440,14 +442,19 @@ def propose_intent(
 
 
 def require_approved(
-    uow: UnitOfWork, ctx: Context, *, intent_id: ToolIntentId, args_digest: str
+    uow: UnitOfWork,
+    ctx: Context,
+    *,
+    intent_id: ToolIntentId,
+    args_digest: str,
+    perms: PermissionSet | None = None,
 ) -> IntentView:
     """Consume an approved intent for execution in the caller's transaction."""
     from .application.commands import admit
     from .application.commands.start_intent_execution import start_in
 
     admit(uow, ctx)
-    executing, _approval = start_in(uow, ctx, intent_id=intent_id, args_digest=args_digest)
+    executing, _approval = start_in(uow, ctx, intent_id=intent_id, args_digest=args_digest, perms=perms)
     return _view(uow, executing)
 
 
@@ -504,8 +511,9 @@ __all__ = [
     "PathPolicy", "PathRule", "PathScope", "PermissionLayer", "PermissionSet", "ProposeIntent",
     "ProposeIntentResult", "RecordIntentOutcome", "RecordIntentOutcomeResult", "RecordToolDecisions",
     "RecordToolDecisionsResult", "Requirement", "RiskClass", "RunCommand", "ScopeRoots", "ScopedPath",
-    "StartIntentExecution", "StartIntentExecutionResult", "StaticPathFacts", "TaskAuthority", "ToolCall",
-    "ToolDecision", "ToolDecisionRecord", "ToolDecisionView", "ToolIntent", "Violation", "WebAccess",
+    "SnapshotPathFacts", "StartIntentExecution", "StartIntentExecutionResult", "StaticPathFacts",
+    "TaskAuthority", "ToolCall", "ToolDecision", "ToolDecisionRecord", "ToolDecisionView", "ToolIntent",
+    "Violation", "WebAccess",
     "check_tool_call", "effective_permissions", "evaluate_hook", "forbidden_paths_layer",
     "intent_scope_id", "is_subset", "isolation_grants", "narrow", "permission_set_from_view",
     "permission_set_to_view", "permissions_digest", "propose_intent", "read_only_layer",

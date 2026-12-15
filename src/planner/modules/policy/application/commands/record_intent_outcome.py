@@ -13,7 +13,11 @@ from planner.kernel.errors import Forbidden, ValidationFailed
 from planner.kernel.ids import ToolIntentId
 from planner.kernel.json_types import JsonValue
 from planner.kernel.ports_uow import UnitOfWork
-from planner.modules.policy.application.commands import SELF_PERMISSION, require_operator
+from planner.modules.policy.application.commands import (
+    SELF_PERMISSION,
+    intent_scope,
+    require_operator,
+)
 from planner.modules.policy.domain.events import IntentResolved
 from planner.modules.policy.domain.tool_intent import (
     OUTCOME_STATES,
@@ -95,7 +99,9 @@ SPEC = CommandSpec(
     dto=RecordIntentOutcome,
     result=RecordIntentOutcomeResult,
     permission=SELF_PERMISSION,
+    permission_alternatives=("run.control", "worker.claim"),
     scope_of=None,
+    scope_resolver=intent_scope,
     idempotency=IdempotencyMode.OPTIONAL,
     handler=handle,
 )

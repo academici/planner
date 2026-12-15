@@ -15,6 +15,7 @@ from planner.kernel.versions import ExpectedVersion, check_expected
 from planner.modules.policy.application.commands import (
     SELF_PERMISSION,
     approval_single_use,
+    intent_scope,
     require,
     require_active_scope,
     require_human,
@@ -91,7 +92,9 @@ SPEC = CommandSpec(
     dto=ApproveIntent,
     result=ApproveIntentResult,
     permission=SELF_PERMISSION,
+    permission_alternatives=(_PERMISSION,),
     scope_of=None,
+    scope_resolver=intent_scope,
     idempotency=IdempotencyMode.OPTIONAL,
     handler=handle,
 )

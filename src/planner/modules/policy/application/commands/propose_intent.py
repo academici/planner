@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from datetime import timedelta
+from collections.abc import Mapping, Sequence
+from datetime import datetime, timedelta
 from typing import cast
 
 from planner.application_bus.context import CommandContext
@@ -24,14 +24,24 @@ from planner.modules.policy.application.commands import (
     setting,
     workspace_of,
 )
-from planner.modules.policy.domain.approval import ApprovalId, auto_approval
+from planner.modules.policy.domain.approval import (
+    Approval,
+    ApprovalDecision,
+    ApprovalId,
+    auto_approval,
+    is_system_approval,
+    system_approval_holds,
+    usable_approval,
+)
 from planner.modules.policy.domain.events import IntentApproved, IntentDenied, IntentProposed
 from planner.modules.policy.domain.permission_set import PermissionSet
 from planner.modules.policy.domain.tool_intent import (
+    DeniedReason,
     EffectKind,
     EnforcementMode,
     IntentState,
     ToolIntent,
+    deny,
     propose,
     transition_intent,
 )
@@ -42,6 +52,80 @@ from planner.modules.policy.ports import ApprovalRepository, ToolIntentRepositor
 __all__ = ["SPEC", "handle", "propose_in"]
 
 _DEFAULT_PROPOSAL_TTL = 259200
+
+
+def _has_human_approval(approvals: Sequence[Approval]) -> bool:
+    return any(
+        item.decision is ApprovalDecision.APPROVE and not is_system_approval(item) for item in approvals
+    )
+
+
+def _needs_human(kind: EffectKind, perms: PermissionSet) -> bool:
+    return kind is EffectKind.FS_WRITE_EXTERNAL or kind in perms.effects_need_approval
+
+
+def _approval_compatible(
+    intent: ToolIntent, history: Sequence[Approval], perms: PermissionSet, now: datetime
+) -> bool:
+    usable = usable_approval(history, intent, now)
+    if usable is None:
+        return False
+    return not is_system_approval(usable) or system_approval_holds(usable, intent, perms)
+
+
+def _executing_conflict(intent_id: ToolIntentId) -> Conflict:
+    return Conflict(
+        ErrorCode.VERSION_CONFLICT,
+        "an auto-approved intent is already executing while current policy requires human approval",
+        details={"intent_id": str(intent_id), "reason": "incompatible_auto_approval"},
+    )
+
+
+def _revoke_auto_approved(uow: UnitOfWork, intents: ToolIntentRepository, locked: ToolIntent) -> None:
+    revoked = deny(locked, DeniedReason.REVOKED)
+    intents.save(revoked, expected_version=locked.row_version)
+    uow.record(
+        IntentDenied(
+            intent_id=revoked.id,
+            workspace_id=revoked.workspace_id,
+            by=SYSTEM_PRINCIPAL_ID,
+            reason=DeniedReason.REVOKED.value,
+        )
+    )
+
+
+def _resolve_active(
+    uow: UnitOfWork,
+    intents: ToolIntentRepository,
+    existing: ToolIntent,
+    perms: PermissionSet,
+    now: datetime,
+) -> ToolIntent | None:
+    """Reuse ``existing`` only when compatible with ``perms``; revoke incompatible auto-approvals."""
+    if existing.state is IntentState.PROPOSED or not _needs_human(existing.kind, perms):
+        return existing
+    approvals_repo = uow.repo(ApprovalRepository)
+    history = approvals_repo.for_intent(existing.id)
+    if existing.state is IntentState.EXECUTING:
+        if _has_human_approval(history):
+            return existing
+        raise _executing_conflict(existing.id)
+    if existing.state is not IntentState.APPROVED:
+        return None
+    if _approval_compatible(existing, history, perms, now):
+        return existing
+    locked = intents.get_for_update(existing.id)
+    if locked.state is IntentState.PROPOSED:
+        return locked
+    if locked.state is IntentState.EXECUTING:
+        if _has_human_approval(approvals_repo.for_intent(locked.id)):
+            return locked
+        raise _executing_conflict(locked.id)
+    if locked.state is IntentState.APPROVED:
+        if _approval_compatible(locked, approvals_repo.for_intent(locked.id), perms, now):
+            return locked
+        _revoke_auto_approved(uow, intents, locked)
+    return None
 
 
 def propose_in(
@@ -87,16 +171,28 @@ def propose_in(
     if candidate.state is IntentState.PROPOSED:
         open_intent = intents.find_active(scope_id, candidate.kind, candidate.args_digest)
         if open_intent is not None:
-            return open_intent
-    try:
-        intents.add(candidate)
-    except Conflict as error:
-        if error.code is not ErrorCode.ALREADY_EXISTS or candidate.state is not IntentState.PROPOSED:
-            raise
-        raced = intents.find_active(scope_id, candidate.kind, candidate.args_digest)
-        if raced is None:
-            raise
-        return raced
+            reused = _resolve_active(uow, intents, open_intent, perms, now)
+            if reused is not None:
+                return reused
+    for _ in range(2):
+        try:
+            intents.add(candidate)
+            break
+        except Conflict as error:
+            if error.code is not ErrorCode.ALREADY_EXISTS or candidate.state is not IntentState.PROPOSED:
+                raise
+            raced = intents.find_active(scope_id, candidate.kind, candidate.args_digest)
+            if raced is None:
+                raise
+            reused = _resolve_active(uow, intents, raced, perms, now)
+            if reused is not None:
+                return reused
+    else:
+        raise Conflict(
+            ErrorCode.VERSION_CONFLICT,
+            "concurrent auto-approved intent conflicted with stricter approval requirements",
+            details={"reason": "incompatible_auto_approval"},
+        )
     uow.record(
         IntentProposed(
             intent_id=candidate.id,

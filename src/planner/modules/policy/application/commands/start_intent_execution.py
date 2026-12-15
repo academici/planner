@@ -13,6 +13,7 @@ from planner.modules.policy.application.commands import (
     SELF_PERMISSION,
     approver_still_authorized,
     effective_for,
+    intent_scope,
     require_active_scope,
     require_operator,
 )
@@ -25,6 +26,7 @@ from planner.modules.policy.domain.approval import (
     usable_approval,
 )
 from planner.modules.policy.domain.events import IntentExecutionStarted
+from planner.modules.policy.domain.permission_set import PermissionSet
 from planner.modules.policy.domain.tool_intent import EffectKind, IntentState, ToolIntent, transition_intent
 from planner.modules.policy.generated.commands import StartIntentExecution
 from planner.modules.policy.generated.results import StartIntentExecutionResult
@@ -57,7 +59,12 @@ def _require_approved_state(intent: ToolIntent) -> None:
 
 
 def start_in(
-    uow: UnitOfWork, ctx: CommandContext, *, intent_id: ToolIntentId, args_digest: str
+    uow: UnitOfWork,
+    ctx: CommandContext,
+    *,
+    intent_id: ToolIntentId,
+    args_digest: str,
+    perms: PermissionSet | None = None,
 ) -> tuple[ToolIntent, Approval]:
     """Admit execution in the caller's unit of work; the returned intent is ``executing``."""
     intents = uow.repo(ToolIntentRepository)
@@ -76,15 +83,16 @@ def start_in(
     approval = usable_approval(history, intent, now)
     if approval is None:
         raise _mismatch(intent, "no_valid_approval")
-    perms = effective_for(ctx.config, profile_id=None, role_layer=None, task_layer=None)
-    if intent.kind not in perms.external_effects:
+    live_perms = effective_for(ctx.config, profile_id=None, role_layer=None, task_layer=None)
+    effective_sets = (live_perms,) if perms is None else (live_perms, perms)
+    if any(intent.kind not in current.external_effects for current in effective_sets):
         raise Forbidden(
             ErrorCode.FORBIDDEN,
             "the effect kind is no longer permitted",
             details={"reason": "revoked", "intent_id": str(intent.id), "kind": intent.kind.value},
         )
     if is_system_approval(approval):
-        if not system_approval_holds(approval, intent, perms):
+        if any(not system_approval_holds(approval, intent, current) for current in effective_sets):
             raise _mismatch(intent, "auto_approval_not_current")
     elif not approver_still_authorized(uow, ctx.clock, approval.approver_id, intent.scope_id):
         raise Forbidden(
@@ -117,7 +125,9 @@ SPEC = CommandSpec(
     dto=StartIntentExecution,
     result=StartIntentExecutionResult,
     permission=SELF_PERMISSION,
+    permission_alternatives=("run.control", "worker.claim"),
     scope_of=None,
+    scope_resolver=intent_scope,
     idempotency=IdempotencyMode.OPTIONAL,
     handler=handle,
 )

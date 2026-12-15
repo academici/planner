@@ -46,6 +46,7 @@ from .operations import (
 )
 from .paths import PathPolicy, PathRule, PathScope, ScopeRoots
 from .permission_set import PermissionLayer, PermissionSet
+from .profiles import validate_command_regex
 from .tool_call import Allow, Ask, Deny, ToolDecision
 from .tool_intent import EffectKind, EnforcementMode, RiskClass
 
@@ -178,12 +179,18 @@ def _command_rule_to_wire(rule: CommandRule) -> dict[str, Any]:
     }
 
 
+def _validate_patterns(patterns: tuple[str, ...], pointer: str) -> list[str]:
+    for index, pattern in enumerate(patterns):
+        validate_command_regex(pattern, f"{pointer}/{index}", index=index)
+    return list(patterns)
+
+
 def _command_policy_to_wire(policy: CommandPolicy) -> dict[str, Any]:
     return {
         "mode": policy.mode.value,
         "allow": [_command_rule_to_wire(rule) for rule in policy.allow],
-        "deny_patterns": list(policy.deny_patterns),
-        "ask_patterns": list(policy.ask_patterns),
+        "deny_patterns": _validate_patterns(policy.deny_patterns, "/commands/deny_patterns"),
+        "ask_patterns": _validate_patterns(policy.ask_patterns, "/commands/ask_patterns"),
         "inline_interpreters": sorted(policy.inline_interpreters),
         "trust_inline_interpreters": policy.trust_inline_interpreters,
     }
@@ -193,8 +200,8 @@ def _commands_layer_to_wire(layer: CommandsLayer) -> dict[str, Any]:
     return {
         "mode": None if layer.mode is None else layer.mode.value,
         "allow": None if layer.allow is None else [_command_rule_to_wire(rule) for rule in layer.allow],
-        "deny_patterns": list(layer.deny_patterns),
-        "ask_patterns": list(layer.ask_patterns),
+        "deny_patterns": _validate_patterns(layer.deny_patterns, "/commands/deny_patterns"),
+        "ask_patterns": _validate_patterns(layer.ask_patterns, "/commands/ask_patterns"),
         "inline_interpreters": sorted(layer.inline_interpreters),
         "trust_inline_interpreters": layer.trust_inline_interpreters,
     }
@@ -311,42 +318,68 @@ def _task_authority_to_wire(authority: TaskAuthority) -> dict[str, Any]:
 
 
 def _base_cwd(roots: ScopeRoots) -> str:
-    if roots.worktrees:
-        return next(iter(sorted(roots.worktrees.values())))
+    if len(roots.worktrees) == 1:
+        return next(iter(roots.worktrees.values()))
     return "/"
+
+
+def _snapshot_to_wire(snap: StaticPathFacts, *, roots: ScopeRoots) -> dict[str, Any]:
+    return {
+        "origins_by_path": {
+            path: sorted(origin.value for origin in origins) for path, origins in snap.origins_by_path.items()
+        },
+        "links": dict(snap.links),
+        "home": snap.home if snap.home is not None else roots.home,
+        "max_glob_matches": snap.max_glob_matches,
+        "verified_null_device": snap.verified_null_device,
+    }
 
 
 def _path_facts_to_wire(facts: PathFacts, *, call: ToolCall, roots: ScopeRoots) -> dict[str, Any]:
     if isinstance(facts, StaticPathFacts):
-        return {
-            "origins_by_path": {
-                path: sorted(origin.value for origin in origins)
-                for path, origins in facts.origins_by_path.items()
-            },
-            "links": dict(facts.links),
-            "home": facts.home if facts.home is not None else roots.home,
-            "max_glob_matches": facts.max_glob_matches,
-            "verified_null_device": facts.verified_null_device,
-        }
+        return _snapshot_to_wire(facts, roots=roots)
+    snapshot_fn = getattr(facts, "snapshot", None)
+    if callable(snapshot_fn):
+        snap = snapshot_fn()
+        if not isinstance(snap, StaticPathFacts):
+            raise CapabilityUnavailable(
+                ErrorCode.CAPABILITY_UNAVAILABLE,
+                "PathFacts.snapshot() must return a StaticPathFacts snapshot",
+                details={"reason": "invalid_path_facts_snapshot", "call_type": type(call).__name__},
+            )
+        return _snapshot_to_wire(snap, roots=roots)
+    if isinstance(call, RunCommand):
+        raise CapabilityUnavailable(
+            ErrorCode.CAPABILITY_UNAVAILABLE,
+            "RunCommand host policy evaluation requires StaticPathFacts or a PathFacts provider "
+            "implementing snapshot()",
+            details={"reason": "path_facts_snapshot_unavailable", "call_type": "run_command"},
+        )
     origins_by_path: dict[str, list[str]] = {}
     links: dict[str, str] = {}
     base = _base_cwd(roots)
     if isinstance(call, FileRead | FileWrite | FileEdit | FileDelete):
-        joined = posixpath.normpath(posixpath.join(base, call.path))
+        expanded = call.path
+        if roots.home is not None and (call.path == "~" or call.path.startswith("~/")):
+            expanded = roots.home + call.path[1:]
+        joined = posixpath.normpath(posixpath.join(base, expanded))
+        raw_joined = posixpath.normpath(posixpath.join(base, call.path))
         resolved = facts.resolve(call.path, base)
         if resolved != joined:
             links[joined] = resolved
+        if resolved != raw_joined:
+            links[raw_joined] = resolved
         if resolved != call.path:
             links[call.path] = resolved
         origins_by_path[resolved] = sorted(origin.value for origin in facts.origins(resolved))
         if isinstance(call, FileDelete):
             for entry in facts.deletion_entries(resolved):
-                origins_by_path[entry] = sorted(origin.value for origin in facts.origins(entry))
-    elif isinstance(call, RunCommand):
-        joined_cwd = posixpath.normpath(posixpath.join("/", call.cwd))
-        resolved_cwd = facts.resolve(call.cwd, "/")
-        if resolved_cwd != joined_cwd:
-            links[joined_cwd] = resolved_cwd
+                resolved_entry = facts.resolve(entry, base)
+                if resolved_entry != entry:
+                    links[entry] = resolved_entry
+                origins_by_path[resolved_entry] = sorted(
+                    origin.value for origin in facts.origins(resolved_entry)
+                )
     return {
         "origins_by_path": origins_by_path,
         "links": links,

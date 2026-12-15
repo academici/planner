@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from .commands import CommandMode, CommandPolicy, CommandsLayer
-from .network import NetworkLayer, NetworkPolicy, flatten_hosts
-from .operations import OperationName, OperationRule
+from .network import NetworkLayer, NetworkMode, NetworkPolicy, flatten_hosts
+from .operations import OperationName, OperationRule, Requirement
 from .paths import PathPolicy, PathRule
 from .tool_intent import EffectKind
 
@@ -108,9 +108,27 @@ def _policy_doc(policy: PathPolicy) -> dict[str, object]:
     }
 
 
+def _canonical_operation_rule(rule: OperationRule) -> dict[str, object]:
+    """Canonical operation rule normalizing fields strictly dominated by ``deny`` or ``ask``."""
+    risk = None if rule.risk is None else rule.risk.value
+    if rule.deny:
+        return {"deny": True, "requires": [], "capabilities": [], "warn": False, "risk": risk}
+    warn = False if (rule.requires == frozenset({Requirement.ASK}) and not rule.capabilities) else rule.warn
+    return {
+        "deny": False,
+        "requires": sorted(item.value for item in rule.requires),
+        "capabilities": sorted(item.value for item in rule.capabilities),
+        "warn": warn,
+        "risk": risk,
+    }
+
+
 def canonical_document(perms: PermissionSet) -> dict[str, object]:
     """The permission set without ``sources``, sets sorted: input of ``permissions_digest``."""
     commands = perms.commands
+    network_hosts = (
+        sorted(flatten_hosts(perms.network.hosts)) if perms.network.mode is NetworkMode.ALLOWLIST else []
+    )
     return {
         "fs_read": [_policy_doc(policy) for policy in perms.fs_read],
         "fs_write": [_policy_doc(policy) for policy in perms.fs_write],
@@ -130,17 +148,10 @@ def canonical_document(perms: PermissionSet) -> dict[str, object]:
             "inline_interpreters": sorted(commands.inline_interpreters),
             "trust_inline_interpreters": commands.trust_inline_interpreters,
         },
-        "network": {"mode": perms.network.mode.value, "hosts": sorted(flatten_hosts(perms.network.hosts))},
+        "network": {"mode": perms.network.mode.value, "hosts": network_hosts},
         "tools": [sorted(tools) for tools in perms.tools],
         "operations": {
-            name.value: {
-                "deny": rule.deny,
-                "requires": sorted(item.value for item in rule.requires),
-                "capabilities": sorted(item.value for item in rule.capabilities),
-                "warn": rule.warn,
-                "risk": None if rule.risk is None else rule.risk.value,
-            }
-            for name, rule in sorted(perms.operations.items())
+            name.value: _canonical_operation_rule(rule) for name, rule in sorted(perms.operations.items())
         },
         "external_effects": sorted(item.value for item in perms.external_effects),
         "effects_need_approval": sorted(item.value for item in perms.effects_need_approval),

@@ -9,6 +9,7 @@ from planner.kernel.ports_uow import UnitOfWork
 from planner.modules.policy.application.commands import (
     SELF_PERMISSION,
     approval_single_use,
+    intent_scope,
     intent_view,
     require,
 )
@@ -36,6 +37,8 @@ SPEC = QuerySpec(
     dto=GetIntent,
     result=IntentApprovalView,
     permission=SELF_PERMISSION,
+    permission_alternatives=("policy.read",),
     scope_of=None,
+    scope_resolver=intent_scope,
     handler=handle,
 )

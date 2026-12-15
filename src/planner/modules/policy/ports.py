@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from planner.kernel.ids import ScopeId, ToolIntentId, WorkspaceId
     from planner.kernel.pagination import Page
     from planner.modules.policy.domain.approval import Approval, ApprovalId
-    from planner.modules.policy.domain.operations import PathOrigin
+    from planner.modules.policy.domain.operations import PathOrigin, StaticPathFacts
     from planner.modules.policy.domain.tool_intent import (
         EffectKind,
         IntentState,
@@ -85,6 +85,12 @@ class PathFacts(Protocol):
     def origins(self, path: str) -> frozenset[PathOrigin]: ...
     def expand(self, pattern: str, cwd: str) -> tuple[str, ...] | None: ...
     def deletion_entries(self, path: str) -> Iterable[str]: ...
+
+
+class SnapshotPathFacts(PathFacts, Protocol):
+    """Optional snapshot capability on ``PathFacts`` for full host-fact delegation (e.g. ``RunCommand``)."""
+
+    def snapshot(self) -> StaticPathFacts: ...
 
 
 @host_gateway

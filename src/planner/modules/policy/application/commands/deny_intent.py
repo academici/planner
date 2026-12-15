@@ -7,7 +7,12 @@ from planner.application_bus.registry import CommandSpec, IdempotencyMode
 from planner.kernel.ids import ToolIntentId
 from planner.kernel.ports_uow import UnitOfWork
 from planner.kernel.versions import ExpectedVersion, check_expected
-from planner.modules.policy.application.commands import SELF_PERMISSION, require, require_human
+from planner.modules.policy.application.commands import (
+    SELF_PERMISSION,
+    intent_scope,
+    require,
+    require_human,
+)
 from planner.modules.policy.domain.approval import ApprovalId, denial
 from planner.modules.policy.domain.events import IntentDenied
 from planner.modules.policy.domain.tool_intent import DeniedReason, deny
@@ -53,7 +58,9 @@ SPEC = CommandSpec(
     dto=DenyIntent,
     result=DenyIntentResult,
     permission=SELF_PERMISSION,
+    permission_alternatives=(_PERMISSION,),
     scope_of=None,
+    scope_resolver=intent_scope,
     idempotency=IdempotencyMode.OPTIONAL,
     handler=handle,
 )

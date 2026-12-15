@@ -25,6 +25,7 @@ __all__ = [
     "PathFacts",
     "PathOrigin",
     "Requirement",
+    "SnapshotPathFacts",
     "StaticPathFacts",
     "TaskAuthority",
     "rule_from_decision",
@@ -135,6 +136,12 @@ class PathFacts(Protocol):
     def deletion_entries(self, path: str) -> Iterable[str]: ...
 
 
+class SnapshotPathFacts(PathFacts, Protocol):
+    """A ``PathFacts`` provider capable of producing a complete ``StaticPathFacts`` snapshot for Rust."""
+
+    def snapshot(self) -> StaticPathFacts: ...
+
+
 _UNKNOWN_ORIGINS = frozenset({PathOrigin.TRACKED, PathOrigin.FOREIGN_UNTRACKED})
 
 
@@ -186,3 +193,6 @@ class StaticPathFacts:
 
     def deletion_entries(self, path: str) -> Iterable[str]:
         return (name for name in self.origins_by_path if name.startswith(path.rstrip("/") + "/"))
+
+    def snapshot(self) -> StaticPathFacts:
+        return self

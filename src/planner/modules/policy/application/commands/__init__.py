@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Final, cast
+from uuid import UUID
 
 from planner.application_bus.context import CommandContext
 from planner.kernel.actor import Actor, PrincipalKind
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import Forbidden, Unauthenticated, ValidationFailed
-from planner.kernel.ids import PrincipalId, ProjectId, ScopeId, WorkspaceId
-from planner.kernel.scopes import ScopeKind, ScopeRecord, ScopeRegistry
+from planner.kernel.errors import Forbidden, NotFound, Unauthenticated, ValidationFailed
+from planner.kernel.ids import PrincipalId, ProjectId, ScopeId, ToolIntentId, WorkspaceId
+from planner.kernel.scopes import ScopeKind, ScopeRecord, ScopeRef, ScopeRegistry
 from planner.modules.access.public import RbacAuthorizer
 from planner.modules.policy.application.composition import compose_effective
 from planner.modules.policy.domain.approval import Approval
@@ -18,6 +19,7 @@ from planner.modules.policy.domain.permission_set import PermissionLayer, Permis
 from planner.modules.policy.domain.profiles import parse_layer
 from planner.modules.policy.domain.tool_intent import EffectKind, RiskClass, ToolIntent
 from planner.modules.policy.generated import views
+from planner.modules.policy.ports import ToolIntentRepository
 from planner.modules.workspace.public import require_active_project, require_active_workspace
 
 if TYPE_CHECKING:
@@ -35,6 +37,7 @@ __all__ = [
     "approver_still_authorized",
     "chain_of",
     "effective_for",
+    "intent_scope",
     "intent_view",
     "layer_of",
     "require",
@@ -60,6 +63,19 @@ def admit(uow: UnitOfWork, ctx: CommandContext) -> None:
 
 def chain_of(uow: UnitOfWork, scope_id: ScopeId) -> tuple[ScopeRecord, ...]:
     return uow.repo(ScopeRegistry).ancestors(ScopeId(scope_id))
+
+
+def intent_scope(dto: object, uow: UnitOfWork) -> ScopeRef | None:
+    """Bus ``scope_resolver`` for by-intent operations: the stored intent's scope, ``None`` if unknown."""
+    intent_id = getattr(dto, "intent_id", None)
+    if not isinstance(intent_id, UUID):
+        return None
+    try:
+        scope_id = uow.repo(ToolIntentRepository).get(ToolIntentId(intent_id)).scope_id
+        record = uow.repo(ScopeRegistry).get(scope_id)
+    except NotFound:
+        return None
+    return ScopeRef(record.kind, record.id)
 
 
 def workspace_of(chain: Sequence[ScopeRecord]) -> WorkspaceId:

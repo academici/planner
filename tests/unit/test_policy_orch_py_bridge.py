@@ -20,10 +20,14 @@ import pytest
 
 from planner.adapters.memory import POLICY_REPOSITORIES
 from planner.adapters.memory.access import REPOSITORIES as ACCESS_REPOSITORIES
+from planner.adapters.memory.config_store import MemoryConfigStore
 from planner.adapters.memory.core import REPOSITORIES as CORE_REPOSITORIES
 from planner.adapters.memory.uow import InMemoryBackend, MemoryRepoFactories
 from planner.adapters.memory.workspace import REPOSITORIES as WORKSPACE_REPOSITORIES
+from planner.application_bus.bus import Bus, RetryPolicy
 from planner.application_bus.context import CommandContext, QueryContext
+from planner.application_bus.middleware import StoredScopeChain
+from planner.application_bus.registry import BusRegistry
 from planner.kernel.actor import SYSTEM_PRINCIPAL_ID, Actor, PrincipalKind
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import CapabilityUnavailable, Conflict, Forbidden, ValidationFailed
@@ -34,8 +38,10 @@ from planner.kernel.ports_uow import RequestMeta, Surface
 from planner.kernel.scopes import ScopeKind, ScopeRef, ScopeRegistry
 from planner.modules.access.domain.membership import Membership
 from planner.modules.access.domain.principal import Principal, PrincipalState
-from planner.modules.access.domain.roles import Role
+from planner.modules.access.domain.roles import KNOWN_PERMISSIONS, Role
+from planner.modules.access.module import MODULE as ACCESS_MODULE
 from planner.modules.access.ports import MembershipRepository, PrincipalRepository
+from planner.modules.access.public import RbacAuthorizer
 from planner.modules.policy import public as policy_public
 from planner.modules.policy.application.commands import (
     approve_intent,
@@ -73,18 +79,27 @@ from planner.modules.policy.domain.calls import (
     RunCommand,
     WebAccess,
 )
+from planner.modules.policy.domain.commands import CommandMode, CommandPolicy
 from planner.modules.policy.domain.network import NetworkLayer, NetworkMode
 from planner.modules.policy.domain.operations import (
     AccessCapability,
     OperationName,
     OperationRule,
     PathOrigin,
+    Requirement,
     StaticPathFacts,
     TaskAuthority,
 )
-from planner.modules.policy.domain.orch_bridge import evaluate_host_policy_raw
+from planner.modules.policy.domain.orch_bridge import _base_cwd, evaluate_host_policy_raw
 from planner.modules.policy.domain.paths import PathRule, ScopeRoots
 from planner.modules.policy.domain.permission_set import PermissionLayer
+from planner.modules.policy.domain.profiles import (
+    PROFILE_SCHEMA,
+    parse_layer,
+    parse_profile,
+    permission_set_from_document,
+)
+from planner.modules.policy.domain.render import operation_document, view_document
 from planner.modules.policy.domain.tool_call import Allow, Ask, Deny
 from planner.modules.policy.domain.tool_intent import (
     DecisionSource,
@@ -109,6 +124,7 @@ from planner.modules.policy.generated.commands import (
     RecordToolDecisionsRecordsItem,
     StartIntentExecution,
 )
+from planner.modules.policy.generated.intent_approval import IntentApprovalView
 from planner.modules.policy.generated.queries import (
     CheckToolCall,
     EffectivePermissions,
@@ -117,12 +133,20 @@ from planner.modules.policy.generated.queries import (
     ListIntents,
     ListProfiles,
 )
+from planner.modules.policy.generated.results import (
+    DenyIntentResult,
+    ProposeIntentResult,
+    RecordIntentOutcomeResult,
+    StartIntentExecutionResult,
+)
 from planner.modules.policy.module import MODULE as POLICY_MODULE
-from planner.modules.policy.ports import DecisionAuditRepository
+from planner.modules.policy.ports import ApprovalRepository, DecisionAuditRepository, ToolIntentRepository
 from planner.modules.workspace.domain.project import Project, ProjectState
 from planner.modules.workspace.domain.slug import Slug
 from planner.modules.workspace.domain.workspace import Workspace, WorkspaceState
+from planner.modules.workspace.module import MODULE as WORKSPACE_MODULE
 from planner.modules.workspace.ports import ProjectRepository, WorkspaceRepository
+from planner.platform.config.store import ConfigStore
 from planner.platform.logging.logger import StructLogger
 from planner.platform.schema.registry import SchemaRegistry
 from planner.platform.system_entropy import SystemEntropy
@@ -311,6 +335,23 @@ def test_zero_python_parser_duplication_and_manifest_contract() -> None:
     pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     deps = pyproject["project"]["dependencies"]
     assert any(dep.startswith("academici-orch") for dep in deps)
+
+    profiles_dir = policy_root / "profiles"
+    expected_profiles = {
+        "workspace-contained.toml",
+        "read-only.toml",
+        "trusted-full-access.toml",
+        "project-full-access.toml",
+    }
+    actual_profiles = {p.name for p in profiles_dir.glob("*.toml")}
+    assert actual_profiles == expected_profiles
+    for toml_path in sorted(profiles_dir.glob("*.toml")):
+        raw_text = toml_path.read_text(encoding="utf-8")
+        assert "urn:skm:" not in raw_text
+        raw_doc = tomllib.loads(raw_text)
+        assert raw_doc["schema"] == PROFILE_SCHEMA == "urn:planner:policy:profile:v1"
+        parsed = parse_profile(raw_doc)
+        assert parsed.id == toml_path.stem
 
 
 # ---------------------------------------------------------------------------
@@ -752,6 +793,7 @@ def _build_env() -> dict[str, Any]:
         **ACCESS_REPOSITORIES,
         **WORKSPACE_REPOSITORIES,
         **POLICY_REPOSITORIES,
+        ConfigStore: MemoryConfigStore,
     }
     backend = InMemoryBackend(
         factories=factories,
@@ -1750,3 +1792,839 @@ def test_postgres_policy_adapters_sql_and_row_mapping_offline(monkeypatch: pytes
     assert all("planner_policy." in q for q in executed_sql)
     assert all("skm_policy." not in q for q in executed_sql)
     assert hashlib.sha256(digest.encode()).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# 9. Review R1 regressions (M1-M5, N1, N2)
+# ---------------------------------------------------------------------------
+
+
+def _build_policy_bus(
+    env: dict[str, Any],
+    *,
+    configs_by_scope: dict[ScopeId, _MappingConfig],
+    default_config: _MappingConfig,
+) -> Bus:
+    class _ScopeAwareConfigLoader:
+        def effective(self, store: object, tree: object, scope: ScopeRef) -> _MappingConfig:
+            del store, tree
+            return configs_by_scope.get(scope.id, default_config)
+
+    manifests = (ACCESS_MODULE, WORKSPACE_MODULE, POLICY_MODULE)
+    known_urns: set[str] = set()
+    for mod in manifests:
+        for spec in (*mod.commands, *mod.queries):
+            for model in (getattr(spec, "dto", None), getattr(spec, "result", None)):
+                urn = getattr(model, "SCHEMA_URN", None)
+                if isinstance(urn, str):
+                    known_urns.add(urn)
+        for ev_cls in mod.events:
+            ev_urn = getattr(ev_cls, "SCHEMA_URN", None)
+            if isinstance(ev_urn, str):
+                known_urns.add(ev_urn)
+
+    class _BusTestSchemas(_PermissiveSchemas):
+        @override
+        def urns(self) -> frozenset[str]:
+            return frozenset(known_urns)
+
+    schemas = _BusTestSchemas()
+    registry = BusRegistry.build(
+        manifests,
+        schemas=cast("SchemaRegistry", schemas),
+        permission_catalog=KNOWN_PERMISSIONS,
+        disabled_modules=frozenset(),
+    )
+    return Bus(
+        registry=registry,
+        schemas=cast("SchemaRegistry", schemas),
+        uow_factory=env["uow_factory"],
+        authorizer=RbacAuthorizer(env["clock"]),
+        scopes=StoredScopeChain(),
+        config=cast("Any", _ScopeAwareConfigLoader()),
+        clock=env["clock"],
+        ids=env["ids"],
+        entropy=SystemEntropy(),
+        gateways=GatewayTable(entries={}, kind="control_plane_gateway"),
+        retry=RetryPolicy(max_attempts=1),
+        idempotency_ttl=timedelta(hours=1),
+    )
+
+
+def _req_meta(env: dict[str, Any]) -> RequestMeta:
+    return RequestMeta(
+        request_id=f"req_{env['ids'].new_id().hex[:26]}",
+        surface=Surface.API,
+        idempotency_key=None,
+        received_at=env["clock"].now(),
+    )
+
+
+def test_m1_bus_scope_resolver_uses_intent_run_config_and_audit() -> None:
+    env = _build_env()
+    uow_factory = env["uow_factory"]
+    workspace_id: WorkspaceId = env["workspace_id"]
+    run_scope: ScopeId = env["run_scope_id"]
+    maintainer: Actor = env["maintainer"]
+    worker: Actor = env["worker"]
+
+    instance_cfg = _default_policy_config(
+        **{
+            "policy.ceiling.external_effects": ["git_commit", "git_push", "pr_create", "fs_write_external"],
+            "policy.approval.ttl_seconds": 3600,
+            "policy.approval.single_use": False,
+        }
+    )
+    run_cfg = _default_policy_config(
+        **{
+            "policy.ceiling.external_effects": ["git_commit", "git_push", "pr_create", "fs_write_external"],
+            "policy.approval.ttl_seconds": 60,
+            "policy.approval.single_use": True,
+        }
+    )
+    configs_by_scope: dict[ScopeId, _MappingConfig] = {run_scope: run_cfg}
+    bus = _build_policy_bus(env, configs_by_scope=configs_by_scope, default_config=instance_cfg)
+
+    # 1. Auto-approve git_commit in run, then revoke git_commit ONLY in run config (instance stays allowed).
+    commit_res = cast(
+        "ProposeIntentResult",
+        bus.dispatch(
+            ProposeIntent(
+                scope_id=run_scope,
+                subject_ref="attempt:m1-1",
+                kind=policy_cmds.EffectKind.GIT_COMMIT,
+                args=_git_commit_args(),
+                reason="commit in run",
+            ),
+            actor=worker,
+            meta=_req_meta(env),
+        ),
+    )
+    assert commit_res.state == IntentState.APPROVED.value
+
+    configs_by_scope[run_scope] = _default_policy_config(
+        **{
+            "policy.ceiling.external_effects": ["git_push"],
+            "policy.approval.ttl_seconds": 60,
+            "policy.approval.single_use": True,
+        }
+    )
+    with pytest.raises(Forbidden) as revoked_err:
+        bus.dispatch(
+            StartIntentExecution(intent_id=commit_res.intent_id, args_digest=commit_res.args_digest),
+            actor=worker,
+            meta=_req_meta(env),
+        )
+    assert revoked_err.value.details is not None
+    assert revoked_err.value.details["reason"] == "revoked"
+
+    # Approval must NOT have been spent and intent must stay approved (not executing).
+    with uow_factory(_req_meta(env)) as uow:
+        stored_intent = uow.repo(ToolIntentRepository).get(ToolIntentId(commit_res.intent_id))
+        stored_approvals = uow.repo(ApprovalRepository).for_intent(ToolIntentId(commit_res.intent_id))
+        assert stored_intent.state is IntentState.APPROVED
+        assert len(stored_approvals) == 1
+        assert stored_approvals[0].used_at is None
+
+    # 2. Propose git_push; GetIntent and ApproveIntent via Bus must use run config (ttl=60, single_use=True).
+    push_res = cast(
+        "ProposeIntentResult",
+        bus.dispatch(
+            ProposeIntent(
+                scope_id=run_scope,
+                subject_ref="attempt:m1-2",
+                kind=policy_cmds.EffectKind.GIT_PUSH,
+                args=_git_push_args(),
+                reason="push with stricter run TTL",
+            ),
+            actor=worker,
+            meta=_req_meta(env),
+        ),
+    )
+    assert push_res.state == IntentState.PROPOSED.value
+
+    got_view = cast(
+        "IntentApprovalView",
+        bus.ask(
+            GetIntent(intent_id=push_res.intent_id, include_approval_binding=True),
+            actor=maintainer,
+            meta=_req_meta(env),
+        ),
+    )
+    assert got_view.single_use is True
+
+    bus.dispatch(
+        ApproveIntent(
+            intent_id=push_res.intent_id,
+            expected_row_version=1,
+            args_digest=push_res.args_digest,
+            reason="approved under run TTL",
+        ),
+        actor=maintainer,
+        meta=_req_meta(env),
+    )
+    with uow_factory(_req_meta(env)) as uow:
+        push_approvals = uow.repo(ApprovalRepository).for_intent(ToolIntentId(push_res.intent_id))
+        assert len(push_approvals) == 1
+        assert push_approvals[0].expires_at == env["clock"].now() + timedelta(seconds=60)
+        assert push_approvals[0].single_use is True
+
+    # Start + record outcome + deny another intent via Bus and verify AuditLog records run scope & workspace.
+    started = cast(
+        "StartIntentExecutionResult",
+        bus.dispatch(
+            StartIntentExecution(intent_id=push_res.intent_id, args_digest=push_res.args_digest),
+            actor=worker,
+            meta=_req_meta(env),
+        ),
+    )
+    assert started.state == IntentState.EXECUTING.value
+    finished = cast(
+        "RecordIntentOutcomeResult",
+        bus.dispatch(
+            RecordIntentOutcome(intent_id=push_res.intent_id, outcome="succeeded", receipt={"pushed": True}),
+            actor=worker,
+            meta=_req_meta(env),
+        ),
+    )
+    assert finished.state == IntentState.SUCCEEDED.value
+
+    denied = cast(
+        "DenyIntentResult",
+        bus.dispatch(
+            DenyIntent(intent_id=commit_res.intent_id, expected_row_version=2, reason="no longer needed"),
+            actor=maintainer,
+            meta=_req_meta(env),
+        ),
+    )
+    assert denied.state == IntentState.DENIED.value
+
+    audit_records = env["backend"].committed.core.audit
+    by_action = {rec.action: rec for rec in audit_records if rec.decision == "allowed"}
+    for action in (
+        "policy.approve_intent",
+        "policy.start_intent_execution",
+        "policy.record_intent_outcome",
+        "policy.deny_intent",
+    ):
+        assert action in by_action
+        rec = by_action[action]
+        assert rec.workspace_id == workspace_id
+        assert rec.target["scope"] == {"kind": ScopeKind.RUN.value, "id": str(run_scope)}
+    denied_starts = [
+        rec
+        for rec in audit_records
+        if rec.action == "policy.start_intent_execution" and rec.decision == "denied"
+    ]
+    assert len(denied_starts) == 1
+    assert denied_starts[0].workspace_id == workspace_id
+    assert denied_starts[0].target["scope"] == {"kind": ScopeKind.RUN.value, "id": str(run_scope)}
+
+
+def test_m2_propose_intent_narrow_does_not_inherit_system_auto_approval() -> None:
+    config = _default_policy_config()
+    strict_layer: policy_docs.PermissionLayerDoc = {"effects": {"need_approval": ["git_commit"]}}
+
+    # Baseline in fresh env: strict request gives proposed, needs_approval=True.
+    fresh_env = _build_env()
+    fresh_ctx = _cmd_ctx(fresh_env, fresh_env["worker"], config)
+    with fresh_env["uow_factory"](fresh_ctx.meta) as uow:
+        fresh_res = propose_intent.handle(
+            ProposeIntent(
+                scope_id=fresh_env["run_scope_id"],
+                subject_ref="attempt:fresh",
+                kind=policy_cmds.EffectKind.GIT_COMMIT,
+                args=_git_commit_args(),
+                reason="strict commit",
+                task_layer=strict_layer,
+            ),
+            fresh_ctx,
+            uow,
+        )
+        uow.commit()
+    assert fresh_res.state == IntentState.PROPOSED.value
+    assert fresh_res.needs_approval is True
+
+    # Test both task_layer and role_layer narrowing after an earlier auto-approval.
+    for layer_field in ("task_layer", "role_layer"):
+        env = _build_env()
+        uow_factory = env["uow_factory"]
+        run_scope: ScopeId = env["run_scope_id"]
+        worker: Actor = env["worker"]
+        maintainer: Actor = env["maintainer"]
+
+        ctx = _cmd_ctx(env, worker, config)
+        with uow_factory(ctx.meta) as uow:
+            auto_res = propose_intent.handle(
+                ProposeIntent(
+                    scope_id=run_scope,
+                    subject_ref="attempt:1",
+                    kind=policy_cmds.EffectKind.GIT_COMMIT,
+                    args=_git_commit_args(),
+                    reason="initial auto commit",
+                ),
+                ctx,
+                uow,
+            )
+            # Ordinary idempotent repeat under the same conditions still reuses the auto-approved intent.
+            same_res = propose_intent.handle(
+                ProposeIntent(
+                    scope_id=run_scope,
+                    subject_ref="attempt:1",
+                    kind=policy_cmds.EffectKind.GIT_COMMIT,
+                    args=_git_commit_args(),
+                    reason="idempotent repeat",
+                ),
+                ctx,
+                uow,
+            )
+            uow.commit()
+        assert auto_res.state == IntentState.APPROVED.value
+        assert auto_res.needs_approval is False
+        assert same_res.intent_id == auto_res.intent_id
+        assert same_res.state == IntentState.APPROVED.value
+
+        # Strict repeat with task_layer or role_layer MUST NOT inherit the system auto-approval.
+        strict_cmd = ProposeIntent(
+            scope_id=run_scope,
+            subject_ref="attempt:2",
+            kind=policy_cmds.EffectKind.GIT_COMMIT,
+            args=_git_commit_args(),
+            reason="strict narrowed commit",
+            task_layer=strict_layer if layer_field == "task_layer" else None,
+            role_layer=strict_layer if layer_field == "role_layer" else None,
+        )
+        with uow_factory(ctx.meta) as uow:
+            strict_res = propose_intent.handle(strict_cmd, ctx, uow)
+            uow.commit()
+        assert strict_res.intent_id != auto_res.intent_id
+        assert strict_res.state == IntentState.PROPOSED.value
+        assert strict_res.needs_approval is True
+
+        # Prior auto-approved intent is denied(revoked) with approval history preserved.
+        with uow_factory(ctx.meta) as uow:
+            old_intent = uow.repo(ToolIntentRepository).get(ToolIntentId(auto_res.intent_id))
+            old_approvals = uow.repo(ApprovalRepository).for_intent(ToolIntentId(auto_res.intent_id))
+            assert old_intent.state is IntentState.DENIED
+            assert old_intent.denied_reason == "revoked"
+            assert len(old_approvals) == 1
+
+        # Neither the old nor the new intent may start without a human approval.
+        with uow_factory(ctx.meta) as uow, pytest.raises(Forbidden) as old_start_err:
+            start_intent_execution.handle(
+                StartIntentExecution(intent_id=auto_res.intent_id, args_digest=auto_res.args_digest),
+                ctx,
+                uow,
+            )
+        assert old_start_err.value.details is not None
+        assert old_start_err.value.details["reason"] == "revoked"
+
+        with uow_factory(ctx.meta) as uow, pytest.raises(ApprovalRequired):
+            start_intent_execution.handle(
+                StartIntentExecution(intent_id=strict_res.intent_id, args_digest=strict_res.args_digest),
+                ctx,
+                uow,
+            )
+
+        # Once a human approves strict_res, repeating strict_cmd reuses the human-approved intent.
+        ctx_maint = _cmd_ctx(env, maintainer, config)
+        with uow_factory(ctx_maint.meta) as uow:
+            approve_intent.handle(
+                ApproveIntent(
+                    intent_id=strict_res.intent_id,
+                    expected_row_version=1,
+                    args_digest=strict_res.args_digest,
+                    reason="human reviewed commit",
+                ),
+                ctx_maint,
+                uow,
+            )
+            uow.commit()
+        with uow_factory(ctx.meta) as uow:
+            reused_human = propose_intent.handle(strict_cmd, ctx, uow)
+            uow.commit()
+        assert reused_human.intent_id == strict_res.intent_id
+        assert reused_human.state == IntentState.APPROVED.value
+        assert reused_human.needs_approval is False
+
+
+def test_m2_propose_intent_race_executing_conflict_and_require_approved() -> None:
+    config = _default_policy_config()
+    strict_layer: policy_docs.PermissionLayerDoc = {"effects": {"need_approval": ["git_commit"]}}
+
+    # 1. Insert-conflict race: find_active returns None first, add hits ALREADY_EXISTS on an auto-approval.
+    race_env = _build_env()
+    race_ctx = _cmd_ctx(race_env, race_env["worker"], config)
+    with race_env["uow_factory"](race_ctx.meta) as uow:
+        raced_auto = propose_intent.handle(
+            ProposeIntent(
+                scope_id=race_env["run_scope_id"],
+                subject_ref="attempt:race-1",
+                kind=policy_cmds.EffectKind.GIT_COMMIT,
+                args=_git_commit_args(),
+                reason="concurrent auto commit",
+            ),
+            race_ctx,
+            uow,
+        )
+        uow.commit()
+
+    with race_env["uow_factory"](race_ctx.meta) as uow:
+        real_repo = uow.repo(ToolIntentRepository)
+        orig_find_active = real_repo.find_active
+        calls = {"count": 0}
+
+        def _raced_find_active(scope_id: ScopeId, kind: EffectKind, digest_val: str) -> ToolIntent | None:
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return None  # force insert conflict on add()
+            return orig_find_active(scope_id, kind, digest_val)
+
+        cast("Any", real_repo).find_active = _raced_find_active
+        race_res = propose_intent.handle(
+            ProposeIntent(
+                scope_id=race_env["run_scope_id"],
+                subject_ref="attempt:race-2",
+                kind=policy_cmds.EffectKind.GIT_COMMIT,
+                args=_git_commit_args(),
+                reason="strict raced commit",
+                task_layer=strict_layer,
+            ),
+            race_ctx,
+            uow,
+        )
+        uow.commit()
+    assert calls["count"] >= 2
+    assert race_res.intent_id != raced_auto.intent_id
+    assert race_res.state == IntentState.PROPOSED.value
+    assert race_res.needs_approval is True
+
+    # 2. Executing auto-approved intent conflicts with a stricter proposal requiring human approval.
+    running_env = _build_env()
+    running_ctx = _cmd_ctx(running_env, running_env["worker"], config)
+    with running_env["uow_factory"](running_ctx.meta) as uow:
+        running_auto = propose_intent.handle(
+            ProposeIntent(
+                scope_id=running_env["run_scope_id"],
+                subject_ref="attempt:exec-1",
+                kind=policy_cmds.EffectKind.GIT_COMMIT,
+                args=_git_commit_args(),
+                reason="auto commit before execution",
+            ),
+            running_ctx,
+            uow,
+        )
+        start_intent_execution.handle(
+            StartIntentExecution(intent_id=running_auto.intent_id, args_digest=running_auto.args_digest),
+            running_ctx,
+            uow,
+        )
+        uow.commit()
+    with running_env["uow_factory"](running_ctx.meta) as uow, pytest.raises(Conflict) as exec_conflict:
+        propose_intent.handle(
+            ProposeIntent(
+                scope_id=running_env["run_scope_id"],
+                subject_ref="attempt:exec-2",
+                kind=policy_cmds.EffectKind.GIT_COMMIT,
+                args=_git_commit_args(),
+                reason="strict commit while auto executing",
+                task_layer=strict_layer,
+            ),
+            running_ctx,
+            uow,
+        )
+    assert exec_conflict.value.code is ErrorCode.VERSION_CONFLICT
+    assert exec_conflict.value.details is not None
+    assert exec_conflict.value.details["reason"] == "incompatible_auto_approval"
+
+    # 3. Facade require_approved with explicit narrowed perms rejects a system auto-approval.
+    exec_env = _build_env()
+    exec_ctx = _cmd_ctx(exec_env, exec_env["worker"], config)
+    narrowed_perms = compose_effective(
+        cast("Any", config),
+        profile_id=None,
+        role_layer=None,
+        task_layer=parse_layer(cast("Mapping[str, object]", strict_layer), source="task"),
+        allow_unconfined=False,
+    )
+    with exec_env["uow_factory"](exec_ctx.meta) as uow:
+        auto_for_start = propose_intent.handle(
+            ProposeIntent(
+                scope_id=exec_env["run_scope_id"],
+                subject_ref="attempt:start-1",
+                kind=policy_cmds.EffectKind.GIT_COMMIT,
+                args=_git_commit_args(),
+                reason="auto commit before strict start",
+            ),
+            exec_ctx,
+            uow,
+        )
+        uow.commit()
+    with exec_env["uow_factory"](exec_ctx.meta) as uow, pytest.raises(Forbidden) as start_narrow_err:
+        policy_public.require_approved(
+            uow,
+            exec_ctx,
+            intent_id=ToolIntentId(auto_for_start.intent_id),
+            args_digest=auto_for_start.args_digest,
+            perms=narrowed_perms,
+        )
+    assert start_narrow_err.value.code is ErrorCode.APPROVAL_MISMATCH
+    assert start_narrow_err.value.details is not None
+    assert start_narrow_err.value.details["reason"] == "auto_approval_not_current"
+
+
+def test_m3_path_facts_port_parity_fail_closed_and_base_cwd() -> None:
+    ws_perms = builtin_profiles()["workspace-contained"].permissions
+    roots = _sample_roots()
+    authority = _sample_authority()
+    static_facts = StaticPathFacts(links={"/repo/output": "/outside/output"}, home=roots.home)
+
+    class _DelegatingFiveMethodFacts:
+        def resolve(self, path: str, cwd: str) -> str:
+            return static_facts.resolve(path, cwd)
+
+        def is_null_device(self, path: str) -> bool:
+            return static_facts.is_null_device(path)
+
+        def origins(self, path: str) -> frozenset[PathOrigin]:
+            return static_facts.origins(path)
+
+        def expand(self, pattern: str, cwd: str) -> tuple[str, ...] | None:
+            return static_facts.expand(pattern, cwd)
+
+        def deletion_entries(self, path: str) -> Iterable[str]:
+            return static_facts.deletion_entries(path)
+
+    class _SnapshotPortFacts(_DelegatingFiveMethodFacts):
+        def snapshot(self) -> StaticPathFacts:
+            return static_facts
+
+    class _BrokenSnapshotFacts(_DelegatingFiveMethodFacts):
+        def snapshot(self) -> object:
+            return {"not": "a-static-snapshot"}
+
+    # Paired parity: StaticPathFacts vs SnapshotPathFacts port produce identical Deny(path_outside_scope).
+    for call in (FileWrite("/repo/output"), RunCommand("echo hello > output", "/repo")):
+        static_dec = policy_public.check_tool_call(
+            ws_perms,
+            call,
+            roots=roots,
+            facts=static_facts,
+            authority=authority,
+            mode=EnforcementMode.AGENT_UNATTENDED,
+        )
+        port_dec = policy_public.check_tool_call(
+            ws_perms,
+            call,
+            roots=roots,
+            facts=_SnapshotPortFacts(),
+            authority=authority,
+            mode=EnforcementMode.AGENT_UNATTENDED,
+        )
+        assert isinstance(static_dec, Deny)
+        assert static_dec.code == "path_outside_scope"
+        assert port_dec == static_dec
+
+    # Bare 5-method PathFacts port: FileWrite denies symlink escape; RunCommand fails closed (never Allow).
+    five_method = _DelegatingFiveMethodFacts()
+    d_file = policy_public.check_tool_call(
+        ws_perms,
+        FileWrite("/repo/output"),
+        roots=roots,
+        facts=five_method,
+        authority=authority,
+        mode=EnforcementMode.AGENT_UNATTENDED,
+    )
+    assert isinstance(d_file, Deny)
+    assert d_file.code == "path_outside_scope"
+
+    with pytest.raises(CapabilityUnavailable) as no_snap_err:
+        policy_public.check_tool_call(
+            ws_perms,
+            RunCommand("echo hello > output", "/repo"),
+            roots=roots,
+            facts=five_method,
+            authority=authority,
+            mode=EnforcementMode.AGENT_UNATTENDED,
+        )
+    assert no_snap_err.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+    assert no_snap_err.value.details is not None
+    assert no_snap_err.value.details["reason"] == "path_facts_snapshot_unavailable"
+
+    with pytest.raises(CapabilityUnavailable) as bad_snap_err:
+        policy_public.check_tool_call(
+            ws_perms,
+            FileWrite("/repo/output"),
+            roots=roots,
+            facts=cast("Any", _BrokenSnapshotFacts()),
+            authority=authority,
+            mode=EnforcementMode.AGENT_UNATTENDED,
+        )
+    assert bad_snap_err.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+
+    # N1: _base_cwd matches Rust evaluate.rs:1404-1410 on 0, 1, and >1 worktrees.
+    roots_zero = ScopeRoots(
+        worktrees={},
+        materials=None,
+        tmp=None,
+        home=None,
+        safe_dirs=(),
+        protected=(),
+        remote_hosts=frozenset(),
+    )
+    roots_one = ScopeRoots(
+        worktrees={"repo": "/repo"},
+        materials=None,
+        tmp=None,
+        home=None,
+        safe_dirs=(),
+        protected=(),
+        remote_hosts=frozenset(),
+    )
+    roots_two = ScopeRoots(
+        worktrees={"a": "/repo_a", "b": "/repo_b"},
+        materials=None,
+        tmp=None,
+        home=None,
+        safe_dirs=(),
+        protected=(),
+        remote_hosts=frozenset(),
+    )
+    assert _base_cwd(roots_zero) == "/"
+    assert _base_cwd(roots_one) == "/repo"
+    assert _base_cwd(roots_two) == "/"
+
+    # N2: Explicit coverage for inline interpreter guard and rm -rf / & rm -rf . via live PyO3.
+    inline_perms = policy_public.narrow(
+        ws_perms,
+        parse_layer(
+            {
+                "commands": {
+                    "mode": "allowlist",
+                    "programs": ["python3"],
+                    "inline_interpreters": ["python3"],
+                    "trust_inline_interpreters": False,
+                }
+            },
+            source="task",
+        ),
+    )
+    d_inline = policy_public.check_tool_call(
+        inline_perms,
+        RunCommand("python3 -c 'print(1)'", "/repo"),
+        roots=roots,
+        facts=StaticPathFacts(home=roots.home),
+        authority=authority,
+        mode=EnforcementMode.AGENT_UNATTENDED,
+    )
+    assert isinstance(d_inline, Deny)
+    d_script = policy_public.check_tool_call(
+        inline_perms,
+        RunCommand("python3 script.py", "/repo"),
+        roots=roots,
+        facts=StaticPathFacts(home=roots.home),
+        authority=authority,
+        mode=EnforcementMode.AGENT_UNATTENDED,
+    )
+    assert isinstance(d_script, Allow)
+    for rm_cmd in ("rm -rf /", "rm -rf ."):
+        d_rm_variant = policy_public.check_tool_call(
+            ws_perms,
+            RunCommand(rm_cmd, "/repo"),
+            roots=roots,
+            facts=StaticPathFacts(home=roots.home),
+            authority=authority,
+            mode=EnforcementMode.AGENT_UNATTENDED,
+        )
+        assert isinstance(d_rm_variant, Deny)
+
+
+def test_m4_regex_dialect_validation_for_profiles_and_layers() -> None:
+    ws_perms = builtin_profiles()["workspace-contained"].permissions
+    roots = _sample_roots()
+    facts = StaticPathFacts(home=roots.home)
+    authority = _sample_authority()
+
+    # Supported Rust-regex patterns in deny_patterns/ask_patterns are accepted and enforced by orch_native.
+    deny_layer = parse_layer(
+        {"commands": {"deny_patterns": [r"^echo(?:\s)", r"(?i)^curl\s+"]}},
+        source="task",
+    )
+    narrowed_deny = policy_public.narrow(ws_perms, deny_layer)
+    d_echo = policy_public.check_tool_call(
+        narrowed_deny,
+        RunCommand("echo hello", "/repo"),
+        roots=roots,
+        facts=facts,
+        authority=authority,
+        mode=EnforcementMode.AGENT_UNATTENDED,
+    )
+    assert isinstance(d_echo, Deny)
+    assert d_echo.code == "command_denied"
+
+    ask_layer = parse_layer({"commands": {"ask_patterns": [r"^echo(?:\s)"]}}, source="task")
+    narrowed_ask = policy_public.narrow(ws_perms, ask_layer)
+    d_ask = policy_public.check_tool_call(
+        narrowed_ask,
+        RunCommand("echo hello", "/repo"),
+        roots=roots,
+        facts=facts,
+        authority=authority,
+        mode=EnforcementMode.INTERACTIVE,
+    )
+    assert isinstance(d_ask, Ask)
+
+    # Unsupported Python-only regex constructs MUST fail with SCHEMA_INVALID at parse & wire boundaries.
+    unsupported_patterns = (
+        r"^echo(?=\s)",
+        r"^echo(?!\s)",
+        r"(?<=a)b",
+        r"(?<!a)b",
+        r"(a)\1",
+        r"(?P<x>a)(?P=x)",
+        r"(a)(?(1)b|c)",
+        r"(?>abc)",
+        r"(?#comment)abc",
+        r"a++",
+        r"a*+",
+        r"a?+",
+        r"a{1,2}+",
+        r"(?a)\w+",
+        r"abc\Z",
+        r"\N{LATIN SMALL LETTER A}",
+        r"\0",
+        r"[\0]",
+        r"[\b]",
+        r"[a[b]",
+        r"a{,3}",
+        r"{foo}",
+    )
+    for bad_pat in unsupported_patterns:
+        for field_name in ("deny_patterns", "ask_patterns"):
+            with pytest.raises(ValidationFailed) as layer_err:
+                parse_layer({"commands": {field_name: [bad_pat]}}, source="task")
+            assert layer_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    # Also rejected in parse_profile, permission_set_from_document, and direct orch_bridge serialization.
+    raw_ws = tomllib.loads(
+        (_REPO_ROOT / "src/planner/modules/policy/profiles/workspace-contained.toml").read_text(
+            encoding="utf-8"
+        )
+    )
+    raw_ws["commands"]["deny_patterns"] = [r"^echo(?=\s)"]
+    with pytest.raises(ValidationFailed) as prof_err:
+        parse_profile(raw_ws)
+    assert prof_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    raw_view = view_document(ws_perms)
+    cast("dict[str, Any]", raw_view["commands"])["ask_patterns"] = [r"^echo(?=\s)"]
+    with pytest.raises(ValidationFailed) as view_err:
+        permission_set_from_document(raw_view)
+    assert view_err.value.code is ErrorCode.SCHEMA_INVALID
+
+    direct_bad = policy_public.PermissionSet(
+        fs_read=ws_perms.fs_read,
+        fs_write=ws_perms.fs_write,
+        commands=CommandPolicy(
+            mode=CommandMode.DENYLIST,
+            allow=(),
+            deny_patterns=(r"^echo(?=\s)",),
+            ask_patterns=(),
+            inline_interpreters=frozenset(),
+            trust_inline_interpreters=False,
+        ),
+        network=ws_perms.network,
+        tools=ws_perms.tools,
+        operations=ws_perms.operations,
+        external_effects=ws_perms.external_effects,
+        effects_need_approval=ws_perms.effects_need_approval,
+        allowed_isolation=ws_perms.allowed_isolation,
+        sources=ws_perms.sources,
+    )
+    with pytest.raises(ValidationFailed) as wire_err:
+        policy_public.check_tool_call(
+            direct_bad,
+            RunCommand("echo hello", "/repo"),
+            roots=roots,
+            facts=facts,
+            authority=authority,
+            mode=EnforcementMode.AGENT_UNATTENDED,
+        )
+    assert wire_err.value.code is ErrorCode.SCHEMA_INVALID
+
+
+def test_m5_compound_operation_rule_render_digest_and_explain() -> None:
+    env = _build_env()
+    uow_factory = env["uow_factory"]
+    run_scope: ScopeId = env["run_scope_id"]
+    maintainer: Actor = env["maintainer"]
+    config = _default_policy_config()
+    qctx = _qry_ctx(env, maintainer, config)
+
+    # Compound intent + task_authority is unrepresentable in PermissionSetView -> CAPABILITY_UNAVAILABLE.
+    compound_task: policy_docs.PermissionLayerDoc = {
+        "operations": {"git_push": {"decision": "task_authority"}}
+    }
+    with uow_factory(qctx.meta) as uow, pytest.raises(CapabilityUnavailable) as eff_err:
+        effective_permissions_query.handle(
+            EffectivePermissions(scope_id=run_scope, task_layer=compound_task),
+            qctx,
+            uow,
+        )
+    assert eff_err.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+    assert eff_err.value.details is not None
+    assert eff_err.value.details["reason"] == "permissions_not_representable"
+
+    with uow_factory(qctx.meta) as uow, pytest.raises(CapabilityUnavailable) as exp_err:
+        explain_permissions_query.handle(
+            ExplainPermissions(scope_id=run_scope, task_layer=compound_task),
+            qctx,
+            uow,
+        )
+    assert exp_err.value.code is ErrorCode.CAPABILITY_UNAVAILABLE
+
+    # Direct operation_document checks across all compound combinations involving INTENT.
+    for unrepresentable_rule in (
+        OperationRule(requires=frozenset({Requirement.INTENT, Requirement.TASK_AUTHORITY})),
+        OperationRule(requires=frozenset({Requirement.INTENT, Requirement.ASK})),
+        OperationRule(
+            requires=frozenset({Requirement.INTENT}),
+            capabilities=frozenset({AccessCapability.SECRETS}),
+        ),
+        OperationRule(requires=frozenset({Requirement.INTENT}), warn=True),
+    ):
+        with pytest.raises(CapabilityUnavailable):
+            operation_document(unrepresentable_rule)
+
+    # Representable narrowings (baseline, git_push->deny, warn->ask, allow->task_authority):
+    # PermissionSet -> PermissionSetView -> PermissionSet preserves digest and shows task in explain.
+    for task_doc in (
+        None,
+        cast("policy_docs.PermissionLayerDoc", {"operations": {"git_push": {"decision": "deny"}}}),
+        cast(
+            "policy_docs.PermissionLayerDoc",
+            {"operations": {"modify_outside_write_set": {"decision": "ask"}}},
+        ),
+        cast(
+            "policy_docs.PermissionLayerDoc",
+            {"operations": {"delete_own_untracked": {"decision": "task_authority"}}},
+        ),
+    ):
+        with uow_factory(qctx.meta) as uow:
+            eff_view = effective_permissions_query.handle(
+                EffectivePermissions(scope_id=run_scope, task_layer=task_doc),
+                qctx,
+                uow,
+            )
+            exp_res = explain_permissions_query.handle(
+                ExplainPermissions(scope_id=run_scope, task_layer=task_doc),
+                qctx,
+                uow,
+            )
+        roundtripped = policy_public.permission_set_from_view(eff_view.permissions)
+        assert eff_view.permissions.digest == policy_public.permissions_digest(roundtripped)
+        ops_item = next(item for item in exp_res.items if item.field == "operations")
+        if task_doc is not None:
+            assert "task" in ops_item.contributed_by
+        else:
+            assert "task" not in ops_item.contributed_by
