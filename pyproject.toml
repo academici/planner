@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.25"]
+requires = ["hatchling>=1.26.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "Provider-neutral project planning, agent types, plans, revisions, and centralized execution control plane"
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.12"
 authors = [{ name = "Dmitry Vostrikov" }]
 classifiers = [
@@ -67,7 +68,7 @@ dev-mode-dirs = ["src"]
 "web/dist" = "planner/_web"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/planner/**", "deploy/compose.local.yaml", "pyproject.toml", "README.md", "LICENSE"]
+include = ["src/planner/**", "deploy/compose.local.yaml", "pyproject.toml", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
