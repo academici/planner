@@ -299,6 +299,7 @@ def create_app(  # noqa: PLR0913 -- explicit composition root inputs
     asgi_app.state.clock = app.clock
     asgi_app.state.health = health
     asgi_app.state.events = events
+    asgi_app.state.settings = values
     return asgi_app
 
 

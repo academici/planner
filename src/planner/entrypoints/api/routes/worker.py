@@ -30,6 +30,7 @@ from planner.bootstrap.composition import App
 from planner.entrypoints.api._asgi import AsgiRoute, JSONResponse, Request, Response, run_in_threadpool
 from planner.entrypoints.api.auth import request_auth_basis, require_worker_token
 from planner.entrypoints.api.request_context import request_meta
+from planner.entrypoints.api.versioning import check_worker_version
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, Forbidden, PreconditionFailed, ValidationFailed
 from planner.kernel.ids import (
@@ -532,6 +533,16 @@ async def _claim_assignment(app: App, request: Request) -> Response:
     basis = request_auth_basis(request)
     require_worker_token(basis)
     body = _json_body(await request.body())
+    raw_settings = getattr(request.app.state, "settings", None)
+    if isinstance(raw_settings, Mapping):
+        settings_map = cast("Mapping[str, Any]", raw_settings)
+        raw_min: object = settings_map.get("execution.worker.min_version") or settings_map.get(
+            "api.min_client_version"
+        )
+    else:
+        raw_min = None
+    minimum = str(raw_min) if raw_min is not None else "0.1.0"
+    check_worker_version(body.get("worker_version"), minimum)
     meta = request_meta(request)
 
     def _run() -> tuple[dict[str, Any], bool]:

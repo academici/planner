@@ -3574,3 +3574,196 @@ def test_worker_stage_result_validates_output_id_when_output_digest_supplied(  #
     assert matching_ok.json()["task_status"] == "accepted"
     with env.app.uow_factory(meta, readonly=True) as uow:
         assert uow.repo(RunTaskRepository).get(task1.id).output_digest == sealed_digest
+
+
+def _seed_ready_version_gate_task(
+    env: _FixtureEnv, display_key: str, position: int, *, max_units: int = 6
+) -> tuple[TaskId, int]:
+    meta = RequestMeta("seed-version-gate-task", Surface.TEST, None, env.clock.now())
+    task_id = TaskId(env.app.ids.new_id())
+    with env.app.uow_factory(meta, readonly=False) as uow:
+        run_repo = uow.repo(RunRepository)
+        run = run_repo.get(env.run_id)
+        if run.max_units < max_units:
+            run_repo.save(
+                replace(run, max_units=max_units, row_version=run.row_version + 1),
+                expected_version=run.row_version,
+            )
+        task_repo = uow.repo(RunTaskRepository)
+        base_task = task_repo.get(env.task_id)
+        ready_task = replace(
+            base_task,
+            id=task_id,
+            display_key=display_key,
+            position=position,
+            status=TaskStatus.READY,
+            current_attempt_id=None,
+            attempt_count=0,
+            fencing_epoch=0,
+            declared_write_scope=(),
+            row_version=1,
+        )
+        task_repo.add_many((ready_task,), ())
+        uow.commit()
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        return task_id, uow.repo(RunTaskRepository).get(task_id).row_version
+
+
+def _assert_ready_unclaimed(env: _FixtureEnv, task_id: TaskId, expected_row_version: int) -> None:
+    meta = RequestMeta("check-version-gate-task", Surface.TEST, None, env.clock.now())
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        task = uow.repo(RunTaskRepository).get(task_id)
+        assert task.status is TaskStatus.READY
+        assert task.attempt_count == 0
+        assert task.current_attempt_id is None
+        assert task.row_version == expected_row_version
+        assert uow.repo(AssignmentRepository).active_for_task(task_id) is None
+
+
+def _claim_offer_body(env: _FixtureEnv, worker_version: object) -> dict[str, Any]:
+    return {
+        "worker_id": str(env.worker_id),
+        "host_id": str(env.host_id),
+        "workspace_id": str(env.workspace_id),
+        "worker_version": worker_version,
+        "offer": {
+            "capabilities": [],
+            "labels": [],
+            "environment_kinds": [],
+            "isolation_profiles": [],
+        },
+    }
+
+
+def test_worker_claim_version_gate(monkeypatch: Any) -> None:
+    """Enforce strict SemVer 2.0.0 worker_version gate on claim without mutating unclaimed tasks."""
+    _ensure_orch_native(monkeypatch)
+    env = _build_env()
+    ready_task_id, initial_rv = _seed_ready_version_gate_task(env, "P1.2", 2)
+    _assert_ready_unclaimed(env, ready_task_id, initial_rv)
+
+    for idx, old_version in enumerate(("0.0.9", "0.1.0-rc.1"), start=1):
+        too_old = _req(
+            env.asgi,
+            "POST",
+            "/api/v1/worker/assignments/claim",
+            headers=_auth(
+                env.worker_token,
+                {"Idempotency-Key": f"129f58d0-d040-485b-88cc-445cd75e990{idx}"},
+            ),
+            body=_claim_offer_body(env, old_version),
+        )
+        assert too_old.status == 426
+        assert too_old.json()["code"] == "CLIENT_TOO_OLD"
+        _assert_ready_unclaimed(env, ready_task_id, initial_rv)
+
+    for idx, bad_version in enumerate(
+        ("0.2.0", "2.0.0", "not-semver", 123, " 0.1.0 ", "0.1.0-01", "0.1.0+a..b"), start=3
+    ):
+        bad_res = _req(
+            env.asgi,
+            "POST",
+            "/api/v1/worker/assignments/claim",
+            headers=_auth(
+                env.worker_token,
+                {"Idempotency-Key": f"129f58d0-d040-485b-88cc-445cd75e990{idx}"},
+            ),
+            body=_claim_offer_body(env, bad_version),
+        )
+        assert bad_res.status == 422
+        assert bad_res.json()["code"] == "SCHEMA_INVALID"
+        _assert_ready_unclaimed(env, ready_task_id, initial_rv)
+
+    pre_ok = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9910"}),
+        body=_claim_offer_body(env, "0.1.1-rc.1+build.5"),
+    )
+    assert pre_ok.status == 200
+    claimed = pre_ok.json()
+    assert claimed["task_id"] == str(ready_task_id)
+    meta = RequestMeta("verify-version-gate-claimed", Surface.TEST, None, env.clock.now())
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        task = uow.repo(RunTaskRepository).get(ready_task_id)
+        assert task.status is not TaskStatus.READY
+        active = uow.repo(AssignmentRepository).active_for_task(ready_task_id)
+        assert active is not None
+        assert str(active.id) == claimed["assignment_id"]
+
+
+def test_worker_claim_version_gate_settings_and_idempotency(monkeypatch: Any) -> None:
+    """Enforce worker version gate before idempotency replay and respect min_version precedence."""
+    _ensure_orch_native(monkeypatch)
+    env = _build_env()
+
+    claimed_task_id, rv_1 = _seed_ready_version_gate_task(env, "P1.2", 2)
+    _assert_ready_unclaimed(env, claimed_task_id, rv_1)
+
+    idem_key = "129f58d0-d040-485b-88cc-445cd75e9911"
+    identical_body = _claim_offer_body(env, "0.1.0")
+    ok_res = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": idem_key}),
+        body=identical_body,
+    )
+    assert ok_res.status == 200
+    assert ok_res.json()["task_id"] == str(claimed_task_id)
+
+    pending_task_id, rv_2 = _seed_ready_version_gate_task(env, "P1.3", 3)
+    _assert_ready_unclaimed(env, pending_task_id, rv_2)
+
+    # Raising minimum on a second app instance sharing the same UoW/idempotency store rejects identical body
+    asgi_raised = create_app(env.app, settings={"execution.worker.min_version": "0.1.1"})
+    replay_blocked = _req(
+        asgi_raised,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": idem_key}),
+        body=identical_body,
+    )
+    assert replay_blocked.status == 426
+    assert replay_blocked.json()["code"] == "CLIENT_TOO_OLD"
+    _assert_ready_unclaimed(env, pending_task_id, rv_2)
+
+    # execution.worker.min_version takes precedence over api.min_client_version
+    asgi_precedence = create_app(
+        env.app,
+        settings={"execution.worker.min_version": "0.1.2", "api.min_client_version": "0.1.0"},
+    )
+    below_worker_min = _req(
+        asgi_precedence,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token),
+        body=_claim_offer_body(env, "0.1.1"),
+    )
+    assert below_worker_min.status == 426
+    assert below_worker_min.json()["code"] == "CLIENT_TOO_OLD"
+    _assert_ready_unclaimed(env, pending_task_id, rv_2)
+
+    # Fallback to api.min_client_version when execution.worker.min_version is absent
+    asgi_client_min = create_app(env.app, settings={"api.min_client_version": "0.1.2"})
+    below_client_min = _req(
+        asgi_client_min,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token),
+        body=_claim_offer_body(env, "0.1.1"),
+    )
+    assert below_client_min.status == 426
+    assert below_client_min.json()["code"] == "CLIENT_TOO_OLD"
+    _assert_ready_unclaimed(env, pending_task_id, rv_2)
+
+    at_worker_min = _req(
+        asgi_precedence,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token),
+        body=_claim_offer_body(env, "0.1.2"),
+    )
+    assert at_worker_min.status == 200
+    assert at_worker_min.json()["task_id"] == str(pending_task_id)
