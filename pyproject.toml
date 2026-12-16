@@ -19,8 +19,8 @@ classifiers = [
   "Operating System :: MacOS",
 ]
 dependencies = [
-  "academici-ai-core>=0.1.0",
-  "academici-orch>=0.1.0",
+  "academici-ai-core>=0.1.0,<0.2.0",
+  "academici-orch>=0.1.0,<0.2.0",
   "jsonschema>=4.23,<5",
   "referencing>=0.35",
   "psycopg[binary,pool]>=3.2,<4",
@@ -68,5 +68,10 @@ include = ["src/planner/**", "deploy/compose.local.yaml", "pyproject.toml", "REA
 testpaths = ["tests"]
 pythonpath = ["src", "tests"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "--import-mode=importlib"]
+markers = [
+  "integration: cross-product integration and offline packaging compatibility tests",
+  "e2e: end-to-end 3-node A/B/C resilience, Stage MCP, hookd, and skill-pin GC tests (FC-08)",
+  "pg: tests requiring PostgreSQL 16+ when PLANNER_REQUIRE_PG=1 is set",
+]
 xfail_strict = true
 filterwarnings = ["error"]
