@@ -1092,8 +1092,13 @@ def memory_repository_table(
 
 def postgres_repository_table() -> Mapping[type, Callable[[Any], object]]:
     """Lazily assemble PostgreSQL repository factories (requires psycopg at runtime)."""
+    from planner.adapters.postgres.config_store import PostgresConfigStore
+
     adapter_modules = (
         "planner.adapters.postgres.core",
+        "planner.adapters.postgres.access",
+        "planner.adapters.postgres.settings",
+        "planner.adapters.postgres.workspace",
         "planner.adapters.postgres.artifacts",
         "planner.adapters.postgres.policy",
         "planner.adapters.postgres.extensions",
@@ -1105,7 +1110,7 @@ def postgres_repository_table() -> Mapping[type, Callable[[Any], object]]:
         "planner.adapters.postgres.learning",
         "planner.adapters.postgres.exports",
     )
-    merged: dict[type, Callable[[Any], object]] = {}
+    merged: dict[type, Callable[[Any], object]] = {ConfigStore: PostgresConfigStore}
     for mod_name in adapter_modules:
         mod = import_module(mod_name)
         table = cast("Mapping[type, Callable[[Any], object]]", mod.REPOSITORIES)

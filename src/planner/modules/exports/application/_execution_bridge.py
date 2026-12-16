@@ -185,9 +185,7 @@ def latest_run_outcome(
     tasks = uow.repo(RunTaskRepository).list_for_run(latest.id)
     items: dict[str, JsonValue] = {task.display_key: task.status.value for task in tasks}
     item_statuses: dict[str, JsonValue] = {
-        str(task.spec_entity_id): task.status.value
-        for task in tasks
-        if task.spec_entity_id is not None
+        str(task.spec_entity_id): task.status.value for task in tasks if task.spec_entity_id is not None
     }
     return {
         "run_id": str(latest.id),

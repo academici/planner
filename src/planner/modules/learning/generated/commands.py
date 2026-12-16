@@ -10,430 +10,983 @@ from typing import Any, ForwardRef, NotRequired, TypedDict
 
 from planner.kernel.generated._codec import record_from_json
 
-__all__ = ['ExtractCandidates', 'PromoteCandidate', 'PromoteCandidateDefsLessonApplicability', 'RecomputeConfidence', 'RecordActivity', 'RecordActivitySummary', 'RecordActivitySummaryAgentsItem', 'RecordActivitySummaryChecksItem', 'RecordActivitySummaryErrorLoopsItem', 'RecordActivitySummaryExposedLessonRefsItem', 'RecordActivitySummaryTopRereadsItem', 'RecordActivitySummaryWorkflowRelaunchesItem', 'ReviewCandidate', 'extract_candidates_from_json', 'extract_candidates_to_json', 'promote_candidate_defs_lesson_applicability_from_json', 'promote_candidate_defs_lesson_applicability_to_json', 'promote_candidate_from_json', 'promote_candidate_to_json', 'recompute_confidence_from_json', 'recompute_confidence_to_json', 'record_activity_from_json', 'record_activity_summary_agents_item_from_json', 'record_activity_summary_agents_item_to_json', 'record_activity_summary_checks_item_from_json', 'record_activity_summary_checks_item_to_json', 'record_activity_summary_error_loops_item_from_json', 'record_activity_summary_error_loops_item_to_json', 'record_activity_summary_exposed_lesson_refs_item_from_json', 'record_activity_summary_exposed_lesson_refs_item_to_json', 'record_activity_summary_from_json', 'record_activity_summary_to_json', 'record_activity_summary_top_rereads_item_from_json', 'record_activity_summary_top_rereads_item_to_json', 'record_activity_summary_workflow_relaunches_item_from_json', 'record_activity_summary_workflow_relaunches_item_to_json', 'record_activity_to_json', 'review_candidate_from_json', 'review_candidate_to_json']
+__all__ = [
+    "ExtractCandidates",
+    "PromoteCandidate",
+    "PromoteCandidateDefsLessonApplicability",
+    "RecomputeConfidence",
+    "RecordActivity",
+    "RecordActivitySummary",
+    "RecordActivitySummaryAgentsItem",
+    "RecordActivitySummaryChecksItem",
+    "RecordActivitySummaryErrorLoopsItem",
+    "RecordActivitySummaryExposedLessonRefsItem",
+    "RecordActivitySummaryTopRereadsItem",
+    "RecordActivitySummaryWorkflowRelaunchesItem",
+    "ReviewCandidate",
+    "extract_candidates_from_json",
+    "extract_candidates_to_json",
+    "promote_candidate_defs_lesson_applicability_from_json",
+    "promote_candidate_defs_lesson_applicability_to_json",
+    "promote_candidate_from_json",
+    "promote_candidate_to_json",
+    "recompute_confidence_from_json",
+    "recompute_confidence_to_json",
+    "record_activity_from_json",
+    "record_activity_summary_agents_item_from_json",
+    "record_activity_summary_agents_item_to_json",
+    "record_activity_summary_checks_item_from_json",
+    "record_activity_summary_checks_item_to_json",
+    "record_activity_summary_error_loops_item_from_json",
+    "record_activity_summary_error_loops_item_to_json",
+    "record_activity_summary_exposed_lesson_refs_item_from_json",
+    "record_activity_summary_exposed_lesson_refs_item_to_json",
+    "record_activity_summary_from_json",
+    "record_activity_summary_to_json",
+    "record_activity_summary_top_rereads_item_from_json",
+    "record_activity_summary_top_rereads_item_to_json",
+    "record_activity_summary_workflow_relaunches_item_from_json",
+    "record_activity_summary_workflow_relaunches_item_to_json",
+    "record_activity_to_json",
+    "review_candidate_from_json",
+    "review_candidate_to_json",
+]
 
 
-ExtractCandidates = TypedDict('ExtractCandidates', {
-    'summary': ForwardRef('_skm_modules_learning_generated_documents.ActivitySummary'),
-    'project_id': ForwardRef('str'),
-    'run_id': NotRequired[ForwardRef('str')],
-    'task_id': NotRequired[ForwardRef('str')],
-    'attempt_id': NotRequired[ForwardRef('str')],
-})
+ExtractCandidates = TypedDict(
+    "ExtractCandidates",
+    {
+        "summary": ForwardRef("_skm_modules_learning_generated_documents.ActivitySummary"),
+        "project_id": ForwardRef("str"),
+        "run_id": NotRequired[ForwardRef("str")],
+        "task_id": NotRequired[ForwardRef("str")],
+        "attempt_id": NotRequired[ForwardRef("str")],
+    },
+)
 ExtractCandidates._JSON_MODE = True
 ExtractCandidates._FIELDS = (
     # schema field: "urn:planner:learning:command:extract-candidates:v1#/properties/summary"
-    ('summary', 'summary', ('ref', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummary')), True, None, False, ''),
+    (
+        "summary",
+        "summary",
+        ("ref", (), (), ("planner.modules.learning.generated.documents", "ActivitySummary")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:extract-candidates:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:extract-candidates:v1#/properties/run_id"
-    ('run_id', 'run_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("run_id", "run_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:extract-candidates:v1#/properties/task_id"
-    ('task_id', 'task_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("task_id", "task_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:extract-candidates:v1#/properties/attempt_id"
-    ('attempt_id', 'attempt_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("attempt_id", "attempt_id", ("uuid", (), (), ()), False, None, False, ""),
 )
-_SPEC_ExtractCandidates = ('record', (), (), ('planner.modules.learning.generated.commands', 'ExtractCandidates'))
+_SPEC_ExtractCandidates = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "ExtractCandidates"),
+)
 _JSON_MODE_ExtractCandidates = True
+
 
 def extract_candidates_from_json(data: Any) -> ExtractCandidates:
     return record_from_json(ExtractCandidates, data, json_mode=True)
 
+
 def extract_candidates_to_json(data: ExtractCandidates) -> Any:
     return record_from_json(ExtractCandidates, data, json_mode=True)
 
-PromoteCandidateDefsLessonApplicability = TypedDict('PromoteCandidateDefsLessonApplicability', {
-    'applies_to': NotRequired[ForwardRef('str | None')],
-    'validated_versions': NotRequired[ForwardRef('list[list[str]]')],
-    'review_after': NotRequired[ForwardRef('str | None')],
-})
+
+PromoteCandidateDefsLessonApplicability = TypedDict(
+    "PromoteCandidateDefsLessonApplicability",
+    {
+        "applies_to": NotRequired[ForwardRef("str | None")],
+        "validated_versions": NotRequired[ForwardRef("list[list[str]]")],
+        "review_after": NotRequired[ForwardRef("str | None")],
+    },
+)
 PromoteCandidateDefsLessonApplicability._JSON_MODE = True
 PromoteCandidateDefsLessonApplicability._FIELDS = (
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/LessonApplicability/properties/applies_to"
-    ('applies_to', 'applies_to', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "applies_to",
+        "applies_to",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/LessonApplicability/properties/validated_versions"
-    ('validated_versions', 'validated_versions', ('array', (('tuple', (('str', (), (), ()), ('str', (), (), ())), (), ()),), (), ()), False, None, False, ''),
+    (
+        "validated_versions",
+        "validated_versions",
+        ("array", (("tuple", (("str", (), (), ()), ("str", (), (), ())), (), ()),), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/LessonApplicability/properties/review_after"
-    ('review_after', 'review_after', ('union', (('datetime', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "review_after",
+        "review_after",
+        ("union", (("datetime", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_PromoteCandidateDefsLessonApplicability = ('record', (), (), ('planner.modules.learning.generated.commands', 'PromoteCandidateDefsLessonApplicability'))
+_SPEC_PromoteCandidateDefsLessonApplicability = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "PromoteCandidateDefsLessonApplicability"),
+)
 _JSON_MODE_PromoteCandidateDefsLessonApplicability = True
 
-def promote_candidate_defs_lesson_applicability_from_json(data: Any) -> PromoteCandidateDefsLessonApplicability:
+
+def promote_candidate_defs_lesson_applicability_from_json(
+    data: Any,
+) -> PromoteCandidateDefsLessonApplicability:
     return record_from_json(PromoteCandidateDefsLessonApplicability, data, json_mode=True)
+
 
 def promote_candidate_defs_lesson_applicability_to_json(data: PromoteCandidateDefsLessonApplicability) -> Any:
     return record_from_json(PromoteCandidateDefsLessonApplicability, data, json_mode=True)
 
-PromoteCandidate = TypedDict('PromoteCandidate', {
-    'workspace_id': ForwardRef('str'),
-    'candidate_id': ForwardRef('str'),
-    'expected_row_version': ForwardRef('int'),
-    'override_low_confidence': NotRequired[ForwardRef('bool')],
-    'override_reason': NotRequired[ForwardRef('str')],
-    'resolve_conflict': NotRequired[ForwardRef("Literal['supersede', 'keep_both']")],
-    'supersedes_lesson_id': NotRequired[ForwardRef('str')],
-    'applicability': NotRequired[ForwardRef('PromoteCandidateDefsLessonApplicability')],
-})
+
+PromoteCandidate = TypedDict(
+    "PromoteCandidate",
+    {
+        "workspace_id": ForwardRef("str"),
+        "candidate_id": ForwardRef("str"),
+        "expected_row_version": ForwardRef("int"),
+        "override_low_confidence": NotRequired[ForwardRef("bool")],
+        "override_reason": NotRequired[ForwardRef("str")],
+        "resolve_conflict": NotRequired[ForwardRef("Literal['supersede', 'keep_both']")],
+        "supersedes_lesson_id": NotRequired[ForwardRef("str")],
+        "applicability": NotRequired[ForwardRef("PromoteCandidateDefsLessonApplicability")],
+    },
+)
 PromoteCandidate._JSON_MODE = True
 PromoteCandidate._FIELDS = (
     # schema field: "urn:planner:learning:command:promote-candidate:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:promote-candidate:v1#/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:promote-candidate:v1#/properties/expected_row_version"
-    ('expected_row_version', 'expected_row_version', ('int', (), (), ()), True, None, False, ''),
+    ("expected_row_version", "expected_row_version", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:promote-candidate:v1#/properties/override_low_confidence"
-    ('override_low_confidence', 'override_low_confidence', ('bool', (), (), ()), False, False, True, ''),
+    ("override_low_confidence", "override_low_confidence", ("bool", (), (), ()), False, False, True, ""),
     # schema field: "urn:planner:learning:command:promote-candidate:v1#/properties/override_reason"
-    ('override_reason', 'override_reason', ('str', (), (), ()), False, None, False, ''),
+    ("override_reason", "override_reason", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:promote-candidate:v1#/properties/resolve_conflict"
-    ('resolve_conflict', 'resolve_conflict', ('literal', (), ('supersede', 'keep_both'), ()), False, None, False, ''),
+    (
+        "resolve_conflict",
+        "resolve_conflict",
+        ("literal", (), ("supersede", "keep_both"), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:promote-candidate:v1#/properties/supersedes_lesson_id"
-    ('supersedes_lesson_id', 'supersedes_lesson_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("supersedes_lesson_id", "supersedes_lesson_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:promote-candidate:v1#/properties/applicability"
-    ('applicability', 'applicability', ('ref', (), (), ('planner.modules.learning.generated.commands', 'PromoteCandidateDefsLessonApplicability')), False, None, False, ''),
+    (
+        "applicability",
+        "applicability",
+        (
+            "ref",
+            (),
+            (),
+            ("planner.modules.learning.generated.commands", "PromoteCandidateDefsLessonApplicability"),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_PromoteCandidate = ('record', (), (), ('planner.modules.learning.generated.commands', 'PromoteCandidate'))
+_SPEC_PromoteCandidate = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "PromoteCandidate"),
+)
 _JSON_MODE_PromoteCandidate = True
+
 
 def promote_candidate_from_json(data: Any) -> PromoteCandidate:
     return record_from_json(PromoteCandidate, data, json_mode=True)
 
+
 def promote_candidate_to_json(data: PromoteCandidate) -> Any:
     return record_from_json(PromoteCandidate, data, json_mode=True)
 
-RecomputeConfidence = TypedDict('RecomputeConfidence', {
-    'workspace_id': ForwardRef('str'),
-    'project_id': NotRequired[ForwardRef('str')],
-    'batch': NotRequired[ForwardRef('int')],
-})
+
+RecomputeConfidence = TypedDict(
+    "RecomputeConfidence",
+    {
+        "workspace_id": ForwardRef("str"),
+        "project_id": NotRequired[ForwardRef("str")],
+        "batch": NotRequired[ForwardRef("int")],
+    },
+)
 RecomputeConfidence._JSON_MODE = True
 RecomputeConfidence._FIELDS = (
     # schema field: "urn:planner:learning:command:recompute-confidence:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:recompute-confidence:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:recompute-confidence:v1#/properties/batch"
-    ('batch', 'batch', ('int', (), (), ()), False, 500, True, ''),
+    ("batch", "batch", ("int", (), (), ()), False, 500, True, ""),
 )
-_SPEC_RecomputeConfidence = ('record', (), (), ('planner.modules.learning.generated.commands', 'RecomputeConfidence'))
+_SPEC_RecomputeConfidence = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "RecomputeConfidence"),
+)
 _JSON_MODE_RecomputeConfidence = True
+
 
 def recompute_confidence_from_json(data: Any) -> RecomputeConfidence:
     return record_from_json(RecomputeConfidence, data, json_mode=True)
 
+
 def recompute_confidence_to_json(data: RecomputeConfidence) -> Any:
     return record_from_json(RecomputeConfidence, data, json_mode=True)
 
-RecordActivitySummaryAgentsItem = TypedDict('RecordActivitySummaryAgentsItem', {
-    'label': ForwardRef('str'),
-    'input_tokens': ForwardRef('int | None'),
-    'cache_read_tokens': ForwardRef('int | None'),
-    'messages': ForwardRef('int | None'),
-})
+
+RecordActivitySummaryAgentsItem = TypedDict(
+    "RecordActivitySummaryAgentsItem",
+    {
+        "label": ForwardRef("str"),
+        "input_tokens": ForwardRef("int | None"),
+        "cache_read_tokens": ForwardRef("int | None"),
+        "messages": ForwardRef("int | None"),
+    },
+)
 RecordActivitySummaryAgentsItem._JSON_MODE = True
 RecordActivitySummaryAgentsItem._FIELDS = (
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/agents/items/properties/label"
-    ('label', 'label', ('str', (), (), ()), True, None, False, ''),
+    ("label", "label", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/agents/items/properties/input_tokens"
-    ('input_tokens', 'input_tokens', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "input_tokens",
+        "input_tokens",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/agents/items/properties/cache_read_tokens"
-    ('cache_read_tokens', 'cache_read_tokens', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "cache_read_tokens",
+        "cache_read_tokens",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/agents/items/properties/messages"
-    ('messages', 'messages', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "messages",
+        "messages",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_RecordActivitySummaryAgentsItem = ('record', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryAgentsItem'))
+_SPEC_RecordActivitySummaryAgentsItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "RecordActivitySummaryAgentsItem"),
+)
 _JSON_MODE_RecordActivitySummaryAgentsItem = True
+
 
 def record_activity_summary_agents_item_from_json(data: Any) -> RecordActivitySummaryAgentsItem:
     return record_from_json(RecordActivitySummaryAgentsItem, data, json_mode=True)
 
+
 def record_activity_summary_agents_item_to_json(data: RecordActivitySummaryAgentsItem) -> Any:
     return record_from_json(RecordActivitySummaryAgentsItem, data, json_mode=True)
 
-RecordActivitySummaryChecksItem = TypedDict('RecordActivitySummaryChecksItem', {
-    'command': ForwardRef('str | None'),
-    'ok': ForwardRef('bool'),
-    'origin': ForwardRef("Literal['agent_shell', 'check_execution']"),
-    'check_key': NotRequired[ForwardRef('str | None')],
-})
+
+RecordActivitySummaryChecksItem = TypedDict(
+    "RecordActivitySummaryChecksItem",
+    {
+        "command": ForwardRef("str | None"),
+        "ok": ForwardRef("bool"),
+        "origin": ForwardRef("Literal['agent_shell', 'check_execution']"),
+        "check_key": NotRequired[ForwardRef("str | None")],
+    },
+)
 RecordActivitySummaryChecksItem._JSON_MODE = True
 RecordActivitySummaryChecksItem._FIELDS = (
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/checks/items/properties/command"
-    ('command', 'command', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "command",
+        "command",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/checks/items/properties/ok"
-    ('ok', 'ok', ('bool', (), (), ()), True, None, False, ''),
+    ("ok", "ok", ("bool", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/checks/items/properties/origin"
-    ('origin', 'origin', ('literal', (), ('agent_shell', 'check_execution'), ()), True, None, False, ''),
+    ("origin", "origin", ("literal", (), ("agent_shell", "check_execution"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/checks/items/properties/check_key"
-    ('check_key', 'check_key', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "check_key",
+        "check_key",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_RecordActivitySummaryChecksItem = ('record', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryChecksItem'))
+_SPEC_RecordActivitySummaryChecksItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "RecordActivitySummaryChecksItem"),
+)
 _JSON_MODE_RecordActivitySummaryChecksItem = True
+
 
 def record_activity_summary_checks_item_from_json(data: Any) -> RecordActivitySummaryChecksItem:
     return record_from_json(RecordActivitySummaryChecksItem, data, json_mode=True)
 
+
 def record_activity_summary_checks_item_to_json(data: RecordActivitySummaryChecksItem) -> Any:
     return record_from_json(RecordActivitySummaryChecksItem, data, json_mode=True)
 
-RecordActivitySummaryErrorLoopsItem = TypedDict('RecordActivitySummaryErrorLoopsItem', {
-    'tool': ForwardRef('str'),
-    'length': ForwardRef('int'),
-    'snippet': NotRequired[ForwardRef('str')],
-})
+
+RecordActivitySummaryErrorLoopsItem = TypedDict(
+    "RecordActivitySummaryErrorLoopsItem",
+    {
+        "tool": ForwardRef("str"),
+        "length": ForwardRef("int"),
+        "snippet": NotRequired[ForwardRef("str")],
+    },
+)
 RecordActivitySummaryErrorLoopsItem._JSON_MODE = True
 RecordActivitySummaryErrorLoopsItem._FIELDS = (
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/error_loops/items/properties/tool"
-    ('tool', 'tool', ('str', (), (), ()), True, None, False, ''),
+    ("tool", "tool", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/error_loops/items/properties/length"
-    ('length', 'length', ('int', (), (), ()), True, None, False, ''),
+    ("length", "length", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/error_loops/items/properties/snippet"
-    ('snippet', 'snippet', ('str', (), (), ()), False, None, False, ''),
+    ("snippet", "snippet", ("str", (), (), ()), False, None, False, ""),
 )
-_SPEC_RecordActivitySummaryErrorLoopsItem = ('record', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryErrorLoopsItem'))
+_SPEC_RecordActivitySummaryErrorLoopsItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "RecordActivitySummaryErrorLoopsItem"),
+)
 _JSON_MODE_RecordActivitySummaryErrorLoopsItem = True
+
 
 def record_activity_summary_error_loops_item_from_json(data: Any) -> RecordActivitySummaryErrorLoopsItem:
     return record_from_json(RecordActivitySummaryErrorLoopsItem, data, json_mode=True)
 
+
 def record_activity_summary_error_loops_item_to_json(data: RecordActivitySummaryErrorLoopsItem) -> Any:
     return record_from_json(RecordActivitySummaryErrorLoopsItem, data, json_mode=True)
 
-RecordActivitySummaryExposedLessonRefsItem = TypedDict('RecordActivitySummaryExposedLessonRefsItem', {
-    'id': ForwardRef('str'),
-    'version': ForwardRef('str'),
-    'content_digest': ForwardRef('str'),
-})
+
+RecordActivitySummaryExposedLessonRefsItem = TypedDict(
+    "RecordActivitySummaryExposedLessonRefsItem",
+    {
+        "id": ForwardRef("str"),
+        "version": ForwardRef("str"),
+        "content_digest": ForwardRef("str"),
+    },
+)
 RecordActivitySummaryExposedLessonRefsItem._JSON_MODE = True
 RecordActivitySummaryExposedLessonRefsItem._FIELDS = (
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/exposed_lesson_refs/items/properties/id"
-    ('id', 'id', ('uuid', (), (), ()), True, None, False, ''),
+    ("id", "id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/exposed_lesson_refs/items/properties/version"
-    ('version', 'version', ('str', (), (), ()), True, None, False, ''),
+    ("version", "version", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/exposed_lesson_refs/items/properties/content_digest"
-    ('content_digest', 'content_digest', ('str', (), (), ()), True, None, False, ''),
+    ("content_digest", "content_digest", ("str", (), (), ()), True, None, False, ""),
 )
-_SPEC_RecordActivitySummaryExposedLessonRefsItem = ('record', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryExposedLessonRefsItem'))
+_SPEC_RecordActivitySummaryExposedLessonRefsItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "RecordActivitySummaryExposedLessonRefsItem"),
+)
 _JSON_MODE_RecordActivitySummaryExposedLessonRefsItem = True
 
-def record_activity_summary_exposed_lesson_refs_item_from_json(data: Any) -> RecordActivitySummaryExposedLessonRefsItem:
+
+def record_activity_summary_exposed_lesson_refs_item_from_json(
+    data: Any,
+) -> RecordActivitySummaryExposedLessonRefsItem:
     return record_from_json(RecordActivitySummaryExposedLessonRefsItem, data, json_mode=True)
 
-def record_activity_summary_exposed_lesson_refs_item_to_json(data: RecordActivitySummaryExposedLessonRefsItem) -> Any:
+
+def record_activity_summary_exposed_lesson_refs_item_to_json(
+    data: RecordActivitySummaryExposedLessonRefsItem,
+) -> Any:
     return record_from_json(RecordActivitySummaryExposedLessonRefsItem, data, json_mode=True)
 
-RecordActivitySummaryTopRereadsItem = TypedDict('RecordActivitySummaryTopRereadsItem', {
-    'path': ForwardRef('str'),
-    'count': ForwardRef('int'),
-})
+
+RecordActivitySummaryTopRereadsItem = TypedDict(
+    "RecordActivitySummaryTopRereadsItem",
+    {
+        "path": ForwardRef("str"),
+        "count": ForwardRef("int"),
+    },
+)
 RecordActivitySummaryTopRereadsItem._JSON_MODE = True
 RecordActivitySummaryTopRereadsItem._FIELDS = (
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/top_rereads/items/properties/path"
-    ('path', 'path', ('str', (), (), ()), True, None, False, ''),
+    ("path", "path", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/top_rereads/items/properties/count"
-    ('count', 'count', ('int', (), (), ()), True, None, False, ''),
+    ("count", "count", ("int", (), (), ()), True, None, False, ""),
 )
-_SPEC_RecordActivitySummaryTopRereadsItem = ('record', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryTopRereadsItem'))
+_SPEC_RecordActivitySummaryTopRereadsItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "RecordActivitySummaryTopRereadsItem"),
+)
 _JSON_MODE_RecordActivitySummaryTopRereadsItem = True
+
 
 def record_activity_summary_top_rereads_item_from_json(data: Any) -> RecordActivitySummaryTopRereadsItem:
     return record_from_json(RecordActivitySummaryTopRereadsItem, data, json_mode=True)
 
+
 def record_activity_summary_top_rereads_item_to_json(data: RecordActivitySummaryTopRereadsItem) -> Any:
     return record_from_json(RecordActivitySummaryTopRereadsItem, data, json_mode=True)
 
-RecordActivitySummaryWorkflowRelaunchesItem = TypedDict('RecordActivitySummaryWorkflowRelaunchesItem', {
-    'name': ForwardRef('str'),
-    'count': ForwardRef('int'),
-    'statuses': ForwardRef('dict[str, int]'),
-})
+
+RecordActivitySummaryWorkflowRelaunchesItem = TypedDict(
+    "RecordActivitySummaryWorkflowRelaunchesItem",
+    {
+        "name": ForwardRef("str"),
+        "count": ForwardRef("int"),
+        "statuses": ForwardRef("dict[str, int]"),
+    },
+)
 RecordActivitySummaryWorkflowRelaunchesItem._JSON_MODE = True
 RecordActivitySummaryWorkflowRelaunchesItem._FIELDS = (
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/workflow_relaunches/items/properties/name"
-    ('name', 'name', ('str', (), (), ()), True, None, False, ''),
+    ("name", "name", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/workflow_relaunches/items/properties/count"
-    ('count', 'count', ('int', (), (), ()), True, None, False, ''),
+    ("count", "count", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/workflow_relaunches/items/properties/statuses"
-    ('statuses', 'statuses', ('map', (('int', (), (), ()),), (), ()), True, None, False, ''),
+    ("statuses", "statuses", ("map", (("int", (), (), ()),), (), ()), True, None, False, ""),
 )
-_SPEC_RecordActivitySummaryWorkflowRelaunchesItem = ('record', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryWorkflowRelaunchesItem'))
+_SPEC_RecordActivitySummaryWorkflowRelaunchesItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "RecordActivitySummaryWorkflowRelaunchesItem"),
+)
 _JSON_MODE_RecordActivitySummaryWorkflowRelaunchesItem = True
 
-def record_activity_summary_workflow_relaunches_item_from_json(data: Any) -> RecordActivitySummaryWorkflowRelaunchesItem:
+
+def record_activity_summary_workflow_relaunches_item_from_json(
+    data: Any,
+) -> RecordActivitySummaryWorkflowRelaunchesItem:
     return record_from_json(RecordActivitySummaryWorkflowRelaunchesItem, data, json_mode=True)
 
-def record_activity_summary_workflow_relaunches_item_to_json(data: RecordActivitySummaryWorkflowRelaunchesItem) -> Any:
+
+def record_activity_summary_workflow_relaunches_item_to_json(
+    data: RecordActivitySummaryWorkflowRelaunchesItem,
+) -> Any:
     return record_from_json(RecordActivitySummaryWorkflowRelaunchesItem, data, json_mode=True)
 
-RecordActivitySummary = TypedDict('RecordActivitySummary', {
-    'schema': ForwardRef("Literal['urn:planner:learning:activity-summary:v1']"),
-    'source_kind': ForwardRef("Literal['attempt', 'client_session']"),
-    'source_key': ForwardRef('str'),
-    'outcome': ForwardRef("Literal['success', 'failure', 'unknown']"),
-    'observed_at': ForwardRef('str'),
-    'tools_total': NotRequired[ForwardRef('int | None')],
-    'reads_total': NotRequired[ForwardRef('int | None')],
-    'reads_unique': NotRequired[ForwardRef('int | None')],
-    'retrieval_calls': NotRequired[ForwardRef('int | None')],
-    'retrieval_result_chars': NotRequired[ForwardRef('int | None')],
-    'retrieval_repeated_queries': NotRequired[ForwardRef('int | None')],
-    'usage_input': NotRequired[ForwardRef('int | None')],
-    'usage_cache_read': NotRequired[ForwardRef('int | None')],
-    'usage_cache_write': NotRequired[ForwardRef('int | None')],
-    'protected_writes': NotRequired[ForwardRef('list[str]')],
-    'workarounds': NotRequired[ForwardRef('list[str]')],
-    'workflow_relaunches': NotRequired[ForwardRef('list[RecordActivitySummaryWorkflowRelaunchesItem]')],
-    'top_rereads': NotRequired[ForwardRef('list[RecordActivitySummaryTopRereadsItem]')],
-    'error_loops': NotRequired[ForwardRef('list[RecordActivitySummaryErrorLoopsItem]')],
-    'files_changed': NotRequired[ForwardRef('list[str]')],
-    'checks': NotRequired[ForwardRef('list[RecordActivitySummaryChecksItem]')],
-    'cache_hit': NotRequired[ForwardRef('float | None')],
-    'agents': NotRequired[ForwardRef('list[RecordActivitySummaryAgentsItem]')],
-    'context_window_tokens': NotRequired[ForwardRef('int | None')],
-    'adapter_id': NotRequired[ForwardRef('str')],
-    'adapter_version': NotRequired[ForwardRef('str')],
-    'parser_version': NotRequired[ForwardRef('str')],
-    'source_format': NotRequired[ForwardRef('str')],
-    'metric_coverage': NotRequired[ForwardRef("dict[str, Literal['complete', 'partial', 'unknown']]")],
-    'task_outcome': NotRequired[ForwardRef("Literal['success', 'failure', 'unknown', None]")],
-    'exposure_coverage': NotRequired[ForwardRef("Literal['complete', 'unknown']")],
-    'exposed_lesson_refs': NotRequired[ForwardRef('list[RecordActivitySummaryExposedLessonRefsItem]')],
-})
+
+RecordActivitySummary = TypedDict(
+    "RecordActivitySummary",
+    {
+        "schema": ForwardRef("Literal['urn:planner:learning:activity-summary:v1']"),
+        "source_kind": ForwardRef("Literal['attempt', 'client_session']"),
+        "source_key": ForwardRef("str"),
+        "outcome": ForwardRef("Literal['success', 'failure', 'unknown']"),
+        "observed_at": ForwardRef("str"),
+        "tools_total": NotRequired[ForwardRef("int | None")],
+        "reads_total": NotRequired[ForwardRef("int | None")],
+        "reads_unique": NotRequired[ForwardRef("int | None")],
+        "retrieval_calls": NotRequired[ForwardRef("int | None")],
+        "retrieval_result_chars": NotRequired[ForwardRef("int | None")],
+        "retrieval_repeated_queries": NotRequired[ForwardRef("int | None")],
+        "usage_input": NotRequired[ForwardRef("int | None")],
+        "usage_cache_read": NotRequired[ForwardRef("int | None")],
+        "usage_cache_write": NotRequired[ForwardRef("int | None")],
+        "protected_writes": NotRequired[ForwardRef("list[str]")],
+        "workarounds": NotRequired[ForwardRef("list[str]")],
+        "workflow_relaunches": NotRequired[ForwardRef("list[RecordActivitySummaryWorkflowRelaunchesItem]")],
+        "top_rereads": NotRequired[ForwardRef("list[RecordActivitySummaryTopRereadsItem]")],
+        "error_loops": NotRequired[ForwardRef("list[RecordActivitySummaryErrorLoopsItem]")],
+        "files_changed": NotRequired[ForwardRef("list[str]")],
+        "checks": NotRequired[ForwardRef("list[RecordActivitySummaryChecksItem]")],
+        "cache_hit": NotRequired[ForwardRef("float | None")],
+        "agents": NotRequired[ForwardRef("list[RecordActivitySummaryAgentsItem]")],
+        "context_window_tokens": NotRequired[ForwardRef("int | None")],
+        "adapter_id": NotRequired[ForwardRef("str")],
+        "adapter_version": NotRequired[ForwardRef("str")],
+        "parser_version": NotRequired[ForwardRef("str")],
+        "source_format": NotRequired[ForwardRef("str")],
+        "metric_coverage": NotRequired[ForwardRef("dict[str, Literal['complete', 'partial', 'unknown']]")],
+        "task_outcome": NotRequired[ForwardRef("Literal['success', 'failure', 'unknown', None]")],
+        "exposure_coverage": NotRequired[ForwardRef("Literal['complete', 'unknown']")],
+        "exposed_lesson_refs": NotRequired[ForwardRef("list[RecordActivitySummaryExposedLessonRefsItem]")],
+    },
+)
 RecordActivitySummary._JSON_MODE = True
 RecordActivitySummary._FIELDS = (
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/schema"
-    ('schema', 'schema', ('literal', (), ('urn:planner:learning:activity-summary:v1',), ()), True, None, False, ''),
+    (
+        "schema",
+        "schema",
+        ("literal", (), ("urn:planner:learning:activity-summary:v1",), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/source_kind"
-    ('source_kind', 'source_kind', ('literal', (), ('attempt', 'client_session'), ()), True, None, False, ''),
+    ("source_kind", "source_kind", ("literal", (), ("attempt", "client_session"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/source_key"
-    ('source_key', 'source_key', ('str', (), (), ()), True, None, False, ''),
+    ("source_key", "source_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/outcome"
-    ('outcome', 'outcome', ('literal', (), ('success', 'failure', 'unknown'), ()), True, None, False, ''),
+    ("outcome", "outcome", ("literal", (), ("success", "failure", "unknown"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/observed_at"
-    ('observed_at', 'observed_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("observed_at", "observed_at", ("datetime", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/tools_total"
-    ('tools_total', 'tools_total', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "tools_total",
+        "tools_total",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/reads_total"
-    ('reads_total', 'reads_total', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "reads_total",
+        "reads_total",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/reads_unique"
-    ('reads_unique', 'reads_unique', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "reads_unique",
+        "reads_unique",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/retrieval_calls"
-    ('retrieval_calls', 'retrieval_calls', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "retrieval_calls",
+        "retrieval_calls",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/retrieval_result_chars"
-    ('retrieval_result_chars', 'retrieval_result_chars', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "retrieval_result_chars",
+        "retrieval_result_chars",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/retrieval_repeated_queries"
-    ('retrieval_repeated_queries', 'retrieval_repeated_queries', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "retrieval_repeated_queries",
+        "retrieval_repeated_queries",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/usage_input"
-    ('usage_input', 'usage_input', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "usage_input",
+        "usage_input",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/usage_cache_read"
-    ('usage_cache_read', 'usage_cache_read', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "usage_cache_read",
+        "usage_cache_read",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/usage_cache_write"
-    ('usage_cache_write', 'usage_cache_write', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "usage_cache_write",
+        "usage_cache_write",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/protected_writes"
-    ('protected_writes', 'protected_writes', ('array', (('str', (), (), ()),), (), ()), False, None, False, ''),
+    (
+        "protected_writes",
+        "protected_writes",
+        ("array", (("str", (), (), ()),), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/workarounds"
-    ('workarounds', 'workarounds', ('array', (('str', (), (), ()),), (), ()), False, None, False, ''),
+    ("workarounds", "workarounds", ("array", (("str", (), (), ()),), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/workflow_relaunches"
-    ('workflow_relaunches', 'workflow_relaunches', ('array', (('ref', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryWorkflowRelaunchesItem')),), (), ()), False, None, False, ''),
+    (
+        "workflow_relaunches",
+        "workflow_relaunches",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    (
+                        "planner.modules.learning.generated.commands",
+                        "RecordActivitySummaryWorkflowRelaunchesItem",
+                    ),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/top_rereads"
-    ('top_rereads', 'top_rereads', ('array', (('ref', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryTopRereadsItem')),), (), ()), False, None, False, ''),
+    (
+        "top_rereads",
+        "top_rereads",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.commands", "RecordActivitySummaryTopRereadsItem"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/error_loops"
-    ('error_loops', 'error_loops', ('array', (('ref', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryErrorLoopsItem')),), (), ()), False, None, False, ''),
+    (
+        "error_loops",
+        "error_loops",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.commands", "RecordActivitySummaryErrorLoopsItem"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/files_changed"
-    ('files_changed', 'files_changed', ('array', (('str', (), (), ()),), (), ()), False, None, False, ''),
+    ("files_changed", "files_changed", ("array", (("str", (), (), ()),), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/checks"
-    ('checks', 'checks', ('array', (('ref', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryChecksItem')),), (), ()), False, None, False, ''),
+    (
+        "checks",
+        "checks",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.commands", "RecordActivitySummaryChecksItem"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/cache_hit"
-    ('cache_hit', 'cache_hit', ('union', (('float', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "cache_hit",
+        "cache_hit",
+        ("union", (("float", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/agents"
-    ('agents', 'agents', ('array', (('ref', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryAgentsItem')),), (), ()), False, None, False, ''),
+    (
+        "agents",
+        "agents",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.commands", "RecordActivitySummaryAgentsItem"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/context_window_tokens"
-    ('context_window_tokens', 'context_window_tokens', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "context_window_tokens",
+        "context_window_tokens",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/adapter_id"
-    ('adapter_id', 'adapter_id', ('str', (), (), ()), False, None, False, ''),
+    ("adapter_id", "adapter_id", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/adapter_version"
-    ('adapter_version', 'adapter_version', ('str', (), (), ()), False, None, False, ''),
+    ("adapter_version", "adapter_version", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/parser_version"
-    ('parser_version', 'parser_version', ('str', (), (), ()), False, None, False, ''),
+    ("parser_version", "parser_version", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/source_format"
-    ('source_format', 'source_format', ('str', (), (), ()), False, None, False, ''),
+    ("source_format", "source_format", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/metric_coverage"
-    ('metric_coverage', 'metric_coverage', ('map', (('literal', (), ('complete', 'partial', 'unknown'), ()),), (), ()), False, None, False, ''),
+    (
+        "metric_coverage",
+        "metric_coverage",
+        ("map", (("literal", (), ("complete", "partial", "unknown"), ()),), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/task_outcome"
-    ('task_outcome', 'task_outcome', ('literal', (), ('success', 'failure', 'unknown', None), ()), False, None, False, ''),
+    (
+        "task_outcome",
+        "task_outcome",
+        ("literal", (), ("success", "failure", "unknown", None), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/exposure_coverage"
-    ('exposure_coverage', 'exposure_coverage', ('literal', (), ('complete', 'unknown'), ()), False, 'unknown', True, ''),
+    (
+        "exposure_coverage",
+        "exposure_coverage",
+        ("literal", (), ("complete", "unknown"), ()),
+        False,
+        "unknown",
+        True,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary/properties/exposed_lesson_refs"
-    ('exposed_lesson_refs', 'exposed_lesson_refs', ('array', (('ref', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummaryExposedLessonRefsItem')),), (), ()), False, None, False, ''),
+    (
+        "exposed_lesson_refs",
+        "exposed_lesson_refs",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    (
+                        "planner.modules.learning.generated.commands",
+                        "RecordActivitySummaryExposedLessonRefsItem",
+                    ),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_RecordActivitySummary = ('record', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummary'))
+_SPEC_RecordActivitySummary = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.commands", "RecordActivitySummary"),
+)
 _JSON_MODE_RecordActivitySummary = True
+
 
 def record_activity_summary_from_json(data: Any) -> RecordActivitySummary:
     return record_from_json(RecordActivitySummary, data, json_mode=True)
 
+
 def record_activity_summary_to_json(data: RecordActivitySummary) -> Any:
     return record_from_json(RecordActivitySummary, data, json_mode=True)
 
-RecordActivity = TypedDict('RecordActivity', {
-    'project_id': ForwardRef('str'),
-    'summary': ForwardRef('RecordActivitySummary'),
-})
+
+RecordActivity = TypedDict(
+    "RecordActivity",
+    {
+        "project_id": ForwardRef("str"),
+        "summary": ForwardRef("RecordActivitySummary"),
+    },
+)
 RecordActivity._JSON_MODE = True
 RecordActivity._FIELDS = (
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:record-activity:v1#/properties/summary"
-    ('summary', 'summary', ('ref', (), (), ('planner.modules.learning.generated.commands', 'RecordActivitySummary')), True, None, False, ''),
+    (
+        "summary",
+        "summary",
+        ("ref", (), (), ("planner.modules.learning.generated.commands", "RecordActivitySummary")),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_RecordActivity = ('record', (), (), ('planner.modules.learning.generated.commands', 'RecordActivity'))
+_SPEC_RecordActivity = ("record", (), (), ("planner.modules.learning.generated.commands", "RecordActivity"))
 _JSON_MODE_RecordActivity = True
+
 
 def record_activity_from_json(data: Any) -> RecordActivity:
     return record_from_json(RecordActivity, data, json_mode=True)
 
+
 def record_activity_to_json(data: RecordActivity) -> Any:
     return record_from_json(RecordActivity, data, json_mode=True)
 
-ReviewCandidate = TypedDict('ReviewCandidate', {
-    'workspace_id': ForwardRef('str'),
-    'candidate_id': ForwardRef('str'),
-    'verdict': ForwardRef("Literal['approve', 'reject', 'edit', 'comment']"),
-    'expected_row_version': ForwardRef('int'),
-    'note': NotRequired[ForwardRef('str')],
-    'edited_trigger': NotRequired[ForwardRef('str')],
-    'edited_action': NotRequired[ForwardRef('str')],
-    'edited_kind': NotRequired[ForwardRef("Literal['heuristic', 'procedure', 'gotcha']")],
-    'proposal_id': NotRequired[ForwardRef('str')],
-})
+
+ReviewCandidate = TypedDict(
+    "ReviewCandidate",
+    {
+        "workspace_id": ForwardRef("str"),
+        "candidate_id": ForwardRef("str"),
+        "verdict": ForwardRef("Literal['approve', 'reject', 'edit', 'comment']"),
+        "expected_row_version": ForwardRef("int"),
+        "note": NotRequired[ForwardRef("str")],
+        "edited_trigger": NotRequired[ForwardRef("str")],
+        "edited_action": NotRequired[ForwardRef("str")],
+        "edited_kind": NotRequired[ForwardRef("Literal['heuristic', 'procedure', 'gotcha']")],
+        "proposal_id": NotRequired[ForwardRef("str")],
+    },
+)
 ReviewCandidate._JSON_MODE = True
 ReviewCandidate._FIELDS = (
     # schema field: "urn:planner:learning:command:review-candidate:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:review-candidate:v1#/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:review-candidate:v1#/properties/verdict"
-    ('verdict', 'verdict', ('literal', (), ('approve', 'reject', 'edit', 'comment'), ()), True, None, False, ''),
+    (
+        "verdict",
+        "verdict",
+        ("literal", (), ("approve", "reject", "edit", "comment"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:review-candidate:v1#/properties/expected_row_version"
-    ('expected_row_version', 'expected_row_version', ('int', (), (), ()), True, None, False, ''),
+    ("expected_row_version", "expected_row_version", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:command:review-candidate:v1#/properties/note"
-    ('note', 'note', ('str', (), (), ()), False, None, False, ''),
+    ("note", "note", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:review-candidate:v1#/properties/edited_trigger"
-    ('edited_trigger', 'edited_trigger', ('str', (), (), ()), False, None, False, ''),
+    ("edited_trigger", "edited_trigger", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:review-candidate:v1#/properties/edited_action"
-    ('edited_action', 'edited_action', ('str', (), (), ()), False, None, False, ''),
+    ("edited_action", "edited_action", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:command:review-candidate:v1#/properties/edited_kind"
-    ('edited_kind', 'edited_kind', ('literal', (), ('heuristic', 'procedure', 'gotcha'), ()), False, None, False, ''),
+    (
+        "edited_kind",
+        "edited_kind",
+        ("literal", (), ("heuristic", "procedure", "gotcha"), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:command:review-candidate:v1#/properties/proposal_id"
-    ('proposal_id', 'proposal_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("proposal_id", "proposal_id", ("uuid", (), (), ()), False, None, False, ""),
 )
-_SPEC_ReviewCandidate = ('record', (), (), ('planner.modules.learning.generated.commands', 'ReviewCandidate'))
+_SPEC_ReviewCandidate = ("record", (), (), ("planner.modules.learning.generated.commands", "ReviewCandidate"))
 _JSON_MODE_ReviewCandidate = True
+
 
 def review_candidate_from_json(data: Any) -> ReviewCandidate:
     return record_from_json(ReviewCandidate, data, json_mode=True)
+
 
 def review_candidate_to_json(data: ReviewCandidate) -> Any:
     return record_from_json(ReviewCandidate, data, json_mode=True)

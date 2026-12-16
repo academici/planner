@@ -25,7 +25,18 @@ import pytest
 from planner.bootstrap import App, build_app, build_memory_app
 from planner.entrypoints.api import create_app
 from planner.kernel.actor import PrincipalKind
-from planner.kernel.ids import PlanId, PrincipalId, ProjectId, RevisionId, RunId, ScopeId, TaskId, WorkspaceId
+from planner.kernel.ids import (
+    EntityId,
+    PlanId,
+    PrincipalId,
+    ProjectId,
+    RevisionId,
+    RunId,
+    ScopeId,
+    TaskId,
+    WorkspaceId,
+)
+from planner.kernel.json_types import JsonObject
 from planner.kernel.ports_uow import RequestMeta, Surface
 from planner.kernel.scopes import ScopeKind, ScopeRegistry
 from planner.modules.access.domain.membership import Membership
@@ -48,6 +59,11 @@ from planner.modules.execution.domain.models import (
 )
 from planner.modules.execution.ports import RunRepository, RunTaskRepository
 from planner.modules.execution.public import ReviewVerdict, record_review_verdict
+from planner.modules.planning.domain.canonical import normalize_document, specification_digest
+from planner.modules.planning.domain.plan import Plan, PlanLifecycle, PlanPurpose, record_publication
+from planner.modules.planning.domain.revision import RevisionOrigin, new_revision_meta
+from planner.modules.planning.domain.specification import SPECIFICATION_URN, from_document
+from planner.modules.planning.ports import PlanRepository, RevisionRecord, RevisionRepository
 from planner.modules.workspace.domain.project import Project, ProjectState
 from planner.modules.workspace.domain.slug import Slug
 from planner.modules.workspace.domain.workspace import Workspace, WorkspaceState
@@ -497,9 +513,102 @@ def _open_e2e_app(clock: _FixedClock, entropy: _StaticEntropy) -> App:
             assert int(row[0]) >= 160000, f"PostgreSQL 16+ required, got {row}"
         return build_app(
             backend="postgres",
-            settings_overrides={"storage.backend": "postgres", "storage.postgres.dsn": dsn},
+            settings_overrides={
+                "storage.backend": "postgres",
+                "storage.postgres.dsn": dsn,
+                "auth.token_pepper": _PEPPER,
+            },
         )
     return build_memory_app(clock=clock, entropy=entropy, pepper=_PEPPER)
+
+
+def _seed_hooks_plan(
+    uow: Any,
+    *,
+    is_pg: bool,
+    plan_id: PlanId,
+    revision_id: RevisionId,
+    phase_id: EntityId,
+    item_id: EntityId,
+    ws_id: WorkspaceId,
+    proj_id: ProjectId,
+    owner_id: PrincipalId,
+    now: datetime,
+) -> None:
+    plan = Plan(
+        id=plan_id,
+        workspace_id=ws_id,
+        project_id=proj_id,
+        alias="HK1",
+        purpose=PlanPurpose.STANDARD,
+        title="Hooks Plan",
+        lifecycle=PlanLifecycle.ACTIVE,
+        current_revision_id=None if is_pg else revision_id,
+        next_revision_no=1 if is_pg else 2,
+        row_version=1 if is_pg else 2,
+        created_by=owner_id,
+        created_at=now,
+        updated_at=now,
+        archived_at=None,
+    )
+    plan_repo = uow.repo(PlanRepository)
+    plan_repo.add(plan)
+    if not is_pg:
+        return
+    raw_doc: JsonObject = {
+        "schema": SPECIFICATION_URN,
+        "title": "Hooks Plan",
+        "goal": "Project hooks E2E",
+        "phases": [
+            {
+                "id": str(phase_id),
+                "key": "P1",
+                "title": "Phase 1",
+                "goal": "Hooks phase",
+                "design_state": "detailed",
+            }
+        ],
+        "items": [
+            {
+                "id": str(item_id),
+                "key": "P1.1",
+                "phase": "P1",
+                "title": "Hook item",
+                "summary": "Hook item",
+                "why": "E2E test",
+                "work_kind": "code",
+                "deliverables": ["Hook check"],
+                "review": {
+                    "mode": "required",
+                    "profile": "reviewer",
+                    "independence": "separate_session",
+                },
+            }
+        ],
+    }
+    norm_doc = normalize_document(raw_doc)
+    spec, _findings = from_document(norm_doc)
+    rev_meta = new_revision_meta(
+        revision_id,
+        plan,
+        content_digest=specification_digest(norm_doc),
+        origin=RevisionOrigin.DRAFT,
+        restored_from=None,
+        change_reason="seed hooks plan",
+        actor=owner_id,
+        now=now,
+    )
+    uow.repo(RevisionRepository).add(
+        RevisionRecord(
+            meta=rev_meta,
+            spec=spec,
+            document=norm_doc,
+            new_identities=(),
+            pins=(),
+            plan_relation_targets=(),
+        )
+    )
+    plan_repo.save(record_publication(plan, revision_id, "Hooks Plan", now), expected_version=1)
 
 
 def test_planner_http_project_hooks_plan_guard_review_gate_and_session_context() -> None:
@@ -510,11 +619,16 @@ def test_planner_http_project_hooks_plan_guard_review_gate_and_session_context()
     try:
         now = app.clock.now()
         owner_id = PrincipalId(app.ids.new_id())
+        tag = owner_id.hex[-8:]
         ws_id = WorkspaceId(app.ids.new_id())
         proj_id = ProjectId(app.ids.new_id())
+        plan_id = PlanId(app.ids.new_id())
+        revision_id = RevisionId(app.ids.new_id())
+        phase_id = EntityId(app.ids.new_id())
+        item_id = EntityId(app.ids.new_id())
         run_id = RunId(app.ids.new_id())
         task_id = TaskId(app.ids.new_id())
-        secret = generate_secret(entropy.bytes)
+        secret = generate_secret(os.urandom)
         owner_token = str(secret)
         tree_digest = "sha256:" + "d" * 64
 
@@ -525,11 +639,12 @@ def test_planner_http_project_hooks_plan_guard_review_gate_and_session_context()
                 ScopeId(ws_id), ScopeKind.WORKSPACE, parent=ScopeId(app.instance_id), workspace_id=ws_id
             )
             scopes.create(ScopeId(proj_id), ScopeKind.PROJECT, parent=ScopeId(ws_id), workspace_id=ws_id)
-            scopes.create(ScopeId(run_id), ScopeKind.RUN, parent=ScopeId(proj_id), workspace_id=ws_id)
+            scopes.create(ScopeId(plan_id), ScopeKind.PLAN, parent=ScopeId(proj_id), workspace_id=ws_id)
+            scopes.create(ScopeId(run_id), ScopeKind.RUN, parent=ScopeId(plan_id), workspace_id=ws_id)
             uow.repo(WorkspaceRepository).add(
                 Workspace(
                     id=ws_id,
-                    slug=Slug("hooks-ws"),
+                    slug=Slug(f"hooks-ws-{tag}"),
                     title="Hooks Workspace",
                     state=WorkspaceState.ACTIVE,
                     row_version=1,
@@ -540,7 +655,7 @@ def test_planner_http_project_hooks_plan_guard_review_gate_and_session_context()
                 Project(
                     id=proj_id,
                     workspace_id=ws_id,
-                    slug=Slug("hooks-proj"),
+                    slug=Slug(f"hooks-proj-{tag}"),
                     title="Hooks Project",
                     description="Project hooks E2E",
                     state=ProjectState.ACTIVE,
@@ -589,6 +704,18 @@ def test_planner_http_project_hooks_plan_guard_review_gate_and_session_context()
                     superseded_by=None,
                 )
             )
+            _seed_hooks_plan(
+                uow,
+                is_pg=app.backend is None,
+                plan_id=plan_id,
+                revision_id=revision_id,
+                phase_id=phase_id,
+                item_id=item_id,
+                ws_id=ws_id,
+                proj_id=proj_id,
+                owner_id=owner_id,
+                now=now,
+            )
             uow.repo(RunRepository).add(
                 Run(
                     id=run_id,
@@ -597,8 +724,8 @@ def test_planner_http_project_hooks_plan_guard_review_gate_and_session_context()
                     scope_id=ScopeId(run_id),
                     kind=RunKind.PLAN,
                     status=RunStatus.RUNNING,
-                    plan_id=PlanId(app.ids.new_id()),
-                    revision_id=RevisionId(app.ids.new_id()),
+                    plan_id=plan_id,
+                    revision_id=revision_id,
                     spec_id="hooks-spec",
                     spec_digest="sha256:" + "a" * 64,
                     created_by=owner_id,
@@ -612,10 +739,10 @@ def test_planner_http_project_hooks_plan_guard_review_gate_and_session_context()
                         id=task_id,
                         run_id=run_id,
                         workspace_id=ws_id,
-                        plan_id=None,
-                        revision_id=None,
-                        spec_entity_id=None,
-                        spec_entity_kind=None,
+                        plan_id=plan_id,
+                        revision_id=revision_id,
+                        spec_entity_id=item_id,
+                        spec_entity_kind="item",
                         display_key="P1.1",
                         position=0,
                         kind=TaskKind.ITEM,

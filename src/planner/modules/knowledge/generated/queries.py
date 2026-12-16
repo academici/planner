@@ -10,300 +10,540 @@ from typing import Any, ForwardRef, NotRequired, TypedDict
 
 from planner.kernel.generated._codec import record_from_json
 
-__all__ = ['GetLesson', 'GraphNeighbors', 'GraphPath', 'GraphStats', 'GraphSubgraph', 'ListGraphIndexes', 'ListLessons', 'ListMemory', 'ListMemoryScope', 'SearchMemory', 'SearchMemoryScope', 'get_lesson_from_json', 'get_lesson_to_json', 'graph_neighbors_from_json', 'graph_neighbors_to_json', 'graph_path_from_json', 'graph_path_to_json', 'graph_stats_from_json', 'graph_stats_to_json', 'graph_subgraph_from_json', 'graph_subgraph_to_json', 'list_graph_indexes_from_json', 'list_graph_indexes_to_json', 'list_lessons_from_json', 'list_lessons_to_json', 'list_memory_from_json', 'list_memory_scope_from_json', 'list_memory_scope_to_json', 'list_memory_to_json', 'search_memory_from_json', 'search_memory_scope_from_json', 'search_memory_scope_to_json', 'search_memory_to_json']
+__all__ = [
+    "GetLesson",
+    "GraphNeighbors",
+    "GraphPath",
+    "GraphStats",
+    "GraphSubgraph",
+    "ListGraphIndexes",
+    "ListLessons",
+    "ListMemory",
+    "ListMemoryScope",
+    "SearchMemory",
+    "SearchMemoryScope",
+    "get_lesson_from_json",
+    "get_lesson_to_json",
+    "graph_neighbors_from_json",
+    "graph_neighbors_to_json",
+    "graph_path_from_json",
+    "graph_path_to_json",
+    "graph_stats_from_json",
+    "graph_stats_to_json",
+    "graph_subgraph_from_json",
+    "graph_subgraph_to_json",
+    "list_graph_indexes_from_json",
+    "list_graph_indexes_to_json",
+    "list_lessons_from_json",
+    "list_lessons_to_json",
+    "list_memory_from_json",
+    "list_memory_scope_from_json",
+    "list_memory_scope_to_json",
+    "list_memory_to_json",
+    "search_memory_from_json",
+    "search_memory_scope_from_json",
+    "search_memory_scope_to_json",
+    "search_memory_to_json",
+]
 
 
-GetLesson = TypedDict('GetLesson', {
-    'workspace_id': ForwardRef('str'),
-    'lesson_id': ForwardRef('str'),
-})
+GetLesson = TypedDict(
+    "GetLesson",
+    {
+        "workspace_id": ForwardRef("str"),
+        "lesson_id": ForwardRef("str"),
+    },
+)
 GetLesson._JSON_MODE = True
 GetLesson._FIELDS = (
     # schema field: "urn:planner:knowledge:query:get-lesson:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:get-lesson:v1#/properties/lesson_id"
-    ('lesson_id', 'lesson_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("lesson_id", "lesson_id", ("uuid", (), (), ()), True, None, False, ""),
 )
-_SPEC_GetLesson = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'GetLesson'))
+_SPEC_GetLesson = ("record", (), (), ("planner.modules.knowledge.generated.queries", "GetLesson"))
 _JSON_MODE_GetLesson = True
+
 
 def get_lesson_from_json(data: Any) -> GetLesson:
     return record_from_json(GetLesson, data, json_mode=True)
 
+
 def get_lesson_to_json(data: GetLesson) -> Any:
     return record_from_json(GetLesson, data, json_mode=True)
 
-GraphNeighbors = TypedDict('GraphNeighbors', {
-    'workspace_id': ForwardRef('str'),
-    'node_key': ForwardRef('str'),
-    'edge_types': NotRequired[ForwardRef("list[Literal['uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references']]")],
-    'at_revision': NotRequired[ForwardRef('str')],
-    'depth': NotRequired[ForwardRef('int')],
-    'direction': NotRequired[ForwardRef("Literal['in', 'out', 'both']")],
-    'project_id': NotRequired[ForwardRef('str')],
-})
+
+GraphNeighbors = TypedDict(
+    "GraphNeighbors",
+    {
+        "workspace_id": ForwardRef("str"),
+        "node_key": ForwardRef("str"),
+        "edge_types": NotRequired[
+            ForwardRef(
+                "list[Literal['uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references']]"
+            )
+        ],
+        "at_revision": NotRequired[ForwardRef("str")],
+        "depth": NotRequired[ForwardRef("int")],
+        "direction": NotRequired[ForwardRef("Literal['in', 'out', 'both']")],
+        "project_id": NotRequired[ForwardRef("str")],
+    },
+)
 GraphNeighbors._JSON_MODE = True
 GraphNeighbors._FIELDS = (
     # schema field: "urn:planner:knowledge:query:graph-neighbors:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-neighbors:v1#/properties/node_key"
-    ('node_key', 'node_key', ('str', (), (), ()), True, None, False, ''),
+    ("node_key", "node_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-neighbors:v1#/properties/edge_types"
-    ('edge_types', 'edge_types', ('array', (('literal', (), ('uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references'), ()),), (), ()), False, None, False, ''),
+    (
+        "edge_types",
+        "edge_types",
+        (
+            "array",
+            (
+                (
+                    "literal",
+                    (),
+                    (
+                        "uses",
+                        "knows",
+                        "relates_to",
+                        "belongs_to",
+                        "depends_on",
+                        "provided_by",
+                        "requires",
+                        "references",
+                    ),
+                    (),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:query:graph-neighbors:v1#/properties/at_revision"
-    ('at_revision', 'at_revision', ('str', (), (), ()), False, None, False, ''),
+    ("at_revision", "at_revision", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-neighbors:v1#/properties/depth"
-    ('depth', 'depth', ('int', (), (), ()), False, 1, True, ''),
+    ("depth", "depth", ("int", (), (), ()), False, 1, True, ""),
     # schema field: "urn:planner:knowledge:query:graph-neighbors:v1#/properties/direction"
-    ('direction', 'direction', ('literal', (), ('in', 'out', 'both'), ()), False, 'out', True, ''),
+    ("direction", "direction", ("literal", (), ("in", "out", "both"), ()), False, "out", True, ""),
     # schema field: "urn:planner:knowledge:query:graph-neighbors:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), False, None, False, ""),
 )
-_SPEC_GraphNeighbors = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'GraphNeighbors'))
+_SPEC_GraphNeighbors = ("record", (), (), ("planner.modules.knowledge.generated.queries", "GraphNeighbors"))
 _JSON_MODE_GraphNeighbors = True
+
 
 def graph_neighbors_from_json(data: Any) -> GraphNeighbors:
     return record_from_json(GraphNeighbors, data, json_mode=True)
 
+
 def graph_neighbors_to_json(data: GraphNeighbors) -> Any:
     return record_from_json(GraphNeighbors, data, json_mode=True)
 
-GraphPath = TypedDict('GraphPath', {
-    'workspace_id': ForwardRef('str'),
-    'src_key': ForwardRef('str'),
-    'dst_key': ForwardRef('str'),
-    'edge_types': NotRequired[ForwardRef("list[Literal['uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references']]")],
-    'at_revision': NotRequired[ForwardRef('str')],
-    'direction': NotRequired[ForwardRef("Literal['in', 'out', 'both']")],
-    'project_id': NotRequired[ForwardRef('str')],
-})
+
+GraphPath = TypedDict(
+    "GraphPath",
+    {
+        "workspace_id": ForwardRef("str"),
+        "src_key": ForwardRef("str"),
+        "dst_key": ForwardRef("str"),
+        "edge_types": NotRequired[
+            ForwardRef(
+                "list[Literal['uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references']]"
+            )
+        ],
+        "at_revision": NotRequired[ForwardRef("str")],
+        "direction": NotRequired[ForwardRef("Literal['in', 'out', 'both']")],
+        "project_id": NotRequired[ForwardRef("str")],
+    },
+)
 GraphPath._JSON_MODE = True
 GraphPath._FIELDS = (
     # schema field: "urn:planner:knowledge:query:graph-path:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-path:v1#/properties/src_key"
-    ('src_key', 'src_key', ('str', (), (), ()), True, None, False, ''),
+    ("src_key", "src_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-path:v1#/properties/dst_key"
-    ('dst_key', 'dst_key', ('str', (), (), ()), True, None, False, ''),
+    ("dst_key", "dst_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-path:v1#/properties/edge_types"
-    ('edge_types', 'edge_types', ('array', (('literal', (), ('uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references'), ()),), (), ()), False, None, False, ''),
+    (
+        "edge_types",
+        "edge_types",
+        (
+            "array",
+            (
+                (
+                    "literal",
+                    (),
+                    (
+                        "uses",
+                        "knows",
+                        "relates_to",
+                        "belongs_to",
+                        "depends_on",
+                        "provided_by",
+                        "requires",
+                        "references",
+                    ),
+                    (),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:query:graph-path:v1#/properties/at_revision"
-    ('at_revision', 'at_revision', ('str', (), (), ()), False, None, False, ''),
+    ("at_revision", "at_revision", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-path:v1#/properties/direction"
-    ('direction', 'direction', ('literal', (), ('in', 'out', 'both'), ()), False, 'out', True, ''),
+    ("direction", "direction", ("literal", (), ("in", "out", "both"), ()), False, "out", True, ""),
     # schema field: "urn:planner:knowledge:query:graph-path:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), False, None, False, ""),
 )
-_SPEC_GraphPath = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'GraphPath'))
+_SPEC_GraphPath = ("record", (), (), ("planner.modules.knowledge.generated.queries", "GraphPath"))
 _JSON_MODE_GraphPath = True
+
 
 def graph_path_from_json(data: Any) -> GraphPath:
     return record_from_json(GraphPath, data, json_mode=True)
 
+
 def graph_path_to_json(data: GraphPath) -> Any:
     return record_from_json(GraphPath, data, json_mode=True)
 
-GraphStats = TypedDict('GraphStats', {
-    'workspace_id': ForwardRef('str'),
-    'project_id': NotRequired[ForwardRef('str')],
-})
+
+GraphStats = TypedDict(
+    "GraphStats",
+    {
+        "workspace_id": ForwardRef("str"),
+        "project_id": NotRequired[ForwardRef("str")],
+    },
+)
 GraphStats._JSON_MODE = True
 GraphStats._FIELDS = (
     # schema field: "urn:planner:knowledge:query:graph-stats:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-stats:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), False, None, False, ""),
 )
-_SPEC_GraphStats = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'GraphStats'))
+_SPEC_GraphStats = ("record", (), (), ("planner.modules.knowledge.generated.queries", "GraphStats"))
 _JSON_MODE_GraphStats = True
+
 
 def graph_stats_from_json(data: Any) -> GraphStats:
     return record_from_json(GraphStats, data, json_mode=True)
 
+
 def graph_stats_to_json(data: GraphStats) -> Any:
     return record_from_json(GraphStats, data, json_mode=True)
 
-GraphSubgraph = TypedDict('GraphSubgraph', {
-    'workspace_id': ForwardRef('str'),
-    'roots': ForwardRef('list[str]'),
-    'edge_types': NotRequired[ForwardRef("list[Literal['uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references']]")],
-    'at_revision': NotRequired[ForwardRef('str')],
-    'depth': NotRequired[ForwardRef('int')],
-    'direction': NotRequired[ForwardRef("Literal['in', 'out', 'both']")],
-})
+
+GraphSubgraph = TypedDict(
+    "GraphSubgraph",
+    {
+        "workspace_id": ForwardRef("str"),
+        "roots": ForwardRef("list[str]"),
+        "edge_types": NotRequired[
+            ForwardRef(
+                "list[Literal['uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references']]"
+            )
+        ],
+        "at_revision": NotRequired[ForwardRef("str")],
+        "depth": NotRequired[ForwardRef("int")],
+        "direction": NotRequired[ForwardRef("Literal['in', 'out', 'both']")],
+    },
+)
 GraphSubgraph._JSON_MODE = True
 GraphSubgraph._FIELDS = (
     # schema field: "urn:planner:knowledge:query:graph-subgraph:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-subgraph:v1#/properties/roots"
-    ('roots', 'roots', ('array', (('str', (), (), ()),), (), ()), True, None, False, ''),
+    ("roots", "roots", ("array", (("str", (), (), ()),), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-subgraph:v1#/properties/edge_types"
-    ('edge_types', 'edge_types', ('array', (('literal', (), ('uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references'), ()),), (), ()), False, None, False, ''),
+    (
+        "edge_types",
+        "edge_types",
+        (
+            "array",
+            (
+                (
+                    "literal",
+                    (),
+                    (
+                        "uses",
+                        "knows",
+                        "relates_to",
+                        "belongs_to",
+                        "depends_on",
+                        "provided_by",
+                        "requires",
+                        "references",
+                    ),
+                    (),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:query:graph-subgraph:v1#/properties/at_revision"
-    ('at_revision', 'at_revision', ('str', (), (), ()), False, None, False, ''),
+    ("at_revision", "at_revision", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:query:graph-subgraph:v1#/properties/depth"
-    ('depth', 'depth', ('int', (), (), ()), False, 1, True, ''),
+    ("depth", "depth", ("int", (), (), ()), False, 1, True, ""),
     # schema field: "urn:planner:knowledge:query:graph-subgraph:v1#/properties/direction"
-    ('direction', 'direction', ('literal', (), ('in', 'out', 'both'), ()), False, 'both', True, ''),
+    ("direction", "direction", ("literal", (), ("in", "out", "both"), ()), False, "both", True, ""),
 )
-_SPEC_GraphSubgraph = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'GraphSubgraph'))
+_SPEC_GraphSubgraph = ("record", (), (), ("planner.modules.knowledge.generated.queries", "GraphSubgraph"))
 _JSON_MODE_GraphSubgraph = True
+
 
 def graph_subgraph_from_json(data: Any) -> GraphSubgraph:
     return record_from_json(GraphSubgraph, data, json_mode=True)
 
+
 def graph_subgraph_to_json(data: GraphSubgraph) -> Any:
     return record_from_json(GraphSubgraph, data, json_mode=True)
 
-ListGraphIndexes = TypedDict('ListGraphIndexes', {
-    'workspace_id': ForwardRef('str'),
-    'repository_id': NotRequired[ForwardRef('str')],
-    'source': NotRequired[ForwardRef('str')],
-})
+
+ListGraphIndexes = TypedDict(
+    "ListGraphIndexes",
+    {
+        "workspace_id": ForwardRef("str"),
+        "repository_id": NotRequired[ForwardRef("str")],
+        "source": NotRequired[ForwardRef("str")],
+    },
+)
 ListGraphIndexes._JSON_MODE = True
 ListGraphIndexes._FIELDS = (
     # schema field: "urn:planner:knowledge:query:list-graph-indexes:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:list-graph-indexes:v1#/properties/repository_id"
-    ('repository_id', 'repository_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("repository_id", "repository_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:query:list-graph-indexes:v1#/properties/source"
-    ('source', 'source', ('str', (), (), ()), False, None, False, ''),
+    ("source", "source", ("str", (), (), ()), False, None, False, ""),
 )
-_SPEC_ListGraphIndexes = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'ListGraphIndexes'))
+_SPEC_ListGraphIndexes = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.queries", "ListGraphIndexes"),
+)
 _JSON_MODE_ListGraphIndexes = True
+
 
 def list_graph_indexes_from_json(data: Any) -> ListGraphIndexes:
     return record_from_json(ListGraphIndexes, data, json_mode=True)
 
+
 def list_graph_indexes_to_json(data: ListGraphIndexes) -> Any:
     return record_from_json(ListGraphIndexes, data, json_mode=True)
 
-ListLessons = TypedDict('ListLessons', {
-    'workspace_id': ForwardRef('str'),
-    'project_id': NotRequired[ForwardRef('str')],
-    'state': NotRequired[ForwardRef("Literal['curated', 'deprecated']")],
-    'kind': NotRequired[ForwardRef("Literal['heuristic', 'procedure', 'gotcha']")],
-    'after': NotRequired[ForwardRef('str | None')],
-    'limit': NotRequired[ForwardRef('int')],
-})
+
+ListLessons = TypedDict(
+    "ListLessons",
+    {
+        "workspace_id": ForwardRef("str"),
+        "project_id": NotRequired[ForwardRef("str")],
+        "state": NotRequired[ForwardRef("Literal['curated', 'deprecated']")],
+        "kind": NotRequired[ForwardRef("Literal['heuristic', 'procedure', 'gotcha']")],
+        "after": NotRequired[ForwardRef("str | None")],
+        "limit": NotRequired[ForwardRef("int")],
+    },
+)
 ListLessons._JSON_MODE = True
 ListLessons._FIELDS = (
     # schema field: "urn:planner:knowledge:query:list-lessons:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:list-lessons:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:query:list-lessons:v1#/properties/state"
-    ('state', 'state', ('literal', (), ('curated', 'deprecated'), ()), False, None, False, ''),
+    ("state", "state", ("literal", (), ("curated", "deprecated"), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:query:list-lessons:v1#/properties/kind"
-    ('kind', 'kind', ('literal', (), ('heuristic', 'procedure', 'gotcha'), ()), False, None, False, ''),
+    ("kind", "kind", ("literal", (), ("heuristic", "procedure", "gotcha"), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:query:list-lessons:v1#/properties/after"
-    ('after', 'after', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "after",
+        "after",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:query:list-lessons:v1#/properties/limit"
-    ('limit', 'limit', ('int', (), (), ()), False, None, False, ''),
+    ("limit", "limit", ("int", (), (), ()), False, None, False, ""),
 )
-_SPEC_ListLessons = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'ListLessons'))
+_SPEC_ListLessons = ("record", (), (), ("planner.modules.knowledge.generated.queries", "ListLessons"))
 _JSON_MODE_ListLessons = True
+
 
 def list_lessons_from_json(data: Any) -> ListLessons:
     return record_from_json(ListLessons, data, json_mode=True)
 
+
 def list_lessons_to_json(data: ListLessons) -> Any:
     return record_from_json(ListLessons, data, json_mode=True)
 
-ListMemoryScope = TypedDict('ListMemoryScope', {
-    'kind': ForwardRef("Literal['project', 'namespace', 'global']"),
-    'namespace': NotRequired[ForwardRef('str')],
-})
+
+ListMemoryScope = TypedDict(
+    "ListMemoryScope",
+    {
+        "kind": ForwardRef("Literal['project', 'namespace', 'global']"),
+        "namespace": NotRequired[ForwardRef("str")],
+    },
+)
 ListMemoryScope._JSON_MODE = True
 ListMemoryScope._FIELDS = (
     # schema field: "urn:planner:knowledge:query:list-memory:v1#/properties/scope/properties/kind"
-    ('kind', 'kind', ('literal', (), ('project', 'namespace', 'global'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("project", "namespace", "global"), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:list-memory:v1#/properties/scope/properties/namespace"
-    ('namespace', 'namespace', ('str', (), (), ()), False, None, False, ''),
+    ("namespace", "namespace", ("str", (), (), ()), False, None, False, ""),
 )
-_SPEC_ListMemoryScope = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'ListMemoryScope'))
+_SPEC_ListMemoryScope = ("record", (), (), ("planner.modules.knowledge.generated.queries", "ListMemoryScope"))
 _JSON_MODE_ListMemoryScope = True
+
 
 def list_memory_scope_from_json(data: Any) -> ListMemoryScope:
     return record_from_json(ListMemoryScope, data, json_mode=True)
 
+
 def list_memory_scope_to_json(data: ListMemoryScope) -> Any:
     return record_from_json(ListMemoryScope, data, json_mode=True)
 
-ListMemory = TypedDict('ListMemory', {
-    'project_id': ForwardRef('str'),
-    'scope': NotRequired[ForwardRef('ListMemoryScope')],
-    'include_expired': NotRequired[ForwardRef('bool')],
-    'after': NotRequired[ForwardRef('str | None')],
-    'limit': NotRequired[ForwardRef('int')],
-})
+
+ListMemory = TypedDict(
+    "ListMemory",
+    {
+        "project_id": ForwardRef("str"),
+        "scope": NotRequired[ForwardRef("ListMemoryScope")],
+        "include_expired": NotRequired[ForwardRef("bool")],
+        "after": NotRequired[ForwardRef("str | None")],
+        "limit": NotRequired[ForwardRef("int")],
+    },
+)
 ListMemory._JSON_MODE = True
 ListMemory._FIELDS = (
     # schema field: "urn:planner:knowledge:query:list-memory:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:list-memory:v1#/properties/scope"
-    ('scope', 'scope', ('ref', (), (), ('planner.modules.knowledge.generated.queries', 'ListMemoryScope')), False, None, False, ''),
+    (
+        "scope",
+        "scope",
+        ("ref", (), (), ("planner.modules.knowledge.generated.queries", "ListMemoryScope")),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:query:list-memory:v1#/properties/include_expired"
-    ('include_expired', 'include_expired', ('bool', (), (), ()), False, False, True, ''),
+    ("include_expired", "include_expired", ("bool", (), (), ()), False, False, True, ""),
     # schema field: "urn:planner:knowledge:query:list-memory:v1#/properties/after"
-    ('after', 'after', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "after",
+        "after",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:query:list-memory:v1#/properties/limit"
-    ('limit', 'limit', ('int', (), (), ()), False, None, False, ''),
+    ("limit", "limit", ("int", (), (), ()), False, None, False, ""),
 )
-_SPEC_ListMemory = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'ListMemory'))
+_SPEC_ListMemory = ("record", (), (), ("planner.modules.knowledge.generated.queries", "ListMemory"))
 _JSON_MODE_ListMemory = True
+
 
 def list_memory_from_json(data: Any) -> ListMemory:
     return record_from_json(ListMemory, data, json_mode=True)
 
+
 def list_memory_to_json(data: ListMemory) -> Any:
     return record_from_json(ListMemory, data, json_mode=True)
 
-SearchMemoryScope = TypedDict('SearchMemoryScope', {
-    'kind': ForwardRef("Literal['project', 'namespace', 'global']"),
-    'namespace': NotRequired[ForwardRef('str')],
-})
+
+SearchMemoryScope = TypedDict(
+    "SearchMemoryScope",
+    {
+        "kind": ForwardRef("Literal['project', 'namespace', 'global']"),
+        "namespace": NotRequired[ForwardRef("str")],
+    },
+)
 SearchMemoryScope._JSON_MODE = True
 SearchMemoryScope._FIELDS = (
     # schema field: "urn:planner:knowledge:query:search-memory:v1#/properties/scope/properties/kind"
-    ('kind', 'kind', ('literal', (), ('project', 'namespace', 'global'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("project", "namespace", "global"), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:search-memory:v1#/properties/scope/properties/namespace"
-    ('namespace', 'namespace', ('str', (), (), ()), False, None, False, ''),
+    ("namespace", "namespace", ("str", (), (), ()), False, None, False, ""),
 )
-_SPEC_SearchMemoryScope = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'SearchMemoryScope'))
+_SPEC_SearchMemoryScope = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.queries", "SearchMemoryScope"),
+)
 _JSON_MODE_SearchMemoryScope = True
+
 
 def search_memory_scope_from_json(data: Any) -> SearchMemoryScope:
     return record_from_json(SearchMemoryScope, data, json_mode=True)
 
+
 def search_memory_scope_to_json(data: SearchMemoryScope) -> Any:
     return record_from_json(SearchMemoryScope, data, json_mode=True)
 
-SearchMemory = TypedDict('SearchMemory', {
-    'project_id': ForwardRef('str'),
-    'query': NotRequired[ForwardRef('str')],
-    'include_shared': NotRequired[ForwardRef('bool')],
-    'limit': NotRequired[ForwardRef('int')],
-    'scope': NotRequired[ForwardRef('SearchMemoryScope')],
-})
+
+SearchMemory = TypedDict(
+    "SearchMemory",
+    {
+        "project_id": ForwardRef("str"),
+        "query": NotRequired[ForwardRef("str")],
+        "include_shared": NotRequired[ForwardRef("bool")],
+        "limit": NotRequired[ForwardRef("int")],
+        "scope": NotRequired[ForwardRef("SearchMemoryScope")],
+    },
+)
 SearchMemory._JSON_MODE = True
 SearchMemory._FIELDS = (
     # schema field: "urn:planner:knowledge:query:search-memory:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:query:search-memory:v1#/properties/query"
-    ('query', 'query', ('str', (), (), ()), False, None, False, ''),
+    ("query", "query", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:query:search-memory:v1#/properties/include_shared"
-    ('include_shared', 'include_shared', ('bool', (), (), ()), False, False, True, ''),
+    ("include_shared", "include_shared", ("bool", (), (), ()), False, False, True, ""),
     # schema field: "urn:planner:knowledge:query:search-memory:v1#/properties/limit"
-    ('limit', 'limit', ('int', (), (), ()), False, None, False, ''),
+    ("limit", "limit", ("int", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:query:search-memory:v1#/properties/scope"
-    ('scope', 'scope', ('ref', (), (), ('planner.modules.knowledge.generated.queries', 'SearchMemoryScope')), False, None, False, ''),
+    (
+        "scope",
+        "scope",
+        ("ref", (), (), ("planner.modules.knowledge.generated.queries", "SearchMemoryScope")),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_SearchMemory = ('record', (), (), ('planner.modules.knowledge.generated.queries', 'SearchMemory'))
+_SPEC_SearchMemory = ("record", (), (), ("planner.modules.knowledge.generated.queries", "SearchMemory"))
 _JSON_MODE_SearchMemory = True
+
 
 def search_memory_from_json(data: Any) -> SearchMemory:
     return record_from_json(SearchMemory, data, json_mode=True)
+
 
 def search_memory_to_json(data: SearchMemory) -> Any:
     return record_from_json(SearchMemory, data, json_mode=True)

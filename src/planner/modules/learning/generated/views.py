@@ -10,641 +10,1538 @@ from typing import Any, ForwardRef, NotRequired, TypedDict
 
 from planner.kernel.generated._codec import convert, record_from_json
 
-__all__ = ['CandidateSummaryView', 'CandidateView', 'CandidateViewDefsCandidateProposal', 'CandidateViewDefsCandidateReview', 'CandidateViewDefsEvidenceRef', 'CandidateViewDefsJsonValue', 'CandidateViewSimilarItem', 'CandidatesView', 'PathologyStatsView', 'PathologyStatsViewCodesItem', 'SignalView', 'SignalViewDefsActivityRecord', 'SignalViewDefsDetectorEvidence', 'SignalViewDefsExposedLessonRef', 'SignalViewDefsJsonValue', 'SignalsView', 'candidate_summary_view_from_json', 'candidate_summary_view_to_json', 'candidate_view_defs_candidate_proposal_from_json', 'candidate_view_defs_candidate_proposal_to_json', 'candidate_view_defs_candidate_review_from_json', 'candidate_view_defs_candidate_review_to_json', 'candidate_view_defs_evidence_ref_from_json', 'candidate_view_defs_evidence_ref_to_json', 'candidate_view_defs_json_value_from_json', 'candidate_view_defs_json_value_to_json', 'candidate_view_from_json', 'candidate_view_similar_item_from_json', 'candidate_view_similar_item_to_json', 'candidate_view_to_json', 'candidates_view_from_json', 'candidates_view_to_json', 'pathology_stats_view_codes_item_from_json', 'pathology_stats_view_codes_item_to_json', 'pathology_stats_view_from_json', 'pathology_stats_view_to_json', 'signal_view_defs_activity_record_from_json', 'signal_view_defs_activity_record_to_json', 'signal_view_defs_detector_evidence_from_json', 'signal_view_defs_detector_evidence_to_json', 'signal_view_defs_exposed_lesson_ref_from_json', 'signal_view_defs_exposed_lesson_ref_to_json', 'signal_view_defs_json_value_from_json', 'signal_view_defs_json_value_to_json', 'signal_view_from_json', 'signal_view_to_json', 'signals_view_from_json', 'signals_view_to_json']
+__all__ = [
+    "CandidateSummaryView",
+    "CandidateView",
+    "CandidateViewDefsCandidateProposal",
+    "CandidateViewDefsCandidateReview",
+    "CandidateViewDefsEvidenceRef",
+    "CandidateViewDefsJsonValue",
+    "CandidateViewSimilarItem",
+    "CandidatesView",
+    "PathologyStatsView",
+    "PathologyStatsViewCodesItem",
+    "SignalView",
+    "SignalViewDefsActivityRecord",
+    "SignalViewDefsDetectorEvidence",
+    "SignalViewDefsExposedLessonRef",
+    "SignalViewDefsJsonValue",
+    "SignalsView",
+    "candidate_summary_view_from_json",
+    "candidate_summary_view_to_json",
+    "candidate_view_defs_candidate_proposal_from_json",
+    "candidate_view_defs_candidate_proposal_to_json",
+    "candidate_view_defs_candidate_review_from_json",
+    "candidate_view_defs_candidate_review_to_json",
+    "candidate_view_defs_evidence_ref_from_json",
+    "candidate_view_defs_evidence_ref_to_json",
+    "candidate_view_defs_json_value_from_json",
+    "candidate_view_defs_json_value_to_json",
+    "candidate_view_from_json",
+    "candidate_view_similar_item_from_json",
+    "candidate_view_similar_item_to_json",
+    "candidate_view_to_json",
+    "candidates_view_from_json",
+    "candidates_view_to_json",
+    "pathology_stats_view_codes_item_from_json",
+    "pathology_stats_view_codes_item_to_json",
+    "pathology_stats_view_from_json",
+    "pathology_stats_view_to_json",
+    "signal_view_defs_activity_record_from_json",
+    "signal_view_defs_activity_record_to_json",
+    "signal_view_defs_detector_evidence_from_json",
+    "signal_view_defs_detector_evidence_to_json",
+    "signal_view_defs_exposed_lesson_ref_from_json",
+    "signal_view_defs_exposed_lesson_ref_to_json",
+    "signal_view_defs_json_value_from_json",
+    "signal_view_defs_json_value_to_json",
+    "signal_view_from_json",
+    "signal_view_to_json",
+    "signals_view_from_json",
+    "signals_view_to_json",
+]
 
 
-CandidateSummaryView = TypedDict('CandidateSummaryView', {
-    'candidate_id': ForwardRef('str'),
-    'display_key': ForwardRef('str'),
-    'detector': ForwardRef("Literal['resolved_failure', 'workaround', 'pathology', 'workflow_relaunch']"),
-    'pathology_code': ForwardRef("Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'] | None"),
-    'kind': ForwardRef("Literal['heuristic', 'procedure', 'gotcha']"),
-    'trigger': ForwardRef('str'),
-    'state': ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
-    'confidence': ForwardRef('float'),
-    'confidence_tier': ForwardRef("Literal['none', 'tentative', 'moderate', 'strong', 'core']"),
-    'n_total': ForwardRef('int'),
-    'curated_ready': ForwardRef('bool'),
-    'conflicts_with': ForwardRef('str | None'),
-    'updated_at': ForwardRef('str'),
-})
+CandidateSummaryView = TypedDict(
+    "CandidateSummaryView",
+    {
+        "candidate_id": ForwardRef("str"),
+        "display_key": ForwardRef("str"),
+        "detector": ForwardRef("Literal['resolved_failure', 'workaround', 'pathology', 'workflow_relaunch']"),
+        "pathology_code": ForwardRef(
+            "Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'] | None"
+        ),
+        "kind": ForwardRef("Literal['heuristic', 'procedure', 'gotcha']"),
+        "trigger": ForwardRef("str"),
+        "state": ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
+        "confidence": ForwardRef("float"),
+        "confidence_tier": ForwardRef("Literal['none', 'tentative', 'moderate', 'strong', 'core']"),
+        "n_total": ForwardRef("int"),
+        "curated_ready": ForwardRef("bool"),
+        "conflicts_with": ForwardRef("str | None"),
+        "updated_at": ForwardRef("str"),
+    },
+)
 CandidateSummaryView._JSON_MODE = True
 CandidateSummaryView._FIELDS = (
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/display_key"
-    ('display_key', 'display_key', ('str', (), (), ()), True, None, False, ''),
+    ("display_key", "display_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/detector"
-    ('detector', 'detector', ('literal', (), ('resolved_failure', 'workaround', 'pathology', 'workflow_relaunch'), ()), True, None, False, ''),
+    (
+        "detector",
+        "detector",
+        ("literal", (), ("resolved_failure", "workaround", "pathology", "workflow_relaunch"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/pathology_code"
-    ('pathology_code', 'pathology_code', ('union', (('literal', (), ('file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "pathology_code",
+        "pathology_code",
+        (
+            "union",
+            (
+                (
+                    "literal",
+                    (),
+                    (
+                        "file_reread",
+                        "tool_error_loop",
+                        "no_op_run",
+                        "no_verify",
+                        "cache_miss",
+                        "retrieval_stuffing",
+                        "protected_write",
+                        "static_context",
+                        "fanout",
+                    ),
+                    (),
+                ),
+                ("null", (), (), ()),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/kind"
-    ('kind', 'kind', ('literal', (), ('heuristic', 'procedure', 'gotcha'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("heuristic", "procedure", "gotcha"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/trigger"
-    ('trigger', 'trigger', ('str', (), (), ()), True, None, False, ''),
+    ("trigger", "trigger", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/state"
-    ('state', 'state', ('literal', (), ('observed', 'candidate', 'promoted', 'rejected', 'deprecated'), ()), True, None, False, ''),
+    (
+        "state",
+        "state",
+        ("literal", (), ("observed", "candidate", "promoted", "rejected", "deprecated"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/confidence"
-    ('confidence', 'confidence', ('float', (), (), ()), True, None, False, ''),
+    ("confidence", "confidence", ("float", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/confidence_tier"
-    ('confidence_tier', 'confidence_tier', ('literal', (), ('none', 'tentative', 'moderate', 'strong', 'core'), ()), True, None, False, ''),
+    (
+        "confidence_tier",
+        "confidence_tier",
+        ("literal", (), ("none", "tentative", "moderate", "strong", "core"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/n_total"
-    ('n_total', 'n_total', ('int', (), (), ()), True, None, False, ''),
+    ("n_total", "n_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/curated_ready"
-    ('curated_ready', 'curated_ready', ('bool', (), (), ()), True, None, False, ''),
+    ("curated_ready", "curated_ready", ("bool", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/conflicts_with"
-    ('conflicts_with', 'conflicts_with', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "conflicts_with",
+        "conflicts_with",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate-summary:v1#/properties/updated_at"
-    ('updated_at', 'updated_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("updated_at", "updated_at", ("datetime", (), (), ()), True, None, False, ""),
 )
-_SPEC_CandidateSummaryView = ('record', (), (), ('planner.modules.learning.generated.views', 'CandidateSummaryView'))
+_SPEC_CandidateSummaryView = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "CandidateSummaryView"),
+)
 _JSON_MODE_CandidateSummaryView = True
+
 
 def candidate_summary_view_from_json(data: Any) -> CandidateSummaryView:
     return record_from_json(CandidateSummaryView, data, json_mode=True)
 
+
 def candidate_summary_view_to_json(data: CandidateSummaryView) -> Any:
     return record_from_json(CandidateSummaryView, data, json_mode=True)
 
-CandidateViewDefsCandidateProposal = TypedDict('CandidateViewDefsCandidateProposal', {
-    'id': ForwardRef('str'),
-    'scope_id': ForwardRef('str'),
-    'candidate_id': ForwardRef('str'),
-    'source_candidate_id': ForwardRef('str'),
-    'source_activity_id': ForwardRef('str'),
-    'source_key': ForwardRef('str'),
-    'observed_at': ForwardRef('str'),
-    'received_at': ForwardRef('str'),
-    'kind': ForwardRef("Literal['heuristic', 'procedure', 'gotcha']"),
-    'trigger': ForwardRef('str'),
-    'action': ForwardRef('str'),
-    'fingerprint': ForwardRef('str'),
-    'detector_version': ForwardRef('str'),
-    'relation': ForwardRef("Literal['update', 'conflict']"),
-})
+
+CandidateViewDefsCandidateProposal = TypedDict(
+    "CandidateViewDefsCandidateProposal",
+    {
+        "id": ForwardRef("str"),
+        "scope_id": ForwardRef("str"),
+        "candidate_id": ForwardRef("str"),
+        "source_candidate_id": ForwardRef("str"),
+        "source_activity_id": ForwardRef("str"),
+        "source_key": ForwardRef("str"),
+        "observed_at": ForwardRef("str"),
+        "received_at": ForwardRef("str"),
+        "kind": ForwardRef("Literal['heuristic', 'procedure', 'gotcha']"),
+        "trigger": ForwardRef("str"),
+        "action": ForwardRef("str"),
+        "fingerprint": ForwardRef("str"),
+        "detector_version": ForwardRef("str"),
+        "relation": ForwardRef("Literal['update', 'conflict']"),
+    },
+)
 CandidateViewDefsCandidateProposal._JSON_MODE = True
 CandidateViewDefsCandidateProposal._FIELDS = (
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/id"
-    ('id', 'id', ('uuid', (), (), ()), True, None, False, ''),
+    ("id", "id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/scope_id"
-    ('scope_id', 'scope_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("scope_id", "scope_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/source_candidate_id"
-    ('source_candidate_id', 'source_candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("source_candidate_id", "source_candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/source_activity_id"
-    ('source_activity_id', 'source_activity_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("source_activity_id", "source_activity_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/source_key"
-    ('source_key', 'source_key', ('str', (), (), ()), True, None, False, ''),
+    ("source_key", "source_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/observed_at"
-    ('observed_at', 'observed_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("observed_at", "observed_at", ("datetime", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/received_at"
-    ('received_at', 'received_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("received_at", "received_at", ("datetime", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/kind"
-    ('kind', 'kind', ('literal', (), ('heuristic', 'procedure', 'gotcha'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("heuristic", "procedure", "gotcha"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/trigger"
-    ('trigger', 'trigger', ('str', (), (), ()), True, None, False, ''),
+    ("trigger", "trigger", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/action"
-    ('action', 'action', ('str', (), (), ()), True, None, False, ''),
+    ("action", "action", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/fingerprint"
-    ('fingerprint', 'fingerprint', ('str', (), (), ()), True, None, False, ''),
+    ("fingerprint", "fingerprint", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/detector_version"
-    ('detector_version', 'detector_version', ('str', (), (), ()), True, None, False, ''),
+    ("detector_version", "detector_version", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateProposal/properties/relation"
-    ('relation', 'relation', ('literal', (), ('update', 'conflict'), ()), True, None, False, ''),
+    ("relation", "relation", ("literal", (), ("update", "conflict"), ()), True, None, False, ""),
 )
-_SPEC_CandidateViewDefsCandidateProposal = ('record', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsCandidateProposal'))
+_SPEC_CandidateViewDefsCandidateProposal = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "CandidateViewDefsCandidateProposal"),
+)
 _JSON_MODE_CandidateViewDefsCandidateProposal = True
+
 
 def candidate_view_defs_candidate_proposal_from_json(data: Any) -> CandidateViewDefsCandidateProposal:
     return record_from_json(CandidateViewDefsCandidateProposal, data, json_mode=True)
 
+
 def candidate_view_defs_candidate_proposal_to_json(data: CandidateViewDefsCandidateProposal) -> Any:
     return record_from_json(CandidateViewDefsCandidateProposal, data, json_mode=True)
 
-CandidateViewDefsCandidateReview = TypedDict('CandidateViewDefsCandidateReview', {
-    'id': ForwardRef('str'),
-    'candidate_id': ForwardRef('str'),
-    'reviewer_id': ForwardRef('str'),
-    'reviewer_kind': ForwardRef("Literal['human', 'service', 'worker']"),
-    'verdict': ForwardRef("Literal['approve', 'reject', 'edit', 'comment']"),
-    'note': ForwardRef('str | None'),
-    'edited_trigger': ForwardRef('str | None'),
-    'edited_action': ForwardRef('str | None'),
-    'edited_kind': ForwardRef("Literal['heuristic', 'procedure', 'gotcha'] | None"),
-    'proposal_id': ForwardRef('str | None'),
-    'created_at': ForwardRef('str'),
-})
+
+CandidateViewDefsCandidateReview = TypedDict(
+    "CandidateViewDefsCandidateReview",
+    {
+        "id": ForwardRef("str"),
+        "candidate_id": ForwardRef("str"),
+        "reviewer_id": ForwardRef("str"),
+        "reviewer_kind": ForwardRef("Literal['human', 'service', 'worker']"),
+        "verdict": ForwardRef("Literal['approve', 'reject', 'edit', 'comment']"),
+        "note": ForwardRef("str | None"),
+        "edited_trigger": ForwardRef("str | None"),
+        "edited_action": ForwardRef("str | None"),
+        "edited_kind": ForwardRef("Literal['heuristic', 'procedure', 'gotcha'] | None"),
+        "proposal_id": ForwardRef("str | None"),
+        "created_at": ForwardRef("str"),
+    },
+)
 CandidateViewDefsCandidateReview._JSON_MODE = True
 CandidateViewDefsCandidateReview._FIELDS = (
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/id"
-    ('id', 'id', ('uuid', (), (), ()), True, None, False, ''),
+    ("id", "id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/reviewer_id"
-    ('reviewer_id', 'reviewer_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("reviewer_id", "reviewer_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/reviewer_kind"
-    ('reviewer_kind', 'reviewer_kind', ('literal', (), ('human', 'service', 'worker'), ()), True, None, False, ''),
+    (
+        "reviewer_kind",
+        "reviewer_kind",
+        ("literal", (), ("human", "service", "worker"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/verdict"
-    ('verdict', 'verdict', ('literal', (), ('approve', 'reject', 'edit', 'comment'), ()), True, None, False, ''),
+    (
+        "verdict",
+        "verdict",
+        ("literal", (), ("approve", "reject", "edit", "comment"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/note"
-    ('note', 'note', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    ("note", "note", ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/edited_trigger"
-    ('edited_trigger', 'edited_trigger', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "edited_trigger",
+        "edited_trigger",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/edited_action"
-    ('edited_action', 'edited_action', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "edited_action",
+        "edited_action",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/edited_kind"
-    ('edited_kind', 'edited_kind', ('union', (('literal', (), ('heuristic', 'procedure', 'gotcha'), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "edited_kind",
+        "edited_kind",
+        ("union", (("literal", (), ("heuristic", "procedure", "gotcha"), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/proposal_id"
-    ('proposal_id', 'proposal_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "proposal_id",
+        "proposal_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/CandidateReview/properties/created_at"
-    ('created_at', 'created_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("created_at", "created_at", ("datetime", (), (), ()), True, None, False, ""),
 )
-_SPEC_CandidateViewDefsCandidateReview = ('record', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsCandidateReview'))
+_SPEC_CandidateViewDefsCandidateReview = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "CandidateViewDefsCandidateReview"),
+)
 _JSON_MODE_CandidateViewDefsCandidateReview = True
+
 
 def candidate_view_defs_candidate_review_from_json(data: Any) -> CandidateViewDefsCandidateReview:
     return record_from_json(CandidateViewDefsCandidateReview, data, json_mode=True)
 
+
 def candidate_view_defs_candidate_review_to_json(data: CandidateViewDefsCandidateReview) -> Any:
     return record_from_json(CandidateViewDefsCandidateReview, data, json_mode=True)
 
-CandidateViewDefsEvidenceRef = TypedDict('CandidateViewDefsEvidenceRef', {
-    'kind': ForwardRef('str'),
-    'id': ForwardRef('str'),
-})
+
+CandidateViewDefsEvidenceRef = TypedDict(
+    "CandidateViewDefsEvidenceRef",
+    {
+        "kind": ForwardRef("str"),
+        "id": ForwardRef("str"),
+    },
+)
 CandidateViewDefsEvidenceRef._JSON_MODE = True
 CandidateViewDefsEvidenceRef._FIELDS = (
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/EvidenceRef/properties/kind"
-    ('kind', 'kind', ('str', (), (), ()), True, None, False, ''),
+    ("kind", "kind", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/EvidenceRef/properties/id"
-    ('id', 'id', ('str', (), (), ()), True, None, False, ''),
+    ("id", "id", ("str", (), (), ()), True, None, False, ""),
 )
-_SPEC_CandidateViewDefsEvidenceRef = ('record', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsEvidenceRef'))
+_SPEC_CandidateViewDefsEvidenceRef = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "CandidateViewDefsEvidenceRef"),
+)
 _JSON_MODE_CandidateViewDefsEvidenceRef = True
+
 
 def candidate_view_defs_evidence_ref_from_json(data: Any) -> CandidateViewDefsEvidenceRef:
     return record_from_json(CandidateViewDefsEvidenceRef, data, json_mode=True)
 
+
 def candidate_view_defs_evidence_ref_to_json(data: CandidateViewDefsEvidenceRef) -> Any:
     return record_from_json(CandidateViewDefsEvidenceRef, data, json_mode=True)
 
-type CandidateViewDefsJsonValue = str | float | bool | None | list[CandidateViewDefsJsonValue] | dict[str, CandidateViewDefsJsonValue]
-_SPEC_CandidateViewDefsJsonValue = ('union', (('union', (('str', (), (), ()), ('float', (), (), ()), ('bool', (), (), ()), ('null', (), (), ())), (), ()), ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsJsonValue')),), (), ()), ('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsJsonValue')),), (), ())), (), ())
+
+type CandidateViewDefsJsonValue = (
+    str | float | bool | None | list[CandidateViewDefsJsonValue] | dict[str, CandidateViewDefsJsonValue]
+)
+_SPEC_CandidateViewDefsJsonValue = (
+    "union",
+    (
+        (
+            "union",
+            (("str", (), (), ()), ("float", (), (), ()), ("bool", (), (), ()), ("null", (), (), ())),
+            (),
+            (),
+        ),
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "CandidateViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "CandidateViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+    ),
+    (),
+    (),
+)
 _JSON_MODE_CandidateViewDefsJsonValue = True
+
 
 def candidate_view_defs_json_value_from_json(data: Any) -> CandidateViewDefsJsonValue:
     return convert(_SPEC_CandidateViewDefsJsonValue, data, json_mode=True)
 
+
 def candidate_view_defs_json_value_to_json(data: CandidateViewDefsJsonValue) -> Any:
     return convert(_SPEC_CandidateViewDefsJsonValue, data, encode=True, json_mode=True)
 
-CandidateViewSimilarItem = TypedDict('CandidateViewSimilarItem', {
-    'candidate_id': ForwardRef('str'),
-    'tsim': ForwardRef('float'),
-    'asim': ForwardRef('float'),
-})
+
+CandidateViewSimilarItem = TypedDict(
+    "CandidateViewSimilarItem",
+    {
+        "candidate_id": ForwardRef("str"),
+        "tsim": ForwardRef("float"),
+        "asim": ForwardRef("float"),
+    },
+)
 CandidateViewSimilarItem._JSON_MODE = True
 CandidateViewSimilarItem._FIELDS = (
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/similar/items/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/similar/items/properties/tsim"
-    ('tsim', 'tsim', ('float', (), (), ()), True, None, False, ''),
+    ("tsim", "tsim", ("float", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/similar/items/properties/asim"
-    ('asim', 'asim', ('float', (), (), ()), True, None, False, ''),
+    ("asim", "asim", ("float", (), (), ()), True, None, False, ""),
 )
-_SPEC_CandidateViewSimilarItem = ('record', (), (), ('planner.modules.learning.generated.views', 'CandidateViewSimilarItem'))
+_SPEC_CandidateViewSimilarItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "CandidateViewSimilarItem"),
+)
 _JSON_MODE_CandidateViewSimilarItem = True
+
 
 def candidate_view_similar_item_from_json(data: Any) -> CandidateViewSimilarItem:
     return record_from_json(CandidateViewSimilarItem, data, json_mode=True)
 
+
 def candidate_view_similar_item_to_json(data: CandidateViewSimilarItem) -> Any:
     return record_from_json(CandidateViewSimilarItem, data, json_mode=True)
 
-CandidateView = TypedDict('CandidateView', {
-    'id': ForwardRef('str'),
-    'workspace_id': ForwardRef('str'),
-    'project_id': ForwardRef('str'),
-    'scope_id': ForwardRef('str'),
-    'display_key': ForwardRef('str'),
-    'detector': ForwardRef("Literal['resolved_failure', 'workaround', 'pathology', 'workflow_relaunch']"),
-    'pathology_code': ForwardRef("Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'] | None"),
-    'kind': ForwardRef("Literal['heuristic', 'procedure', 'gotcha']"),
-    'trigger': ForwardRef('str'),
-    'action': ForwardRef('str'),
-    'review_hint': ForwardRef('str | None'),
-    'meta': ForwardRef('dict[str, CandidateViewDefsJsonValue]'),
-    'evidence': ForwardRef('list[CandidateViewDefsEvidenceRef]'),
-    'fingerprint': ForwardRef('str'),
-    'state': ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
-    's_total': ForwardRef('int'),
-    'n_total': ForwardRef('int'),
-    'known_outcome_total': ForwardRef('int'),
-    'unknown_outcome_total': ForwardRef('int'),
-    'independent_known_total': ForwardRef('int'),
-    'independent_success_total': ForwardRef('int'),
-    'exposed_total': ForwardRef('int'),
-    'exposure_unknown_total': ForwardRef('int'),
-    'tests_total': ForwardRef('int'),
-    'tests_passed': ForwardRef('int'),
-    'days_since': ForwardRef('int'),
-    'support_score': ForwardRef('float'),
-    'freshness': ForwardRef('float'),
-    'stale': ForwardRef('bool'),
-    'review_status': ForwardRef("Literal['unreviewed', 'approved', 'edited', 'rejected']"),
-    'confidence': ForwardRef('float'),
-    'confidence_tier': ForwardRef("Literal['none', 'tentative', 'moderate', 'strong', 'core']"),
-    'curated_ready': ForwardRef('bool'),
-    'conflicts_with_id': ForwardRef('str | None'),
-    'proposed_update': ForwardRef('dict[str, CandidateViewDefsJsonValue] | None'),
-    'lesson_id': ForwardRef('str | None'),
-    'recomputed_at': ForwardRef('str | None'),
-    'row_version': ForwardRef('int'),
-    'gates': ForwardRef('dict[str, CandidateViewDefsJsonValue]'),
-    'reviews': ForwardRef('list[CandidateViewDefsCandidateReview]'),
-    'proposals': ForwardRef('list[CandidateViewDefsCandidateProposal]'),
-    'similar': ForwardRef('list[CandidateViewSimilarItem]'),
-    'proposals_next': NotRequired[ForwardRef('str | None')],
-    'lesson_ref': NotRequired[ForwardRef('str | None')],
-})
+
+CandidateView = TypedDict(
+    "CandidateView",
+    {
+        "id": ForwardRef("str"),
+        "workspace_id": ForwardRef("str"),
+        "project_id": ForwardRef("str"),
+        "scope_id": ForwardRef("str"),
+        "display_key": ForwardRef("str"),
+        "detector": ForwardRef("Literal['resolved_failure', 'workaround', 'pathology', 'workflow_relaunch']"),
+        "pathology_code": ForwardRef(
+            "Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'] | None"
+        ),
+        "kind": ForwardRef("Literal['heuristic', 'procedure', 'gotcha']"),
+        "trigger": ForwardRef("str"),
+        "action": ForwardRef("str"),
+        "review_hint": ForwardRef("str | None"),
+        "meta": ForwardRef("dict[str, CandidateViewDefsJsonValue]"),
+        "evidence": ForwardRef("list[CandidateViewDefsEvidenceRef]"),
+        "fingerprint": ForwardRef("str"),
+        "state": ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
+        "s_total": ForwardRef("int"),
+        "n_total": ForwardRef("int"),
+        "known_outcome_total": ForwardRef("int"),
+        "unknown_outcome_total": ForwardRef("int"),
+        "independent_known_total": ForwardRef("int"),
+        "independent_success_total": ForwardRef("int"),
+        "exposed_total": ForwardRef("int"),
+        "exposure_unknown_total": ForwardRef("int"),
+        "tests_total": ForwardRef("int"),
+        "tests_passed": ForwardRef("int"),
+        "days_since": ForwardRef("int"),
+        "support_score": ForwardRef("float"),
+        "freshness": ForwardRef("float"),
+        "stale": ForwardRef("bool"),
+        "review_status": ForwardRef("Literal['unreviewed', 'approved', 'edited', 'rejected']"),
+        "confidence": ForwardRef("float"),
+        "confidence_tier": ForwardRef("Literal['none', 'tentative', 'moderate', 'strong', 'core']"),
+        "curated_ready": ForwardRef("bool"),
+        "conflicts_with_id": ForwardRef("str | None"),
+        "proposed_update": ForwardRef("dict[str, CandidateViewDefsJsonValue] | None"),
+        "lesson_id": ForwardRef("str | None"),
+        "recomputed_at": ForwardRef("str | None"),
+        "row_version": ForwardRef("int"),
+        "gates": ForwardRef("dict[str, CandidateViewDefsJsonValue]"),
+        "reviews": ForwardRef("list[CandidateViewDefsCandidateReview]"),
+        "proposals": ForwardRef("list[CandidateViewDefsCandidateProposal]"),
+        "similar": ForwardRef("list[CandidateViewSimilarItem]"),
+        "proposals_next": NotRequired[ForwardRef("str | None")],
+        "lesson_ref": NotRequired[ForwardRef("str | None")],
+    },
+)
 CandidateView._JSON_MODE = True
 CandidateView._FIELDS = (
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/id"
-    ('id', 'id', ('uuid', (), (), ()), True, None, False, ''),
+    ("id", "id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/scope_id"
-    ('scope_id', 'scope_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("scope_id", "scope_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/display_key"
-    ('display_key', 'display_key', ('str', (), (), ()), True, None, False, ''),
+    ("display_key", "display_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/detector"
-    ('detector', 'detector', ('literal', (), ('resolved_failure', 'workaround', 'pathology', 'workflow_relaunch'), ()), True, None, False, ''),
+    (
+        "detector",
+        "detector",
+        ("literal", (), ("resolved_failure", "workaround", "pathology", "workflow_relaunch"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/pathology_code"
-    ('pathology_code', 'pathology_code', ('union', (('literal', (), ('file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "pathology_code",
+        "pathology_code",
+        (
+            "union",
+            (
+                (
+                    "literal",
+                    (),
+                    (
+                        "file_reread",
+                        "tool_error_loop",
+                        "no_op_run",
+                        "no_verify",
+                        "cache_miss",
+                        "retrieval_stuffing",
+                        "protected_write",
+                        "static_context",
+                        "fanout",
+                    ),
+                    (),
+                ),
+                ("null", (), (), ()),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/kind"
-    ('kind', 'kind', ('literal', (), ('heuristic', 'procedure', 'gotcha'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("heuristic", "procedure", "gotcha"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/trigger"
-    ('trigger', 'trigger', ('str', (), (), ()), True, None, False, ''),
+    ("trigger", "trigger", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/action"
-    ('action', 'action', ('str', (), (), ()), True, None, False, ''),
+    ("action", "action", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/review_hint"
-    ('review_hint', 'review_hint', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "review_hint",
+        "review_hint",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/meta"
-    ('meta', 'meta', ('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "meta",
+        "meta",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "CandidateViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/evidence"
-    ('evidence', 'evidence', ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsEvidenceRef')),), (), ()), True, None, False, ''),
+    (
+        "evidence",
+        "evidence",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "CandidateViewDefsEvidenceRef")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/fingerprint"
-    ('fingerprint', 'fingerprint', ('str', (), (), ()), True, None, False, ''),
+    ("fingerprint", "fingerprint", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/state"
-    ('state', 'state', ('literal', (), ('observed', 'candidate', 'promoted', 'rejected', 'deprecated'), ()), True, None, False, ''),
+    (
+        "state",
+        "state",
+        ("literal", (), ("observed", "candidate", "promoted", "rejected", "deprecated"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/s_total"
-    ('s_total', 's_total', ('int', (), (), ()), True, None, False, ''),
+    ("s_total", "s_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/n_total"
-    ('n_total', 'n_total', ('int', (), (), ()), True, None, False, ''),
+    ("n_total", "n_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/known_outcome_total"
-    ('known_outcome_total', 'known_outcome_total', ('int', (), (), ()), True, None, False, ''),
+    ("known_outcome_total", "known_outcome_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/unknown_outcome_total"
-    ('unknown_outcome_total', 'unknown_outcome_total', ('int', (), (), ()), True, None, False, ''),
+    ("unknown_outcome_total", "unknown_outcome_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/independent_known_total"
-    ('independent_known_total', 'independent_known_total', ('int', (), (), ()), True, None, False, ''),
+    ("independent_known_total", "independent_known_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/independent_success_total"
-    ('independent_success_total', 'independent_success_total', ('int', (), (), ()), True, None, False, ''),
+    ("independent_success_total", "independent_success_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/exposed_total"
-    ('exposed_total', 'exposed_total', ('int', (), (), ()), True, None, False, ''),
+    ("exposed_total", "exposed_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/exposure_unknown_total"
-    ('exposure_unknown_total', 'exposure_unknown_total', ('int', (), (), ()), True, None, False, ''),
+    ("exposure_unknown_total", "exposure_unknown_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/tests_total"
-    ('tests_total', 'tests_total', ('int', (), (), ()), True, None, False, ''),
+    ("tests_total", "tests_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/tests_passed"
-    ('tests_passed', 'tests_passed', ('int', (), (), ()), True, None, False, ''),
+    ("tests_passed", "tests_passed", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/days_since"
-    ('days_since', 'days_since', ('int', (), (), ()), True, None, False, ''),
+    ("days_since", "days_since", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/support_score"
-    ('support_score', 'support_score', ('float', (), (), ()), True, None, False, ''),
+    ("support_score", "support_score", ("float", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/freshness"
-    ('freshness', 'freshness', ('float', (), (), ()), True, None, False, ''),
+    ("freshness", "freshness", ("float", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/stale"
-    ('stale', 'stale', ('bool', (), (), ()), True, None, False, ''),
+    ("stale", "stale", ("bool", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/review_status"
-    ('review_status', 'review_status', ('literal', (), ('unreviewed', 'approved', 'edited', 'rejected'), ()), True, None, False, ''),
+    (
+        "review_status",
+        "review_status",
+        ("literal", (), ("unreviewed", "approved", "edited", "rejected"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/confidence"
-    ('confidence', 'confidence', ('float', (), (), ()), True, None, False, ''),
+    ("confidence", "confidence", ("float", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/confidence_tier"
-    ('confidence_tier', 'confidence_tier', ('literal', (), ('none', 'tentative', 'moderate', 'strong', 'core'), ()), True, None, False, ''),
+    (
+        "confidence_tier",
+        "confidence_tier",
+        ("literal", (), ("none", "tentative", "moderate", "strong", "core"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/curated_ready"
-    ('curated_ready', 'curated_ready', ('bool', (), (), ()), True, None, False, ''),
+    ("curated_ready", "curated_ready", ("bool", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/conflicts_with_id"
-    ('conflicts_with_id', 'conflicts_with_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "conflicts_with_id",
+        "conflicts_with_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/proposed_update"
-    ('proposed_update', 'proposed_update', ('union', (('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsJsonValue')),), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "proposed_update",
+        "proposed_update",
+        (
+            "union",
+            (
+                (
+                    "map",
+                    (
+                        (
+                            "ref",
+                            (),
+                            (),
+                            ("planner.modules.learning.generated.views", "CandidateViewDefsJsonValue"),
+                        ),
+                    ),
+                    (),
+                    (),
+                ),
+                ("null", (), (), ()),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/lesson_id"
-    ('lesson_id', 'lesson_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "lesson_id",
+        "lesson_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/recomputed_at"
-    ('recomputed_at', 'recomputed_at', ('union', (('datetime', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "recomputed_at",
+        "recomputed_at",
+        ("union", (("datetime", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/row_version"
-    ('row_version', 'row_version', ('int', (), (), ()), True, None, False, ''),
+    ("row_version", "row_version", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/gates"
-    ('gates', 'gates', ('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "gates",
+        "gates",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "CandidateViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/reviews"
-    ('reviews', 'reviews', ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsCandidateReview')),), (), ()), True, None, False, ''),
+    (
+        "reviews",
+        "reviews",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.views", "CandidateViewDefsCandidateReview"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/proposals"
-    ('proposals', 'proposals', ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateViewDefsCandidateProposal')),), (), ()), True, None, False, ''),
+    (
+        "proposals",
+        "proposals",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.views", "CandidateViewDefsCandidateProposal"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/similar"
-    ('similar', 'similar', ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateViewSimilarItem')),), (), ()), True, None, False, ''),
+    (
+        "similar",
+        "similar",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "CandidateViewSimilarItem")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/proposals_next"
-    ('proposals_next', 'proposals_next', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "proposals_next",
+        "proposals_next",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidate:v1#/properties/lesson_ref"
-    ('lesson_ref', 'lesson_ref', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "lesson_ref",
+        "lesson_ref",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_CandidateView = ('record', (), (), ('planner.modules.learning.generated.views', 'CandidateView'))
+_SPEC_CandidateView = ("record", (), (), ("planner.modules.learning.generated.views", "CandidateView"))
 _JSON_MODE_CandidateView = True
+
 
 def candidate_view_from_json(data: Any) -> CandidateView:
     return record_from_json(CandidateView, data, json_mode=True)
 
+
 def candidate_view_to_json(data: CandidateView) -> Any:
     return record_from_json(CandidateView, data, json_mode=True)
 
-CandidatesView = TypedDict('CandidatesView', {
-    'items': ForwardRef('list[CandidateSummaryView]'),
-    'next_cursor': ForwardRef('str | None'),
-    'has_more': ForwardRef('bool'),
-})
+
+CandidatesView = TypedDict(
+    "CandidatesView",
+    {
+        "items": ForwardRef("list[CandidateSummaryView]"),
+        "next_cursor": ForwardRef("str | None"),
+        "has_more": ForwardRef("bool"),
+    },
+)
 CandidatesView._JSON_MODE = True
 CandidatesView._FIELDS = (
     # schema field: "urn:planner:learning:view:candidates:v1#/properties/items"
-    ('items', 'items', ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'CandidateSummaryView')),), (), ()), True, None, False, ''),
+    (
+        "items",
+        "items",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "CandidateSummaryView")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidates:v1#/properties/next_cursor"
-    ('next_cursor', 'next_cursor', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "next_cursor",
+        "next_cursor",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:candidates:v1#/properties/has_more"
-    ('has_more', 'has_more', ('bool', (), (), ()), True, None, False, ''),
+    ("has_more", "has_more", ("bool", (), (), ()), True, None, False, ""),
 )
-_SPEC_CandidatesView = ('record', (), (), ('planner.modules.learning.generated.views', 'CandidatesView'))
+_SPEC_CandidatesView = ("record", (), (), ("planner.modules.learning.generated.views", "CandidatesView"))
 _JSON_MODE_CandidatesView = True
+
 
 def candidates_view_from_json(data: Any) -> CandidatesView:
     return record_from_json(CandidatesView, data, json_mode=True)
 
+
 def candidates_view_to_json(data: CandidatesView) -> Any:
     return record_from_json(CandidatesView, data, json_mode=True)
 
-PathologyStatsViewCodesItem = TypedDict('PathologyStatsViewCodesItem', {
-    'code': ForwardRef("Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout']"),
-    'count': ForwardRef('int'),
-    'severity_max': ForwardRef("Literal['info', 'attention']"),
-})
+
+PathologyStatsViewCodesItem = TypedDict(
+    "PathologyStatsViewCodesItem",
+    {
+        "code": ForwardRef(
+            "Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout']"
+        ),
+        "count": ForwardRef("int"),
+        "severity_max": ForwardRef("Literal['info', 'attention']"),
+    },
+)
 PathologyStatsViewCodesItem._JSON_MODE = True
 PathologyStatsViewCodesItem._FIELDS = (
     # schema field: "urn:planner:learning:view:pathology-stats:v1#/properties/codes/items/properties/code"
-    ('code', 'code', ('literal', (), ('file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'), ()), True, None, False, ''),
+    (
+        "code",
+        "code",
+        (
+            "literal",
+            (),
+            (
+                "file_reread",
+                "tool_error_loop",
+                "no_op_run",
+                "no_verify",
+                "cache_miss",
+                "retrieval_stuffing",
+                "protected_write",
+                "static_context",
+                "fanout",
+            ),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:pathology-stats:v1#/properties/codes/items/properties/count"
-    ('count', 'count', ('int', (), (), ()), True, None, False, ''),
+    ("count", "count", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:pathology-stats:v1#/properties/codes/items/properties/severity_max"
-    ('severity_max', 'severity_max', ('literal', (), ('info', 'attention'), ()), True, None, False, ''),
+    ("severity_max", "severity_max", ("literal", (), ("info", "attention"), ()), True, None, False, ""),
 )
-_SPEC_PathologyStatsViewCodesItem = ('record', (), (), ('planner.modules.learning.generated.views', 'PathologyStatsViewCodesItem'))
+_SPEC_PathologyStatsViewCodesItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "PathologyStatsViewCodesItem"),
+)
 _JSON_MODE_PathologyStatsViewCodesItem = True
+
 
 def pathology_stats_view_codes_item_from_json(data: Any) -> PathologyStatsViewCodesItem:
     return record_from_json(PathologyStatsViewCodesItem, data, json_mode=True)
 
+
 def pathology_stats_view_codes_item_to_json(data: PathologyStatsViewCodesItem) -> Any:
     return record_from_json(PathologyStatsViewCodesItem, data, json_mode=True)
 
-PathologyStatsView = TypedDict('PathologyStatsView', {
-    'window': ForwardRef('int'),
-    'records': ForwardRef('int'),
-    'codes': ForwardRef('list[PathologyStatsViewCodesItem]'),
-})
+
+PathologyStatsView = TypedDict(
+    "PathologyStatsView",
+    {
+        "window": ForwardRef("int"),
+        "records": ForwardRef("int"),
+        "codes": ForwardRef("list[PathologyStatsViewCodesItem]"),
+    },
+)
 PathologyStatsView._JSON_MODE = True
 PathologyStatsView._FIELDS = (
     # schema field: "urn:planner:learning:view:pathology-stats:v1#/properties/window"
-    ('window', 'window', ('int', (), (), ()), True, None, False, ''),
+    ("window", "window", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:pathology-stats:v1#/properties/records"
-    ('records', 'records', ('int', (), (), ()), True, None, False, ''),
+    ("records", "records", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:pathology-stats:v1#/properties/codes"
-    ('codes', 'codes', ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'PathologyStatsViewCodesItem')),), (), ()), True, None, False, ''),
+    (
+        "codes",
+        "codes",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "PathologyStatsViewCodesItem")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_PathologyStatsView = ('record', (), (), ('planner.modules.learning.generated.views', 'PathologyStatsView'))
+_SPEC_PathologyStatsView = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "PathologyStatsView"),
+)
 _JSON_MODE_PathologyStatsView = True
+
 
 def pathology_stats_view_from_json(data: Any) -> PathologyStatsView:
     return record_from_json(PathologyStatsView, data, json_mode=True)
 
+
 def pathology_stats_view_to_json(data: PathologyStatsView) -> Any:
     return record_from_json(PathologyStatsView, data, json_mode=True)
 
-type SignalViewDefsJsonValue = str | float | bool | None | list[SignalViewDefsJsonValue] | dict[str, SignalViewDefsJsonValue]
-_SPEC_SignalViewDefsJsonValue = ('union', (('union', (('str', (), (), ()), ('float', (), (), ()), ('bool', (), (), ()), ('null', (), (), ())), (), ()), ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsJsonValue')),), (), ()), ('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsJsonValue')),), (), ())), (), ())
+
+type SignalViewDefsJsonValue = (
+    str | float | bool | None | list[SignalViewDefsJsonValue] | dict[str, SignalViewDefsJsonValue]
+)
+_SPEC_SignalViewDefsJsonValue = (
+    "union",
+    (
+        (
+            "union",
+            (("str", (), (), ()), ("float", (), (), ()), ("bool", (), (), ()), ("null", (), (), ())),
+            (),
+            (),
+        ),
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "SignalViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "SignalViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+    ),
+    (),
+    (),
+)
 _JSON_MODE_SignalViewDefsJsonValue = True
+
 
 def signal_view_defs_json_value_from_json(data: Any) -> SignalViewDefsJsonValue:
     return convert(_SPEC_SignalViewDefsJsonValue, data, json_mode=True)
 
+
 def signal_view_defs_json_value_to_json(data: SignalViewDefsJsonValue) -> Any:
     return convert(_SPEC_SignalViewDefsJsonValue, data, encode=True, json_mode=True)
 
-SignalViewDefsDetectorEvidence = TypedDict('SignalViewDefsDetectorEvidence', {
-    'detector_version': ForwardRef('str'),
-    'input_schema_version': ForwardRef('str'),
-    'relevant_metrics': ForwardRef('dict[str, SignalViewDefsJsonValue]'),
-    'thresholds': ForwardRef('dict[str, SignalViewDefsJsonValue]'),
-    'source_refs': ForwardRef('list[dict[str, SignalViewDefsJsonValue]]'),
-    'coverage': ForwardRef('dict[str, SignalViewDefsJsonValue]'),
-    'decision': ForwardRef('str'),
-    'severity': ForwardRef('str | None'),
-    'population': ForwardRef('dict[str, SignalViewDefsJsonValue]'),
-    'exclusions': ForwardRef('dict[str, SignalViewDefsJsonValue]'),
-    'alternative_explanations': ForwardRef('list[str]'),
-    'suggested_investigation': ForwardRef('str'),
-})
+
+SignalViewDefsDetectorEvidence = TypedDict(
+    "SignalViewDefsDetectorEvidence",
+    {
+        "detector_version": ForwardRef("str"),
+        "input_schema_version": ForwardRef("str"),
+        "relevant_metrics": ForwardRef("dict[str, SignalViewDefsJsonValue]"),
+        "thresholds": ForwardRef("dict[str, SignalViewDefsJsonValue]"),
+        "source_refs": ForwardRef("list[dict[str, SignalViewDefsJsonValue]]"),
+        "coverage": ForwardRef("dict[str, SignalViewDefsJsonValue]"),
+        "decision": ForwardRef("str"),
+        "severity": ForwardRef("str | None"),
+        "population": ForwardRef("dict[str, SignalViewDefsJsonValue]"),
+        "exclusions": ForwardRef("dict[str, SignalViewDefsJsonValue]"),
+        "alternative_explanations": ForwardRef("list[str]"),
+        "suggested_investigation": ForwardRef("str"),
+    },
+)
 SignalViewDefsDetectorEvidence._JSON_MODE = True
 SignalViewDefsDetectorEvidence._FIELDS = (
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/detector_version"
-    ('detector_version', 'detector_version', ('str', (), (), ()), True, None, False, ''),
+    ("detector_version", "detector_version", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/input_schema_version"
-    ('input_schema_version', 'input_schema_version', ('str', (), (), ()), True, None, False, ''),
+    ("input_schema_version", "input_schema_version", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/relevant_metrics"
-    ('relevant_metrics', 'relevant_metrics', ('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "relevant_metrics",
+        "relevant_metrics",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "SignalViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/thresholds"
-    ('thresholds', 'thresholds', ('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "thresholds",
+        "thresholds",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "SignalViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/source_refs"
-    ('source_refs', 'source_refs', ('array', (('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsJsonValue')),), (), ()),), (), ()), True, None, False, ''),
+    (
+        "source_refs",
+        "source_refs",
+        (
+            "array",
+            (
+                (
+                    "map",
+                    (
+                        (
+                            "ref",
+                            (),
+                            (),
+                            ("planner.modules.learning.generated.views", "SignalViewDefsJsonValue"),
+                        ),
+                    ),
+                    (),
+                    (),
+                ),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/coverage"
-    ('coverage', 'coverage', ('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "coverage",
+        "coverage",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "SignalViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/decision"
-    ('decision', 'decision', ('str', (), (), ()), True, None, False, ''),
+    ("decision", "decision", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/severity"
-    ('severity', 'severity', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "severity",
+        "severity",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/population"
-    ('population', 'population', ('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "population",
+        "population",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "SignalViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/exclusions"
-    ('exclusions', 'exclusions', ('map', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "exclusions",
+        "exclusions",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.learning.generated.views", "SignalViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/alternative_explanations"
-    ('alternative_explanations', 'alternative_explanations', ('array', (('str', (), (), ()),), (), ()), True, None, False, ''),
+    (
+        "alternative_explanations",
+        "alternative_explanations",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/DetectorEvidence/properties/suggested_investigation"
-    ('suggested_investigation', 'suggested_investigation', ('str', (), (), ()), True, None, False, ''),
+    ("suggested_investigation", "suggested_investigation", ("str", (), (), ()), True, None, False, ""),
 )
-_SPEC_SignalViewDefsDetectorEvidence = ('record', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsDetectorEvidence'))
+_SPEC_SignalViewDefsDetectorEvidence = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "SignalViewDefsDetectorEvidence"),
+)
 _JSON_MODE_SignalViewDefsDetectorEvidence = True
+
 
 def signal_view_defs_detector_evidence_from_json(data: Any) -> SignalViewDefsDetectorEvidence:
     return record_from_json(SignalViewDefsDetectorEvidence, data, json_mode=True)
 
+
 def signal_view_defs_detector_evidence_to_json(data: SignalViewDefsDetectorEvidence) -> Any:
     return record_from_json(SignalViewDefsDetectorEvidence, data, json_mode=True)
 
-SignalViewDefsExposedLessonRef = TypedDict('SignalViewDefsExposedLessonRef', {
-    'id': ForwardRef('str'),
-    'version': ForwardRef('str'),
-    'content_digest': ForwardRef('str'),
-})
+
+SignalViewDefsExposedLessonRef = TypedDict(
+    "SignalViewDefsExposedLessonRef",
+    {
+        "id": ForwardRef("str"),
+        "version": ForwardRef("str"),
+        "content_digest": ForwardRef("str"),
+    },
+)
 SignalViewDefsExposedLessonRef._JSON_MODE = True
 SignalViewDefsExposedLessonRef._FIELDS = (
     # schema field: "urn:planner:learning:defs:v1#/$defs/ExposedLessonRef/properties/id"
-    ('id', 'id', ('uuid', (), (), ()), True, None, False, ''),
+    ("id", "id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ExposedLessonRef/properties/version"
-    ('version', 'version', ('str', (), (), ()), True, None, False, ''),
+    ("version", "version", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ExposedLessonRef/properties/content_digest"
-    ('content_digest', 'content_digest', ('str', (), (), ()), True, None, False, ''),
+    ("content_digest", "content_digest", ("str", (), (), ()), True, None, False, ""),
 )
-_SPEC_SignalViewDefsExposedLessonRef = ('record', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsExposedLessonRef'))
+_SPEC_SignalViewDefsExposedLessonRef = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "SignalViewDefsExposedLessonRef"),
+)
 _JSON_MODE_SignalViewDefsExposedLessonRef = True
+
 
 def signal_view_defs_exposed_lesson_ref_from_json(data: Any) -> SignalViewDefsExposedLessonRef:
     return record_from_json(SignalViewDefsExposedLessonRef, data, json_mode=True)
 
+
 def signal_view_defs_exposed_lesson_ref_to_json(data: SignalViewDefsExposedLessonRef) -> Any:
     return record_from_json(SignalViewDefsExposedLessonRef, data, json_mode=True)
 
-SignalViewDefsActivityRecord = TypedDict('SignalViewDefsActivityRecord', {
-    'id': ForwardRef('str'),
-    'workspace_id': ForwardRef('str'),
-    'project_id': ForwardRef('str'),
-    'scope_id': ForwardRef('str'),
-    'source_kind': ForwardRef("Literal['attempt', 'client_session']"),
-    'source_key': ForwardRef('str'),
-    'run_id': ForwardRef('str | None'),
-    'task_id': ForwardRef('str | None'),
-    'attempt_id': ForwardRef('str | None'),
-    'outcome': ForwardRef("Literal['success', 'failure', 'unknown']"),
-    'observed_at': ForwardRef('str'),
-    'pathology_codes': ForwardRef("list[Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout']]"),
-    'summary_digest': ForwardRef('str'),
-    'task_outcome': ForwardRef("Literal['success', 'failure', 'unknown'] | None"),
-    'exposure_coverage': ForwardRef("Literal['complete', 'unknown']"),
-    'exposed_lesson_refs': ForwardRef('list[SignalViewDefsExposedLessonRef]'),
-    'detector_evidence': ForwardRef('list[SignalViewDefsDetectorEvidence]'),
-})
+
+SignalViewDefsActivityRecord = TypedDict(
+    "SignalViewDefsActivityRecord",
+    {
+        "id": ForwardRef("str"),
+        "workspace_id": ForwardRef("str"),
+        "project_id": ForwardRef("str"),
+        "scope_id": ForwardRef("str"),
+        "source_kind": ForwardRef("Literal['attempt', 'client_session']"),
+        "source_key": ForwardRef("str"),
+        "run_id": ForwardRef("str | None"),
+        "task_id": ForwardRef("str | None"),
+        "attempt_id": ForwardRef("str | None"),
+        "outcome": ForwardRef("Literal['success', 'failure', 'unknown']"),
+        "observed_at": ForwardRef("str"),
+        "pathology_codes": ForwardRef(
+            "list[Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout']]"
+        ),
+        "summary_digest": ForwardRef("str"),
+        "task_outcome": ForwardRef("Literal['success', 'failure', 'unknown'] | None"),
+        "exposure_coverage": ForwardRef("Literal['complete', 'unknown']"),
+        "exposed_lesson_refs": ForwardRef("list[SignalViewDefsExposedLessonRef]"),
+        "detector_evidence": ForwardRef("list[SignalViewDefsDetectorEvidence]"),
+    },
+)
 SignalViewDefsActivityRecord._JSON_MODE = True
 SignalViewDefsActivityRecord._FIELDS = (
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/id"
-    ('id', 'id', ('uuid', (), (), ()), True, None, False, ''),
+    ("id", "id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/scope_id"
-    ('scope_id', 'scope_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("scope_id", "scope_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/source_kind"
-    ('source_kind', 'source_kind', ('literal', (), ('attempt', 'client_session'), ()), True, None, False, ''),
+    ("source_kind", "source_kind", ("literal", (), ("attempt", "client_session"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/source_key"
-    ('source_key', 'source_key', ('str', (), (), ()), True, None, False, ''),
+    ("source_key", "source_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/run_id"
-    ('run_id', 'run_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "run_id",
+        "run_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/task_id"
-    ('task_id', 'task_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "task_id",
+        "task_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/attempt_id"
-    ('attempt_id', 'attempt_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "attempt_id",
+        "attempt_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/outcome"
-    ('outcome', 'outcome', ('literal', (), ('success', 'failure', 'unknown'), ()), True, None, False, ''),
+    ("outcome", "outcome", ("literal", (), ("success", "failure", "unknown"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/observed_at"
-    ('observed_at', 'observed_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("observed_at", "observed_at", ("datetime", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/pathology_codes"
-    ('pathology_codes', 'pathology_codes', ('array', (('literal', (), ('file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'), ()),), (), ()), True, None, False, ''),
+    (
+        "pathology_codes",
+        "pathology_codes",
+        (
+            "array",
+            (
+                (
+                    "literal",
+                    (),
+                    (
+                        "file_reread",
+                        "tool_error_loop",
+                        "no_op_run",
+                        "no_verify",
+                        "cache_miss",
+                        "retrieval_stuffing",
+                        "protected_write",
+                        "static_context",
+                        "fanout",
+                    ),
+                    (),
+                ),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/summary_digest"
-    ('summary_digest', 'summary_digest', ('str', (), (), ()), True, None, False, ''),
+    ("summary_digest", "summary_digest", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/task_outcome"
-    ('task_outcome', 'task_outcome', ('union', (('literal', (), ('success', 'failure', 'unknown'), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "task_outcome",
+        "task_outcome",
+        ("union", (("literal", (), ("success", "failure", "unknown"), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/exposure_coverage"
-    ('exposure_coverage', 'exposure_coverage', ('literal', (), ('complete', 'unknown'), ()), True, None, False, ''),
+    (
+        "exposure_coverage",
+        "exposure_coverage",
+        ("literal", (), ("complete", "unknown"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/exposed_lesson_refs"
-    ('exposed_lesson_refs', 'exposed_lesson_refs', ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsExposedLessonRef')),), (), ()), True, None, False, ''),
+    (
+        "exposed_lesson_refs",
+        "exposed_lesson_refs",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.views", "SignalViewDefsExposedLessonRef"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:defs:v1#/$defs/ActivityRecord/properties/detector_evidence"
-    ('detector_evidence', 'detector_evidence', ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsDetectorEvidence')),), (), ()), True, None, False, ''),
+    (
+        "detector_evidence",
+        "detector_evidence",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.views", "SignalViewDefsDetectorEvidence"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_SignalViewDefsActivityRecord = ('record', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsActivityRecord'))
+_SPEC_SignalViewDefsActivityRecord = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.views", "SignalViewDefsActivityRecord"),
+)
 _JSON_MODE_SignalViewDefsActivityRecord = True
+
 
 def signal_view_defs_activity_record_from_json(data: Any) -> SignalViewDefsActivityRecord:
     return record_from_json(SignalViewDefsActivityRecord, data, json_mode=True)
 
+
 def signal_view_defs_activity_record_to_json(data: SignalViewDefsActivityRecord) -> Any:
     return record_from_json(SignalViewDefsActivityRecord, data, json_mode=True)
 
-SignalView = TypedDict('SignalView', {
-    'signal_id': ForwardRef('str'),
-    'source': ForwardRef("Literal['extract']"),
-    'observed_at': ForwardRef('str'),
-    'sessions_known': ForwardRef('int'),
-    'sessions_success': ForwardRef('int'),
-    'evidence_dependency': ForwardRef("Literal['independent', 'exposed', 'unknown']"),
-    'tests_total': ForwardRef('int'),
-    'tests_passed': ForwardRef('int'),
-    'activity': ForwardRef('SignalViewDefsActivityRecord'),
-})
+
+SignalView = TypedDict(
+    "SignalView",
+    {
+        "signal_id": ForwardRef("str"),
+        "source": ForwardRef("Literal['extract']"),
+        "observed_at": ForwardRef("str"),
+        "sessions_known": ForwardRef("int"),
+        "sessions_success": ForwardRef("int"),
+        "evidence_dependency": ForwardRef("Literal['independent', 'exposed', 'unknown']"),
+        "tests_total": ForwardRef("int"),
+        "tests_passed": ForwardRef("int"),
+        "activity": ForwardRef("SignalViewDefsActivityRecord"),
+    },
+)
 SignalView._JSON_MODE = True
 SignalView._FIELDS = (
     # schema field: "urn:planner:learning:view:signal:v1#/properties/signal_id"
-    ('signal_id', 'signal_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("signal_id", "signal_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:signal:v1#/properties/source"
-    ('source', 'source', ('literal', (), ('extract',), ()), True, None, False, ''),
+    ("source", "source", ("literal", (), ("extract",), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:signal:v1#/properties/observed_at"
-    ('observed_at', 'observed_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("observed_at", "observed_at", ("datetime", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:signal:v1#/properties/sessions_known"
-    ('sessions_known', 'sessions_known', ('int', (), (), ()), True, None, False, ''),
+    ("sessions_known", "sessions_known", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:signal:v1#/properties/sessions_success"
-    ('sessions_success', 'sessions_success', ('int', (), (), ()), True, None, False, ''),
+    ("sessions_success", "sessions_success", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:signal:v1#/properties/evidence_dependency"
-    ('evidence_dependency', 'evidence_dependency', ('literal', (), ('independent', 'exposed', 'unknown'), ()), True, None, False, ''),
+    (
+        "evidence_dependency",
+        "evidence_dependency",
+        ("literal", (), ("independent", "exposed", "unknown"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:signal:v1#/properties/tests_total"
-    ('tests_total', 'tests_total', ('int', (), (), ()), True, None, False, ''),
+    ("tests_total", "tests_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:signal:v1#/properties/tests_passed"
-    ('tests_passed', 'tests_passed', ('int', (), (), ()), True, None, False, ''),
+    ("tests_passed", "tests_passed", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:view:signal:v1#/properties/activity"
-    ('activity', 'activity', ('ref', (), (), ('planner.modules.learning.generated.views', 'SignalViewDefsActivityRecord')), True, None, False, ''),
+    (
+        "activity",
+        "activity",
+        ("ref", (), (), ("planner.modules.learning.generated.views", "SignalViewDefsActivityRecord")),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_SignalView = ('record', (), (), ('planner.modules.learning.generated.views', 'SignalView'))
+_SPEC_SignalView = ("record", (), (), ("planner.modules.learning.generated.views", "SignalView"))
 _JSON_MODE_SignalView = True
+
 
 def signal_view_from_json(data: Any) -> SignalView:
     return record_from_json(SignalView, data, json_mode=True)
 
+
 def signal_view_to_json(data: SignalView) -> Any:
     return record_from_json(SignalView, data, json_mode=True)
 
-SignalsView = TypedDict('SignalsView', {
-    'items': ForwardRef('list[SignalView]'),
-    'next_cursor': ForwardRef('str | None'),
-    'has_more': ForwardRef('bool'),
-})
+
+SignalsView = TypedDict(
+    "SignalsView",
+    {
+        "items": ForwardRef("list[SignalView]"),
+        "next_cursor": ForwardRef("str | None"),
+        "has_more": ForwardRef("bool"),
+    },
+)
 SignalsView._JSON_MODE = True
 SignalsView._FIELDS = (
     # schema field: "urn:planner:learning:view:signals:v1#/properties/items"
-    ('items', 'items', ('array', (('ref', (), (), ('planner.modules.learning.generated.views', 'SignalView')),), (), ()), True, None, False, ''),
+    (
+        "items",
+        "items",
+        ("array", (("ref", (), (), ("planner.modules.learning.generated.views", "SignalView")),), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:signals:v1#/properties/next_cursor"
-    ('next_cursor', 'next_cursor', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "next_cursor",
+        "next_cursor",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:view:signals:v1#/properties/has_more"
-    ('has_more', 'has_more', ('bool', (), (), ()), True, None, False, ''),
+    ("has_more", "has_more", ("bool", (), (), ()), True, None, False, ""),
 )
-_SPEC_SignalsView = ('record', (), (), ('planner.modules.learning.generated.views', 'SignalsView'))
+_SPEC_SignalsView = ("record", (), (), ("planner.modules.learning.generated.views", "SignalsView"))
 _JSON_MODE_SignalsView = True
+
 
 def signals_view_from_json(data: Any) -> SignalsView:
     return record_from_json(SignalsView, data, json_mode=True)
+
 
 def signals_view_to_json(data: SignalsView) -> Any:
     return record_from_json(SignalsView, data, json_mode=True)

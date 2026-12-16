@@ -10,15 +10,17 @@ from typing import Any
 
 from planner.kernel.generated._codec import convert
 
-__all__ = ['ExportsDefinitions', 'exports_definitions_from_json', 'exports_definitions_to_json']
+__all__ = ["ExportsDefinitions", "exports_definitions_from_json", "exports_definitions_to_json"]
 
 
 type ExportsDefinitions = Any
-_SPEC_ExportsDefinitions = ('any', (), (), ())
+_SPEC_ExportsDefinitions = ("any", (), (), ())
 _JSON_MODE_ExportsDefinitions = True
+
 
 def exports_definitions_from_json(data: Any) -> ExportsDefinitions:
     return convert(_SPEC_ExportsDefinitions, data, json_mode=True)
+
 
 def exports_definitions_to_json(data: ExportsDefinitions) -> Any:
     return convert(_SPEC_ExportsDefinitions, data, encode=True, json_mode=True)

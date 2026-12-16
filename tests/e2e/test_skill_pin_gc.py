@@ -13,7 +13,6 @@ import sys
 import threading
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,12 +21,11 @@ from uuid import UUID
 
 import pytest
 
-from planner.bootstrap import App, StaticTokenPepper, build_app, build_memory_app, token_authenticator
+from planner.bootstrap import App, build_app, build_memory_app
 from planner.entrypoints.api import create_app
 from planner.kernel.actor import Actor, PrincipalKind
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, Forbidden, NotFound
-from planner.kernel.gateways import GatewayTable
 from planner.kernel.ids import (
     FileVersionId,
     PrincipalId,
@@ -231,23 +229,6 @@ def _active_pepper(app: App) -> bytes:
     return _PEPPER
 
 
-def _with_preserved_pepper(app: App, pepper: bytes | None) -> App:
-    """Ensure restarted PG apps preserve the initial instance's ``TokenPepperSource``."""
-    if pepper is None or _active_pepper(app) == pepper:
-        return app
-    pepper_gateway = StaticTokenPepper(pepper)
-    entries = dict(app.gateways.entries)
-    entries[TokenPepperSource] = pepper_gateway
-    gateways = GatewayTable(entries, app.gateways.kind)
-    if hasattr(app.bus, "_gateways"):
-        app.bus._gateways = gateways
-    return replace(
-        app,
-        gateways=gateways,
-        authenticator=token_authenticator(app.uow_factory, pepper_gateway, app.clock),
-    )
-
-
 def _open_e2e_app(
     *,
     clock: _MutableClock,
@@ -268,11 +249,14 @@ def _open_e2e_app(
             row = cur.fetchone()
             assert row is not None, "PostgreSQL server_version_num returned no row"
             assert int(row[0]) >= 160000, f"PostgreSQL 16+ required, got {row}"
-        overrides: dict[str, Any] = {"storage.backend": "postgres", "storage.postgres.dsn": dsn}
+        overrides: dict[str, Any] = {
+            "storage.backend": "postgres",
+            "storage.postgres.dsn": dsn,
+            "auth.token_pepper": pepper if pepper is not None else _PEPPER,
+        }
         if instance_id is not None:
             overrides["instance_id"] = str(instance_id)
-        pg_app = build_app(backend="postgres", web_auth=web_auth, settings_overrides=overrides)
-        return _with_preserved_pepper(pg_app, pepper), True
+        return build_app(backend="postgres", web_auth=web_auth, settings_overrides=overrides), True
     kwargs: dict[str, Any] = {
         "clock": clock,
         "entropy": entropy,
@@ -432,7 +416,8 @@ def test_pinned_skill_survives_catalog_update_gc_and_restart_without_skills_pkg(
 
     owner_id = PrincipalId(app1.ids.new_id())
     gc_service_id = PrincipalId(app1.ids.new_id())
-    owner_secret = generate_secret(_StaticEntropy(813).bytes)
+    owner_secret = generate_secret(os.urandom)
+    tag = owner_id.hex[-8:]
 
     skill_v1_body = "# Methodology v1\nPinned content for active run.\n"
     skill_v1_bytes = skill_v1_body.encode("utf-8")
@@ -515,7 +500,10 @@ def test_pinned_skill_survives_catalog_update_gc_and_restart_without_skills_pkg(
     owner_actor = Actor(owner_id, PrincipalKind.HUMAN, "Pin Owner")
     owner_client = app1.client(actor=owner_actor, surface=Surface.API)
     ws_id = WorkspaceId(
-        cast(Any, owner_client.dispatch(CreateWorkspace(slug="pin-ws", title="Pin Workspace"))).workspace_id
+        cast(
+            Any,
+            owner_client.dispatch(CreateWorkspace(slug=f"pin-ws-{tag}", title="Pin Workspace")),
+        ).workspace_id
     )
     proj_id = ProjectId(
         cast(
@@ -523,7 +511,7 @@ def test_pinned_skill_survives_catalog_update_gc_and_restart_without_skills_pkg(
             owner_client.dispatch(
                 CreateProject(
                     workspace_id=ws_id,
-                    slug="pin-proj",
+                    slug=f"pin-proj-{tag}",
                     title="Pin Project",
                     description="Skill pin & GC E2E",
                 )
@@ -533,7 +521,7 @@ def test_pinned_skill_survives_catalog_update_gc_and_restart_without_skills_pkg(
     host_id = cast(
         Any,
         owner_client.dispatch(
-            RegisterHost.from_json({"name": "pin-host", "platform": {"os": "linux", "arch": "x86_64"}})
+            RegisterHost.from_json({"name": f"pin-host-{tag}", "platform": {"os": "linux", "arch": "x86_64"}})
         ),
     ).host_id
     worker_res = cast(
@@ -789,13 +777,14 @@ def test_pinned_skill_survives_catalog_update_gc_and_restart_without_skills_pkg(
     #    - pinned v1 blob MUST survive GC intact
     clock.advance(timedelta(hours=26))
     with app1.uow_factory(
-        RequestMeta("verify-control-expired", Surface.TEST, None, app1.clock.now()), readonly=True
+        RequestMeta("verify-control-expired", Surface.TEST, None, app1.clock.now()), readonly=False
     ) as uow:
         control_before_gc = uow.repo(StagedBlobRepository).get_for_update(control_staged_id)
         assert control_before_gc.expires_at <= app1.clock.now(), (
             f"control staged blob must have expires_at <= app1.clock.now(): "
             f"{control_before_gc.expires_at!r} > {app1.clock.now()!r}"
         )
+        uow.rollback()
     gc_actor = Actor(gc_service_id, PrincipalKind.SERVICE, "staging-gc")
     gc_result = cast(
         Any,

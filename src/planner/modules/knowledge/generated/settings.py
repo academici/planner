@@ -12,7 +12,18 @@ from typing import Any, ClassVar, Self
 
 from planner.kernel.generated._codec import from_settings, record_from_json, record_to_json
 
-__all__ = ['KnowledgeCodeGraphSettings', 'KnowledgeCodeGraphSettingsHostView', 'KnowledgeCodeGraphSettingsWorkView', 'KnowledgeDigestSettings', 'KnowledgeDocument', 'KnowledgeGraphSettings', 'KnowledgeHostView', 'KnowledgeLessonsSettings', 'KnowledgeMemorySettings', 'KnowledgeSettings']
+__all__ = [
+    "KnowledgeCodeGraphSettings",
+    "KnowledgeCodeGraphSettingsHostView",
+    "KnowledgeCodeGraphSettingsWorkView",
+    "KnowledgeDigestSettings",
+    "KnowledgeDocument",
+    "KnowledgeGraphSettings",
+    "KnowledgeHostView",
+    "KnowledgeLessonsSettings",
+    "KnowledgeMemorySettings",
+    "KnowledgeSettings",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,10 +35,10 @@ class KnowledgeCodeGraphSettings:
     serena_schema_pin: str
     stale_after_hours: int
     keep_generations: int
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -39,34 +50,98 @@ class KnowledgeCodeGraphSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeCodeGraphSettings._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/enabled"
-    ('enabled', 'enabled', ('bool', (), (), ()), True, False, True, 'knowledge.code_graph.enabled'),
+    ("enabled", "enabled", ("bool", (), (), ()), True, False, True, "knowledge.code_graph.enabled"),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/argv"
-    ('argv', 'argv', ('array', (('str', (), (), ()),), (), ()), True, ['uvx', '--from', 'git+https://github.com/oraios/serena', 'serena', 'start-mcp-server', '--project', '{root}'], False, 'knowledge.code_graph.argv'),
+    (
+        "argv",
+        "argv",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        [
+            "uvx",
+            "--from",
+            "git+https://github.com/oraios/serena",
+            "serena",
+            "start-mcp-server",
+            "--project",
+            "{root}",
+        ],
+        False,
+        "knowledge.code_graph.argv",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/index_argv"
-    ('index_argv', 'index_argv', ('array', (('str', (), (), ()),), (), ()), True, ['uvx', '--from', 'git+https://github.com/oraios/serena', 'serena', 'project', 'index', '{root}'], False, 'knowledge.code_graph.index_argv'),
+    (
+        "index_argv",
+        "index_argv",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        ["uvx", "--from", "git+https://github.com/oraios/serena", "serena", "project", "index", "{root}"],
+        False,
+        "knowledge.code_graph.index_argv",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/ignores"
-    ('ignores', 'ignores', ('array', (('str', (), (), ()),), (), ()), True, ['vendor', 'node_modules', '.git'], False, 'knowledge.code_graph.ignores'),
+    (
+        "ignores",
+        "ignores",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        ["vendor", "node_modules", ".git"],
+        False,
+        "knowledge.code_graph.ignores",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/serena_schema_pin"
-    ('serena_schema_pin', 'serena_schema_pin', ('str', (), (), ()), True, '', True, 'knowledge.code_graph.serena_schema_pin'),
+    (
+        "serena_schema_pin",
+        "serena_schema_pin",
+        ("str", (), (), ()),
+        True,
+        "",
+        True,
+        "knowledge.code_graph.serena_schema_pin",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/stale_after_hours"
-    ('stale_after_hours', 'stale_after_hours', ('int', (), (), ()), True, 24, True, 'knowledge.code_graph.stale_after_hours'),
+    (
+        "stale_after_hours",
+        "stale_after_hours",
+        ("int", (), (), ()),
+        True,
+        24,
+        True,
+        "knowledge.code_graph.stale_after_hours",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/keep_generations"
-    ('keep_generations', 'keep_generations', ('int', (), (), ()), True, 3, True, 'knowledge.code_graph.keep_generations'),
+    (
+        "keep_generations",
+        "keep_generations",
+        ("int", (), (), ()),
+        True,
+        3,
+        True,
+        "knowledge.code_graph.keep_generations",
+    ),
 )
-_SPEC_KnowledgeCodeGraphSettings = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeCodeGraphSettings'))
+_SPEC_KnowledgeCodeGraphSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeCodeGraphSettings"),
+)
 _JSON_MODE_KnowledgeCodeGraphSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeCodeGraphSettingsHostView:
     argv: tuple[str, ...]
     index_argv: tuple[str, ...]
     serena_schema_pin: str
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -78,16 +153,56 @@ class KnowledgeCodeGraphSettingsHostView:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeCodeGraphSettingsHostView._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/argv"
-    ('argv', 'argv', ('array', (('str', (), (), ()),), (), ()), True, ['uvx', '--from', 'git+https://github.com/oraios/serena', 'serena', 'start-mcp-server', '--project', '{root}'], False, 'knowledge.code_graph.argv'),
+    (
+        "argv",
+        "argv",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        [
+            "uvx",
+            "--from",
+            "git+https://github.com/oraios/serena",
+            "serena",
+            "start-mcp-server",
+            "--project",
+            "{root}",
+        ],
+        False,
+        "knowledge.code_graph.argv",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/index_argv"
-    ('index_argv', 'index_argv', ('array', (('str', (), (), ()),), (), ()), True, ['uvx', '--from', 'git+https://github.com/oraios/serena', 'serena', 'project', 'index', '{root}'], False, 'knowledge.code_graph.index_argv'),
+    (
+        "index_argv",
+        "index_argv",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        ["uvx", "--from", "git+https://github.com/oraios/serena", "serena", "project", "index", "{root}"],
+        False,
+        "knowledge.code_graph.index_argv",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/serena_schema_pin"
-    ('serena_schema_pin', 'serena_schema_pin', ('str', (), (), ()), True, '', True, 'knowledge.code_graph.serena_schema_pin'),
+    (
+        "serena_schema_pin",
+        "serena_schema_pin",
+        ("str", (), (), ()),
+        True,
+        "",
+        True,
+        "knowledge.code_graph.serena_schema_pin",
+    ),
 )
-_SPEC_KnowledgeCodeGraphSettingsHostView = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeCodeGraphSettingsHostView'))
+_SPEC_KnowledgeCodeGraphSettingsHostView = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeCodeGraphSettingsHostView"),
+)
 _JSON_MODE_KnowledgeCodeGraphSettingsHostView = False
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeCodeGraphSettingsWorkView:
@@ -95,10 +210,10 @@ class KnowledgeCodeGraphSettingsWorkView:
     ignores: tuple[str, ...]
     stale_after_hours: int
     keep_generations: int
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -110,27 +225,59 @@ class KnowledgeCodeGraphSettingsWorkView:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeCodeGraphSettingsWorkView._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/enabled"
-    ('enabled', 'enabled', ('bool', (), (), ()), True, False, True, 'knowledge.code_graph.enabled'),
+    ("enabled", "enabled", ("bool", (), (), ()), True, False, True, "knowledge.code_graph.enabled"),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/ignores"
-    ('ignores', 'ignores', ('array', (('str', (), (), ()),), (), ()), True, ['vendor', 'node_modules', '.git'], False, 'knowledge.code_graph.ignores'),
+    (
+        "ignores",
+        "ignores",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        ["vendor", "node_modules", ".git"],
+        False,
+        "knowledge.code_graph.ignores",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/stale_after_hours"
-    ('stale_after_hours', 'stale_after_hours', ('int', (), (), ()), True, 24, True, 'knowledge.code_graph.stale_after_hours'),
+    (
+        "stale_after_hours",
+        "stale_after_hours",
+        ("int", (), (), ()),
+        True,
+        24,
+        True,
+        "knowledge.code_graph.stale_after_hours",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph/properties/keep_generations"
-    ('keep_generations', 'keep_generations', ('int', (), (), ()), True, 3, True, 'knowledge.code_graph.keep_generations'),
+    (
+        "keep_generations",
+        "keep_generations",
+        ("int", (), (), ()),
+        True,
+        3,
+        True,
+        "knowledge.code_graph.keep_generations",
+    ),
 )
-_SPEC_KnowledgeCodeGraphSettingsWorkView = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeCodeGraphSettingsWorkView'))
+_SPEC_KnowledgeCodeGraphSettingsWorkView = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeCodeGraphSettingsWorkView"),
+)
 _JSON_MODE_KnowledgeCodeGraphSettingsWorkView = False
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeDigestSettings:
     budget_chars: int
     item_max_chars: int
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -142,14 +289,30 @@ class KnowledgeDigestSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeDigestSettings._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/digest/properties/budget_chars"
-    ('budget_chars', 'budget_chars', ('int', (), (), ()), True, 4000, True, 'knowledge.digest.budget_chars'),
+    ("budget_chars", "budget_chars", ("int", (), (), ()), True, 4000, True, "knowledge.digest.budget_chars"),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/digest/properties/item_max_chars"
-    ('item_max_chars', 'item_max_chars', ('int', (), (), ()), True, 500, True, 'knowledge.digest.item_max_chars'),
+    (
+        "item_max_chars",
+        "item_max_chars",
+        ("int", (), (), ()),
+        True,
+        500,
+        True,
+        "knowledge.digest.item_max_chars",
+    ),
 )
-_SPEC_KnowledgeDigestSettings = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeDigestSettings'))
+_SPEC_KnowledgeDigestSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeDigestSettings"),
+)
 _JSON_MODE_KnowledgeDigestSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeGraphSettings:
@@ -158,10 +321,10 @@ class KnowledgeGraphSettings:
     max_depth: int
     max_nodes: int
     import_max_bytes: int
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -173,28 +336,52 @@ class KnowledgeGraphSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeGraphSettings._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/graph/properties/enabled"
-    ('enabled', 'enabled', ('bool', (), (), ()), True, True, True, 'knowledge.graph.enabled'),
+    ("enabled", "enabled", ("bool", (), (), ()), True, True, True, "knowledge.graph.enabled"),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/graph/properties/namespaces"
-    ('namespaces', 'namespaces', ('array', (('str', (), (), ()),), (), ()), True, ['default'], False, 'knowledge.graph.namespaces'),
+    (
+        "namespaces",
+        "namespaces",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        ["default"],
+        False,
+        "knowledge.graph.namespaces",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/graph/properties/max_depth"
-    ('max_depth', 'max_depth', ('int', (), (), ()), True, 4, True, 'knowledge.graph.max_depth'),
+    ("max_depth", "max_depth", ("int", (), (), ()), True, 4, True, "knowledge.graph.max_depth"),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/graph/properties/max_nodes"
-    ('max_nodes', 'max_nodes', ('int', (), (), ()), True, 5000, True, 'knowledge.graph.max_nodes'),
+    ("max_nodes", "max_nodes", ("int", (), (), ()), True, 5000, True, "knowledge.graph.max_nodes"),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/graph/properties/import_max_bytes"
-    ('import_max_bytes', 'import_max_bytes', ('int', (), (), ()), True, 33554432, True, 'knowledge.graph.import_max_bytes'),
+    (
+        "import_max_bytes",
+        "import_max_bytes",
+        ("int", (), (), ()),
+        True,
+        33554432,
+        True,
+        "knowledge.graph.import_max_bytes",
+    ),
 )
-_SPEC_KnowledgeGraphSettings = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeGraphSettings'))
+_SPEC_KnowledgeGraphSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeGraphSettings"),
+)
 _JSON_MODE_KnowledgeGraphSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeLessonsSettings:
     inject_min_confidence: float
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -206,12 +393,28 @@ class KnowledgeLessonsSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeLessonsSettings._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/lessons/properties/inject_min_confidence"
-    ('inject_min_confidence', 'inject_min_confidence', ('float', (), (), ()), True, 0.8, True, 'knowledge.lessons.inject_min_confidence'),
+    (
+        "inject_min_confidence",
+        "inject_min_confidence",
+        ("float", (), (), ()),
+        True,
+        0.8,
+        True,
+        "knowledge.lessons.inject_min_confidence",
+    ),
 )
-_SPEC_KnowledgeLessonsSettings = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeLessonsSettings'))
+_SPEC_KnowledgeLessonsSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeLessonsSettings"),
+)
 _JSON_MODE_KnowledgeLessonsSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeMemorySettings:
@@ -224,10 +427,10 @@ class KnowledgeMemorySettings:
     namespaces: tuple[str, ...]
     retention_days: int
     health_probe_ttl_seconds: int
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -239,41 +442,98 @@ class KnowledgeMemorySettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeMemorySettings._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory/properties/default_ttl_hours"
-    ('default_ttl_hours', 'default_ttl_hours', ('int', (), (), ()), True, 48, True, 'knowledge.memory.default_ttl_hours'),
+    (
+        "default_ttl_hours",
+        "default_ttl_hours",
+        ("int", (), (), ()),
+        True,
+        48,
+        True,
+        "knowledge.memory.default_ttl_hours",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory/properties/max_ttl_hours"
-    ('max_ttl_hours', 'max_ttl_hours', ('int', (), (), ()), True, 72, True, 'knowledge.memory.max_ttl_hours'),
+    ("max_ttl_hours", "max_ttl_hours", ("int", (), (), ()), True, 72, True, "knowledge.memory.max_ttl_hours"),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory/properties/max_chars"
-    ('max_chars', 'max_chars', ('int', (), (), ()), True, 800, True, 'knowledge.memory.max_chars'),
+    ("max_chars", "max_chars", ("int", (), (), ()), True, 800, True, "knowledge.memory.max_chars"),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory/properties/max_live_per_scope"
-    ('max_live_per_scope', 'max_live_per_scope', ('int', (), (), ()), True, 8, True, 'knowledge.memory.max_live_per_scope'),
+    (
+        "max_live_per_scope",
+        "max_live_per_scope",
+        ("int", (), (), ()),
+        True,
+        8,
+        True,
+        "knowledge.memory.max_live_per_scope",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory/properties/recall_limit"
-    ('recall_limit', 'recall_limit', ('int', (), (), ()), True, 20, True, 'knowledge.memory.recall_limit'),
+    ("recall_limit", "recall_limit", ("int", (), (), ()), True, 20, True, "knowledge.memory.recall_limit"),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory/properties/recall_shared_limit"
-    ('recall_shared_limit', 'recall_shared_limit', ('int', (), (), ()), True, 5, True, 'knowledge.memory.recall_shared_limit'),
+    (
+        "recall_shared_limit",
+        "recall_shared_limit",
+        ("int", (), (), ()),
+        True,
+        5,
+        True,
+        "knowledge.memory.recall_shared_limit",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory/properties/namespaces"
-    ('namespaces', 'namespaces', ('array', (('str', (), (), ()),), (), ()), True, [], True, 'knowledge.memory.namespaces'),
+    (
+        "namespaces",
+        "namespaces",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        [],
+        True,
+        "knowledge.memory.namespaces",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory/properties/retention_days"
-    ('retention_days', 'retention_days', ('int', (), (), ()), True, 7, True, 'knowledge.memory.retention_days'),
+    (
+        "retention_days",
+        "retention_days",
+        ("int", (), (), ()),
+        True,
+        7,
+        True,
+        "knowledge.memory.retention_days",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory/properties/health_probe_ttl_seconds"
-    ('health_probe_ttl_seconds', 'health_probe_ttl_seconds', ('int', (), (), ()), True, 300, True, 'knowledge.memory.health_probe_ttl_seconds'),
+    (
+        "health_probe_ttl_seconds",
+        "health_probe_ttl_seconds",
+        ("int", (), (), ()),
+        True,
+        300,
+        True,
+        "knowledge.memory.health_probe_ttl_seconds",
+    ),
 )
-_SPEC_KnowledgeMemorySettings = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeMemorySettings'))
+_SPEC_KnowledgeMemorySettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeMemorySettings"),
+)
 _JSON_MODE_KnowledgeMemorySettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeDocument:
     "Settings section 'knowledge' owned by knowledge. Every leaf carries x-skm metadata read by the settings registry."
+
     memory: KnowledgeMemorySettings
     digest: KnowledgeDigestSettings
     graph: KnowledgeGraphSettings
     code_graph: KnowledgeCodeGraphSettings
     lessons: KnowledgeLessonsSettings
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -285,34 +545,84 @@ class KnowledgeDocument:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeDocument._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory"
-    ('memory', 'memory', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeMemorySettings')), True, None, False, ''),
+    (
+        "memory",
+        "memory",
+        ("ref", (), (), ("planner.modules.knowledge.generated.settings", "KnowledgeMemorySettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/digest"
-    ('digest', 'digest', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeDigestSettings')), True, None, False, ''),
+    (
+        "digest",
+        "digest",
+        ("ref", (), (), ("planner.modules.knowledge.generated.settings", "KnowledgeDigestSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/graph"
-    ('graph', 'graph', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeGraphSettings')), True, None, False, ''),
+    (
+        "graph",
+        "graph",
+        ("ref", (), (), ("planner.modules.knowledge.generated.settings", "KnowledgeGraphSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph"
-    ('code_graph', 'code_graph', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeCodeGraphSettings')), True, None, False, ''),
+    (
+        "code_graph",
+        "code_graph",
+        ("ref", (), (), ("planner.modules.knowledge.generated.settings", "KnowledgeCodeGraphSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/lessons"
-    ('lessons', 'lessons', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeLessonsSettings')), True, None, False, ''),
+    (
+        "lessons",
+        "lessons",
+        ("ref", (), (), ("planner.modules.knowledge.generated.settings", "KnowledgeLessonsSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_KnowledgeDocument = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeDocument'))
+_SPEC_KnowledgeDocument = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeDocument"),
+)
 _JSON_MODE_KnowledgeDocument = False
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeHostView:
     "Settings section 'knowledge' owned by knowledge. Every leaf carries x-skm metadata read by the settings registry."
+
     code_graph: KnowledgeCodeGraphSettingsHostView
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
         return from_settings(cls, values)
-    CONFIG_CHAIN: ClassVar[str] = 'host'
+
+    CONFIG_CHAIN: ClassVar[str] = "host"
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Self:
@@ -320,30 +630,53 @@ class KnowledgeHostView:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeHostView._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph"
-    ('code_graph', 'code_graph', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeCodeGraphSettingsHostView')), True, None, False, ''),
+    (
+        "code_graph",
+        "code_graph",
+        (
+            "ref",
+            (),
+            (),
+            ("planner.modules.knowledge.generated.settings", "KnowledgeCodeGraphSettingsHostView"),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_KnowledgeHostView = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeHostView'))
+_SPEC_KnowledgeHostView = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeHostView"),
+)
 _JSON_MODE_KnowledgeHostView = False
+
 
 @dataclass(frozen=True, slots=True)
 class KnowledgeSettings:
     "Settings section 'knowledge' owned by knowledge. Every leaf carries x-skm metadata read by the settings registry."
+
     memory: KnowledgeMemorySettings
     digest: KnowledgeDigestSettings
     graph: KnowledgeGraphSettings
     code_graph: KnowledgeCodeGraphSettingsWorkView
     lessons: KnowledgeLessonsSettings
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:knowledge:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:knowledge:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'knowledge'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0'
+    SECTION: ClassVar[str] = "knowledge"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:1b8cae1cd188442402c3abb390c3c0d39128fc20939214301ea75433f3207ad0"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
         return from_settings(cls, values)
-    CONFIG_CHAIN: ClassVar[str] = 'work'
+
+    CONFIG_CHAIN: ClassVar[str] = "work"
     _HOST_VIEW: ClassVar[type]
 
     @classmethod
@@ -352,18 +685,70 @@ class KnowledgeSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 KnowledgeSettings._FIELDS = (
     # schema field: "urn:planner:settings:knowledge:v1#/properties/memory"
-    ('memory', 'memory', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeMemorySettings')), True, None, False, ''),
+    (
+        "memory",
+        "memory",
+        ("ref", (), (), ("planner.modules.knowledge.generated.settings", "KnowledgeMemorySettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/digest"
-    ('digest', 'digest', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeDigestSettings')), True, None, False, ''),
+    (
+        "digest",
+        "digest",
+        ("ref", (), (), ("planner.modules.knowledge.generated.settings", "KnowledgeDigestSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/graph"
-    ('graph', 'graph', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeGraphSettings')), True, None, False, ''),
+    (
+        "graph",
+        "graph",
+        ("ref", (), (), ("planner.modules.knowledge.generated.settings", "KnowledgeGraphSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/code_graph"
-    ('code_graph', 'code_graph', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeCodeGraphSettingsWorkView')), True, None, False, ''),
+    (
+        "code_graph",
+        "code_graph",
+        (
+            "ref",
+            (),
+            (),
+            ("planner.modules.knowledge.generated.settings", "KnowledgeCodeGraphSettingsWorkView"),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:knowledge:v1#/properties/lessons"
-    ('lessons', 'lessons', ('ref', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeLessonsSettings')), True, None, False, ''),
+    (
+        "lessons",
+        "lessons",
+        ("ref", (), (), ("planner.modules.knowledge.generated.settings", "KnowledgeLessonsSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_KnowledgeSettings = ('record', (), (), ('planner.modules.knowledge.generated.settings', 'KnowledgeSettings'))
+_SPEC_KnowledgeSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.settings", "KnowledgeSettings"),
+)
 _JSON_MODE_KnowledgeSettings = False
 KnowledgeSettings._HOST_VIEW = KnowledgeHostView

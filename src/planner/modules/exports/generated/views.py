@@ -14,35 +14,85 @@ from uuid import UUID
 
 from planner.kernel.generated._codec import convert, record_from_json, record_to_json
 
-__all__ = ['PendingNoteView', 'PendingNoteViewDefsJsonValue', 'PendingNotesView', 'PlanMarkdownView', 'RunReportView', 'RunReportViewDefsJsonValue', 'RunReportViewDefsRunReportMetrics', 'VaultNoteListItemView', 'VaultNoteListItemViewDefsVaultNoteWrite', 'VaultNotesView', 'pending_note_view_defs_json_value_from_json', 'pending_note_view_defs_json_value_to_json', 'run_report_view_defs_json_value_from_json', 'run_report_view_defs_json_value_to_json']
+__all__ = [
+    "PendingNoteView",
+    "PendingNoteViewDefsJsonValue",
+    "PendingNotesView",
+    "PlanMarkdownView",
+    "RunReportView",
+    "RunReportViewDefsJsonValue",
+    "RunReportViewDefsRunReportMetrics",
+    "VaultNoteListItemView",
+    "VaultNoteListItemViewDefsVaultNoteWrite",
+    "VaultNotesView",
+    "pending_note_view_defs_json_value_from_json",
+    "pending_note_view_defs_json_value_to_json",
+    "run_report_view_defs_json_value_from_json",
+    "run_report_view_defs_json_value_to_json",
+]
 
 
-type PendingNoteViewDefsJsonValue = str | float | bool | None | tuple[PendingNoteViewDefsJsonValue, ...] | Mapping[str, PendingNoteViewDefsJsonValue]
-_SPEC_PendingNoteViewDefsJsonValue = ('union', (('union', (('str', (), (), ()), ('float', (), (), ()), ('bool', (), (), ()), ('null', (), (), ())), (), ()), ('array', (('ref', (), (), ('planner.modules.exports.generated.views', 'PendingNoteViewDefsJsonValue')),), (), ()), ('map', (('ref', (), (), ('planner.modules.exports.generated.views', 'PendingNoteViewDefsJsonValue')),), (), ())), (), ())
+type PendingNoteViewDefsJsonValue = (
+    str
+    | float
+    | bool
+    | None
+    | tuple[PendingNoteViewDefsJsonValue, ...]
+    | Mapping[str, PendingNoteViewDefsJsonValue]
+)
+_SPEC_PendingNoteViewDefsJsonValue = (
+    "union",
+    (
+        (
+            "union",
+            (("str", (), (), ()), ("float", (), (), ()), ("bool", (), (), ()), ("null", (), (), ())),
+            (),
+            (),
+        ),
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.exports.generated.views", "PendingNoteViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.exports.generated.views", "PendingNoteViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+    ),
+    (),
+    (),
+)
 _JSON_MODE_PendingNoteViewDefsJsonValue = False
+
 
 def pending_note_view_defs_json_value_from_json(data: Any) -> PendingNoteViewDefsJsonValue:
     return convert(_SPEC_PendingNoteViewDefsJsonValue, data, json_mode=False)
 
+
 def pending_note_view_defs_json_value_to_json(data: PendingNoteViewDefsJsonValue) -> Any:
     return convert(_SPEC_PendingNoteViewDefsJsonValue, data, encode=True, json_mode=False)
 
+
 @dataclass(frozen=True, slots=True)
 class PendingNoteView:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     note_id: UUID
     project_id: UUID
     source_id: UUID
-    kind: Literal['plan_archived', 'run_finished']
+    kind: Literal["plan_archived", "run_finished"]
     name: str
-    subfolder: Literal['plans', 'runs']
+    subfolder: Literal["plans", "runs"]
     body: str
     body_digest: str
     event_id: UUID
     generation: int
     classification: str
     nonportable_refs: tuple[Mapping[str, PendingNoteViewDefsJsonValue], ...]
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:view:pending-note:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:view:pending-note:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -51,42 +101,73 @@ class PendingNoteView:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 PendingNoteView._FIELDS = (
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/note_id"
-    ('note_id', 'note_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("note_id", "note_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/source_id"
-    ('source_id', 'source_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("source_id", "source_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/kind"
-    ('kind', 'kind', ('literal', (), ('plan_archived', 'run_finished'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("plan_archived", "run_finished"), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/name"
-    ('name', 'name', ('str', (), (), ()), True, None, False, ''),
+    ("name", "name", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/subfolder"
-    ('subfolder', 'subfolder', ('literal', (), ('plans', 'runs'), ()), True, None, False, ''),
+    ("subfolder", "subfolder", ("literal", (), ("plans", "runs"), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/body"
-    ('body', 'body', ('str', (), (), ()), True, None, False, ''),
+    ("body", "body", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/body_digest"
-    ('body_digest', 'body_digest', ('str', (), (), ()), True, None, False, ''),
+    ("body_digest", "body_digest", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/event_id"
-    ('event_id', 'event_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("event_id", "event_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/generation"
-    ('generation', 'generation', ('int', (), (), ()), True, None, False, ''),
+    ("generation", "generation", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/classification"
-    ('classification', 'classification', ('str', (), (), ()), True, None, False, ''),
+    ("classification", "classification", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:pending-note:v1#/properties/nonportable_refs"
-    ('nonportable_refs', 'nonportable_refs', ('array', (('map', (('ref', (), (), ('planner.modules.exports.generated.views', 'PendingNoteViewDefsJsonValue')),), (), ()),), (), ()), True, None, False, ''),
+    (
+        "nonportable_refs",
+        "nonportable_refs",
+        (
+            "array",
+            (
+                (
+                    "map",
+                    (
+                        (
+                            "ref",
+                            (),
+                            (),
+                            ("planner.modules.exports.generated.views", "PendingNoteViewDefsJsonValue"),
+                        ),
+                    ),
+                    (),
+                    (),
+                ),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_PendingNoteView = ('record', (), (), ('planner.modules.exports.generated.views', 'PendingNoteView'))
+_SPEC_PendingNoteView = ("record", (), (), ("planner.modules.exports.generated.views", "PendingNoteView"))
 _JSON_MODE_PendingNoteView = False
+
 
 @dataclass(frozen=True, slots=True)
 class PendingNotesView:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     items: tuple[PendingNoteView, ...]
     next_cursor: str | None
     has_more: bool
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:view:pending-notes:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:view:pending-notes:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -95,24 +176,44 @@ class PendingNotesView:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 PendingNotesView._FIELDS = (
     # schema field: "urn:planner:exports:view:pending-notes:v1#/properties/items"
-    ('items', 'items', ('array', (('ref', (), (), ('planner.modules.exports.generated.views', 'PendingNoteView')),), (), ()), True, None, False, ''),
+    (
+        "items",
+        "items",
+        ("array", (("ref", (), (), ("planner.modules.exports.generated.views", "PendingNoteView")),), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:view:pending-notes:v1#/properties/next_cursor"
-    ('next_cursor', 'next_cursor', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "next_cursor",
+        "next_cursor",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:view:pending-notes:v1#/properties/has_more"
-    ('has_more', 'has_more', ('bool', (), (), ()), True, None, False, ''),
+    ("has_more", "has_more", ("bool", (), (), ()), True, None, False, ""),
 )
-_SPEC_PendingNotesView = ('record', (), (), ('planner.modules.exports.generated.views', 'PendingNotesView'))
+_SPEC_PendingNotesView = ("record", (), (), ("planner.modules.exports.generated.views", "PendingNotesView"))
 _JSON_MODE_PendingNotesView = False
+
 
 @dataclass(frozen=True, slots=True)
 class PlanMarkdownView:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     markdown: str
     suggested_name: str
     digest: str
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:view:plan-markdown:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:view:plan-markdown:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -121,26 +222,62 @@ class PlanMarkdownView:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 PlanMarkdownView._FIELDS = (
     # schema field: "urn:planner:exports:view:plan-markdown:v1#/properties/markdown"
-    ('markdown', 'markdown', ('str', (), (), ()), True, None, False, ''),
+    ("markdown", "markdown", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:plan-markdown:v1#/properties/suggested_name"
-    ('suggested_name', 'suggested_name', ('str', (), (), ()), True, None, False, ''),
+    ("suggested_name", "suggested_name", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:plan-markdown:v1#/properties/digest"
-    ('digest', 'digest', ('str', (), (), ()), True, None, False, ''),
+    ("digest", "digest", ("str", (), (), ()), True, None, False, ""),
 )
-_SPEC_PlanMarkdownView = ('record', (), (), ('planner.modules.exports.generated.views', 'PlanMarkdownView'))
+_SPEC_PlanMarkdownView = ("record", (), (), ("planner.modules.exports.generated.views", "PlanMarkdownView"))
 _JSON_MODE_PlanMarkdownView = False
 
-type RunReportViewDefsJsonValue = str | float | bool | None | tuple[RunReportViewDefsJsonValue, ...] | Mapping[str, RunReportViewDefsJsonValue]
-_SPEC_RunReportViewDefsJsonValue = ('union', (('union', (('str', (), (), ()), ('float', (), (), ()), ('bool', (), (), ()), ('null', (), (), ())), (), ()), ('array', (('ref', (), (), ('planner.modules.exports.generated.views', 'RunReportViewDefsJsonValue')),), (), ()), ('map', (('ref', (), (), ('planner.modules.exports.generated.views', 'RunReportViewDefsJsonValue')),), (), ())), (), ())
+type RunReportViewDefsJsonValue = (
+    str
+    | float
+    | bool
+    | None
+    | tuple[RunReportViewDefsJsonValue, ...]
+    | Mapping[str, RunReportViewDefsJsonValue]
+)
+_SPEC_RunReportViewDefsJsonValue = (
+    "union",
+    (
+        (
+            "union",
+            (("str", (), (), ()), ("float", (), (), ()), ("bool", (), (), ()), ("null", (), (), ())),
+            (),
+            (),
+        ),
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.exports.generated.views", "RunReportViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.exports.generated.views", "RunReportViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+    ),
+    (),
+    (),
+)
 _JSON_MODE_RunReportViewDefsJsonValue = False
+
 
 def run_report_view_defs_json_value_from_json(data: Any) -> RunReportViewDefsJsonValue:
     return convert(_SPEC_RunReportViewDefsJsonValue, data, json_mode=False)
 
+
 def run_report_view_defs_json_value_to_json(data: RunReportViewDefsJsonValue) -> Any:
     return convert(_SPEC_RunReportViewDefsJsonValue, data, encode=True, json_mode=False)
+
 
 @dataclass(frozen=True, slots=True)
 class RunReportViewDefsRunReportMetrics:
@@ -161,7 +298,7 @@ class RunReportViewDefsRunReportMetrics:
     usd: int | None
     active_seconds_by_group: Mapping[str, float]
     wall_seconds: float
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:defs:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:defs:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -170,53 +307,122 @@ class RunReportViewDefsRunReportMetrics:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 RunReportViewDefsRunReportMetrics._FIELDS = (
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/tasks_total"
-    ('tasks_total', 'tasks_total', ('int', (), (), ()), True, None, False, ''),
+    ("tasks_total", "tasks_total", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/tasks_accepted"
-    ('tasks_accepted', 'tasks_accepted', ('int', (), (), ()), True, None, False, ''),
+    ("tasks_accepted", "tasks_accepted", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/tasks_failed"
-    ('tasks_failed', 'tasks_failed', ('int', (), (), ()), True, None, False, ''),
+    ("tasks_failed", "tasks_failed", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/tasks_skipped"
-    ('tasks_skipped', 'tasks_skipped', ('int', (), (), ()), True, None, False, ''),
+    ("tasks_skipped", "tasks_skipped", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/first_pass_rate"
-    ('first_pass_rate', 'first_pass_rate', ('float', (), (), ()), True, None, False, ''),
+    ("first_pass_rate", "first_pass_rate", ("float", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/attempts_per_task"
-    ('attempts_per_task', 'attempts_per_task', ('float', (), (), ()), True, None, False, ''),
+    ("attempts_per_task", "attempts_per_task", ("float", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/check_fix_rounds"
-    ('check_fix_rounds', 'check_fix_rounds', ('int', (), (), ()), True, None, False, ''),
+    ("check_fix_rounds", "check_fix_rounds", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/review_rounds"
-    ('review_rounds', 'review_rounds', ('int', (), (), ()), True, None, False, ''),
+    ("review_rounds", "review_rounds", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/rework_rounds"
-    ('rework_rounds', 'rework_rounds', ('int', (), (), ()), True, None, False, ''),
+    ("rework_rounds", "rework_rounds", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/checks"
-    ('checks', 'checks', ('map', (('ref', (), (), ('planner.modules.exports.generated.views', 'RunReportViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "checks",
+        "checks",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.exports.generated.views", "RunReportViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/findings"
-    ('findings', 'findings', ('map', (('ref', (), (), ('planner.modules.exports.generated.views', 'RunReportViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "findings",
+        "findings",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.exports.generated.views", "RunReportViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/deviations_accepted"
-    ('deviations_accepted', 'deviations_accepted', ('int', (), (), ()), True, None, False, ''),
+    ("deviations_accepted", "deviations_accepted", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/decisions"
-    ('decisions', 'decisions', ('map', (('ref', (), (), ('planner.modules.exports.generated.views', 'RunReportViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "decisions",
+        "decisions",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.exports.generated.views", "RunReportViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/tokens"
-    ('tokens', 'tokens', ('map', (('ref', (), (), ('planner.modules.exports.generated.views', 'RunReportViewDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "tokens",
+        "tokens",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.exports.generated.views", "RunReportViewDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/usd"
-    ('usd', 'usd', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    ("usd", "usd", ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/active_seconds_by_group"
-    ('active_seconds_by_group', 'active_seconds_by_group', ('map', (('float', (), (), ()),), (), ()), True, None, False, ''),
+    (
+        "active_seconds_by_group",
+        "active_seconds_by_group",
+        ("map", (("float", (), (), ()),), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:defs:v1#/$defs/RunReportMetrics/properties/wall_seconds"
-    ('wall_seconds', 'wall_seconds', ('float', (), (), ()), True, None, False, ''),
+    ("wall_seconds", "wall_seconds", ("float", (), (), ()), True, None, False, ""),
 )
-_SPEC_RunReportViewDefsRunReportMetrics = ('record', (), (), ('planner.modules.exports.generated.views', 'RunReportViewDefsRunReportMetrics'))
+_SPEC_RunReportViewDefsRunReportMetrics = (
+    "record",
+    (),
+    (),
+    ("planner.modules.exports.generated.views", "RunReportViewDefsRunReportMetrics"),
+)
 _JSON_MODE_RunReportViewDefsRunReportMetrics = False
+
 
 @dataclass(frozen=True, slots=True)
 class RunReportView:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     markdown: str
     suggested_name: str
     digest: str
     metrics: RunReportViewDefsRunReportMetrics
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:view:run-report:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:view:run-report:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -225,18 +431,29 @@ class RunReportView:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 RunReportView._FIELDS = (
     # schema field: "urn:planner:exports:view:run-report:v1#/properties/markdown"
-    ('markdown', 'markdown', ('str', (), (), ()), True, None, False, ''),
+    ("markdown", "markdown", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:run-report:v1#/properties/suggested_name"
-    ('suggested_name', 'suggested_name', ('str', (), (), ()), True, None, False, ''),
+    ("suggested_name", "suggested_name", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:run-report:v1#/properties/digest"
-    ('digest', 'digest', ('str', (), (), ()), True, None, False, ''),
+    ("digest", "digest", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:run-report:v1#/properties/metrics"
-    ('metrics', 'metrics', ('ref', (), (), ('planner.modules.exports.generated.views', 'RunReportViewDefsRunReportMetrics')), True, None, False, ''),
+    (
+        "metrics",
+        "metrics",
+        ("ref", (), (), ("planner.modules.exports.generated.views", "RunReportViewDefsRunReportMetrics")),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_RunReportView = ('record', (), (), ('planner.modules.exports.generated.views', 'RunReportView'))
+_SPEC_RunReportView = ("record", (), (), ("planner.modules.exports.generated.views", "RunReportView"))
 _JSON_MODE_RunReportView = False
+
 
 @dataclass(frozen=True, slots=True)
 class VaultNoteListItemViewDefsVaultNoteWrite:
@@ -245,11 +462,11 @@ class VaultNoteListItemViewDefsVaultNoteWrite:
     generation: int
     host_id: UUID
     relative_path: str
-    outcome: Literal['created', 'verified_existing', 'modified_existing']
+    outcome: Literal["created", "verified_existing", "modified_existing"]
     expected_digest: str
     observed_digest: str
     written_at: datetime
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:defs:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:defs:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -258,42 +475,59 @@ class VaultNoteListItemViewDefsVaultNoteWrite:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 VaultNoteListItemViewDefsVaultNoteWrite._FIELDS = (
     # schema field: "urn:planner:exports:defs:v1#/$defs/VaultNoteWrite/properties/note_id"
-    ('note_id', 'note_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("note_id", "note_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/VaultNoteWrite/properties/vault_id"
-    ('vault_id', 'vault_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("vault_id", "vault_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/VaultNoteWrite/properties/generation"
-    ('generation', 'generation', ('int', (), (), ()), True, None, False, ''),
+    ("generation", "generation", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/VaultNoteWrite/properties/host_id"
-    ('host_id', 'host_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("host_id", "host_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/VaultNoteWrite/properties/relative_path"
-    ('relative_path', 'relative_path', ('str', (), (), ()), True, None, False, ''),
+    ("relative_path", "relative_path", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/VaultNoteWrite/properties/outcome"
-    ('outcome', 'outcome', ('literal', (), ('created', 'verified_existing', 'modified_existing'), ()), True, None, False, ''),
+    (
+        "outcome",
+        "outcome",
+        ("literal", (), ("created", "verified_existing", "modified_existing"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:defs:v1#/$defs/VaultNoteWrite/properties/expected_digest"
-    ('expected_digest', 'expected_digest', ('str', (), (), ()), True, None, False, ''),
+    ("expected_digest", "expected_digest", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/VaultNoteWrite/properties/observed_digest"
-    ('observed_digest', 'observed_digest', ('str', (), (), ()), True, None, False, ''),
+    ("observed_digest", "observed_digest", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:defs:v1#/$defs/VaultNoteWrite/properties/written_at"
-    ('written_at', 'written_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("written_at", "written_at", ("datetime", (), (), ()), True, None, False, ""),
 )
-_SPEC_VaultNoteListItemViewDefsVaultNoteWrite = ('record', (), (), ('planner.modules.exports.generated.views', 'VaultNoteListItemViewDefsVaultNoteWrite'))
+_SPEC_VaultNoteListItemViewDefsVaultNoteWrite = (
+    "record",
+    (),
+    (),
+    ("planner.modules.exports.generated.views", "VaultNoteListItemViewDefsVaultNoteWrite"),
+)
 _JSON_MODE_VaultNoteListItemViewDefsVaultNoteWrite = False
+
 
 @dataclass(frozen=True, slots=True)
 class VaultNoteListItemView:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     note_id: UUID
-    kind: Literal['plan_archived', 'run_finished']
+    kind: Literal["plan_archived", "run_finished"]
     name: str
-    state: Literal['pending', 'cancelled', 'expired']
+    state: Literal["pending", "cancelled", "expired"]
     generation: int
     created_at: datetime
     requeued_at: datetime | None
     delivery_deadline: datetime
     writes: tuple[VaultNoteListItemViewDefsVaultNoteWrite, ...]
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:view:vault-note-list-item:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:view:vault-note-list-item:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -302,36 +536,73 @@ class VaultNoteListItemView:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 VaultNoteListItemView._FIELDS = (
     # schema field: "urn:planner:exports:view:vault-note-list-item:v1#/properties/note_id"
-    ('note_id', 'note_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("note_id", "note_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:vault-note-list-item:v1#/properties/kind"
-    ('kind', 'kind', ('literal', (), ('plan_archived', 'run_finished'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("plan_archived", "run_finished"), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:vault-note-list-item:v1#/properties/name"
-    ('name', 'name', ('str', (), (), ()), True, None, False, ''),
+    ("name", "name", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:vault-note-list-item:v1#/properties/state"
-    ('state', 'state', ('literal', (), ('pending', 'cancelled', 'expired'), ()), True, None, False, ''),
+    ("state", "state", ("literal", (), ("pending", "cancelled", "expired"), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:vault-note-list-item:v1#/properties/generation"
-    ('generation', 'generation', ('int', (), (), ()), True, None, False, ''),
+    ("generation", "generation", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:vault-note-list-item:v1#/properties/created_at"
-    ('created_at', 'created_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("created_at", "created_at", ("datetime", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:vault-note-list-item:v1#/properties/requeued_at"
-    ('requeued_at', 'requeued_at', ('union', (('datetime', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "requeued_at",
+        "requeued_at",
+        ("union", (("datetime", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:view:vault-note-list-item:v1#/properties/delivery_deadline"
-    ('delivery_deadline', 'delivery_deadline', ('datetime', (), (), ()), True, None, False, ''),
+    ("delivery_deadline", "delivery_deadline", ("datetime", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:view:vault-note-list-item:v1#/properties/writes"
-    ('writes', 'writes', ('array', (('ref', (), (), ('planner.modules.exports.generated.views', 'VaultNoteListItemViewDefsVaultNoteWrite')),), (), ()), True, None, False, ''),
+    (
+        "writes",
+        "writes",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.exports.generated.views", "VaultNoteListItemViewDefsVaultNoteWrite"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_VaultNoteListItemView = ('record', (), (), ('planner.modules.exports.generated.views', 'VaultNoteListItemView'))
+_SPEC_VaultNoteListItemView = (
+    "record",
+    (),
+    (),
+    ("planner.modules.exports.generated.views", "VaultNoteListItemView"),
+)
 _JSON_MODE_VaultNoteListItemView = False
+
 
 @dataclass(frozen=True, slots=True)
 class VaultNotesView:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     items: tuple[VaultNoteListItemView, ...]
     next_cursor: str | None
     has_more: bool
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:view:vault-notes:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:view:vault-notes:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -340,13 +611,36 @@ class VaultNotesView:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 VaultNotesView._FIELDS = (
     # schema field: "urn:planner:exports:view:vault-notes:v1#/properties/items"
-    ('items', 'items', ('array', (('ref', (), (), ('planner.modules.exports.generated.views', 'VaultNoteListItemView')),), (), ()), True, None, False, ''),
+    (
+        "items",
+        "items",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.exports.generated.views", "VaultNoteListItemView")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:view:vault-notes:v1#/properties/next_cursor"
-    ('next_cursor', 'next_cursor', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "next_cursor",
+        "next_cursor",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:view:vault-notes:v1#/properties/has_more"
-    ('has_more', 'has_more', ('bool', (), (), ()), True, None, False, ''),
+    ("has_more", "has_more", ("bool", (), (), ()), True, None, False, ""),
 )
-_SPEC_VaultNotesView = ('record', (), (), ('planner.modules.exports.generated.views', 'VaultNotesView'))
+_SPEC_VaultNotesView = ("record", (), (), ("planner.modules.exports.generated.views", "VaultNotesView"))
 _JSON_MODE_VaultNotesView = False

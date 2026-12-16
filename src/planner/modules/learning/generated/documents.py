@@ -10,266 +10,644 @@ from typing import Any, ForwardRef, NotRequired, TypedDict
 
 from planner.kernel.generated._codec import convert, record_from_json
 
-__all__ = ['ActivitySummary', 'ActivitySummaryAgentsItem', 'ActivitySummaryChecksItem', 'ActivitySummaryErrorLoopsItem', 'ActivitySummaryExposedLessonRefsItem', 'ActivitySummaryTopRereadsItem', 'ActivitySummaryWorkflowRelaunchesItem', 'LearningDefinitions', 'activity_summary_agents_item_from_json', 'activity_summary_agents_item_to_json', 'activity_summary_checks_item_from_json', 'activity_summary_checks_item_to_json', 'activity_summary_error_loops_item_from_json', 'activity_summary_error_loops_item_to_json', 'activity_summary_exposed_lesson_refs_item_from_json', 'activity_summary_exposed_lesson_refs_item_to_json', 'activity_summary_from_json', 'activity_summary_to_json', 'activity_summary_top_rereads_item_from_json', 'activity_summary_top_rereads_item_to_json', 'activity_summary_workflow_relaunches_item_from_json', 'activity_summary_workflow_relaunches_item_to_json', 'learning_definitions_from_json', 'learning_definitions_to_json']
+__all__ = [
+    "ActivitySummary",
+    "ActivitySummaryAgentsItem",
+    "ActivitySummaryChecksItem",
+    "ActivitySummaryErrorLoopsItem",
+    "ActivitySummaryExposedLessonRefsItem",
+    "ActivitySummaryTopRereadsItem",
+    "ActivitySummaryWorkflowRelaunchesItem",
+    "LearningDefinitions",
+    "activity_summary_agents_item_from_json",
+    "activity_summary_agents_item_to_json",
+    "activity_summary_checks_item_from_json",
+    "activity_summary_checks_item_to_json",
+    "activity_summary_error_loops_item_from_json",
+    "activity_summary_error_loops_item_to_json",
+    "activity_summary_exposed_lesson_refs_item_from_json",
+    "activity_summary_exposed_lesson_refs_item_to_json",
+    "activity_summary_from_json",
+    "activity_summary_to_json",
+    "activity_summary_top_rereads_item_from_json",
+    "activity_summary_top_rereads_item_to_json",
+    "activity_summary_workflow_relaunches_item_from_json",
+    "activity_summary_workflow_relaunches_item_to_json",
+    "learning_definitions_from_json",
+    "learning_definitions_to_json",
+]
 
 
-ActivitySummaryAgentsItem = TypedDict('ActivitySummaryAgentsItem', {
-    'label': ForwardRef('str'),
-    'input_tokens': ForwardRef('int | None'),
-    'cache_read_tokens': ForwardRef('int | None'),
-    'messages': ForwardRef('int | None'),
-})
+ActivitySummaryAgentsItem = TypedDict(
+    "ActivitySummaryAgentsItem",
+    {
+        "label": ForwardRef("str"),
+        "input_tokens": ForwardRef("int | None"),
+        "cache_read_tokens": ForwardRef("int | None"),
+        "messages": ForwardRef("int | None"),
+    },
+)
 ActivitySummaryAgentsItem._JSON_MODE = True
 ActivitySummaryAgentsItem._FIELDS = (
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/agents/items/properties/label"
-    ('label', 'label', ('str', (), (), ()), True, None, False, ''),
+    ("label", "label", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/agents/items/properties/input_tokens"
-    ('input_tokens', 'input_tokens', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "input_tokens",
+        "input_tokens",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/agents/items/properties/cache_read_tokens"
-    ('cache_read_tokens', 'cache_read_tokens', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "cache_read_tokens",
+        "cache_read_tokens",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/agents/items/properties/messages"
-    ('messages', 'messages', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "messages",
+        "messages",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_ActivitySummaryAgentsItem = ('record', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryAgentsItem'))
+_SPEC_ActivitySummaryAgentsItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.documents", "ActivitySummaryAgentsItem"),
+)
 _JSON_MODE_ActivitySummaryAgentsItem = True
+
 
 def activity_summary_agents_item_from_json(data: Any) -> ActivitySummaryAgentsItem:
     return record_from_json(ActivitySummaryAgentsItem, data, json_mode=True)
 
+
 def activity_summary_agents_item_to_json(data: ActivitySummaryAgentsItem) -> Any:
     return record_from_json(ActivitySummaryAgentsItem, data, json_mode=True)
 
-ActivitySummaryChecksItem = TypedDict('ActivitySummaryChecksItem', {
-    'command': ForwardRef('str | None'),
-    'ok': ForwardRef('bool'),
-    'origin': ForwardRef("Literal['agent_shell', 'check_execution']"),
-    'check_key': NotRequired[ForwardRef('str | None')],
-})
+
+ActivitySummaryChecksItem = TypedDict(
+    "ActivitySummaryChecksItem",
+    {
+        "command": ForwardRef("str | None"),
+        "ok": ForwardRef("bool"),
+        "origin": ForwardRef("Literal['agent_shell', 'check_execution']"),
+        "check_key": NotRequired[ForwardRef("str | None")],
+    },
+)
 ActivitySummaryChecksItem._JSON_MODE = True
 ActivitySummaryChecksItem._FIELDS = (
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/checks/items/properties/command"
-    ('command', 'command', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "command",
+        "command",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/checks/items/properties/ok"
-    ('ok', 'ok', ('bool', (), (), ()), True, None, False, ''),
+    ("ok", "ok", ("bool", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/checks/items/properties/origin"
-    ('origin', 'origin', ('literal', (), ('agent_shell', 'check_execution'), ()), True, None, False, ''),
+    ("origin", "origin", ("literal", (), ("agent_shell", "check_execution"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/checks/items/properties/check_key"
-    ('check_key', 'check_key', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "check_key",
+        "check_key",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_ActivitySummaryChecksItem = ('record', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryChecksItem'))
+_SPEC_ActivitySummaryChecksItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.documents", "ActivitySummaryChecksItem"),
+)
 _JSON_MODE_ActivitySummaryChecksItem = True
+
 
 def activity_summary_checks_item_from_json(data: Any) -> ActivitySummaryChecksItem:
     return record_from_json(ActivitySummaryChecksItem, data, json_mode=True)
 
+
 def activity_summary_checks_item_to_json(data: ActivitySummaryChecksItem) -> Any:
     return record_from_json(ActivitySummaryChecksItem, data, json_mode=True)
 
-ActivitySummaryErrorLoopsItem = TypedDict('ActivitySummaryErrorLoopsItem', {
-    'tool': ForwardRef('str'),
-    'length': ForwardRef('int'),
-    'snippet': NotRequired[ForwardRef('str')],
-})
+
+ActivitySummaryErrorLoopsItem = TypedDict(
+    "ActivitySummaryErrorLoopsItem",
+    {
+        "tool": ForwardRef("str"),
+        "length": ForwardRef("int"),
+        "snippet": NotRequired[ForwardRef("str")],
+    },
+)
 ActivitySummaryErrorLoopsItem._JSON_MODE = True
 ActivitySummaryErrorLoopsItem._FIELDS = (
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/error_loops/items/properties/tool"
-    ('tool', 'tool', ('str', (), (), ()), True, None, False, ''),
+    ("tool", "tool", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/error_loops/items/properties/length"
-    ('length', 'length', ('int', (), (), ()), True, None, False, ''),
+    ("length", "length", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/error_loops/items/properties/snippet"
-    ('snippet', 'snippet', ('str', (), (), ()), False, None, False, ''),
+    ("snippet", "snippet", ("str", (), (), ()), False, None, False, ""),
 )
-_SPEC_ActivitySummaryErrorLoopsItem = ('record', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryErrorLoopsItem'))
+_SPEC_ActivitySummaryErrorLoopsItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.documents", "ActivitySummaryErrorLoopsItem"),
+)
 _JSON_MODE_ActivitySummaryErrorLoopsItem = True
+
 
 def activity_summary_error_loops_item_from_json(data: Any) -> ActivitySummaryErrorLoopsItem:
     return record_from_json(ActivitySummaryErrorLoopsItem, data, json_mode=True)
 
+
 def activity_summary_error_loops_item_to_json(data: ActivitySummaryErrorLoopsItem) -> Any:
     return record_from_json(ActivitySummaryErrorLoopsItem, data, json_mode=True)
 
-ActivitySummaryExposedLessonRefsItem = TypedDict('ActivitySummaryExposedLessonRefsItem', {
-    'id': ForwardRef('str'),
-    'version': ForwardRef('str'),
-    'content_digest': ForwardRef('str'),
-})
+
+ActivitySummaryExposedLessonRefsItem = TypedDict(
+    "ActivitySummaryExposedLessonRefsItem",
+    {
+        "id": ForwardRef("str"),
+        "version": ForwardRef("str"),
+        "content_digest": ForwardRef("str"),
+    },
+)
 ActivitySummaryExposedLessonRefsItem._JSON_MODE = True
 ActivitySummaryExposedLessonRefsItem._FIELDS = (
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/exposed_lesson_refs/items/properties/id"
-    ('id', 'id', ('uuid', (), (), ()), True, None, False, ''),
+    ("id", "id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/exposed_lesson_refs/items/properties/version"
-    ('version', 'version', ('str', (), (), ()), True, None, False, ''),
+    ("version", "version", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/exposed_lesson_refs/items/properties/content_digest"
-    ('content_digest', 'content_digest', ('str', (), (), ()), True, None, False, ''),
+    ("content_digest", "content_digest", ("str", (), (), ()), True, None, False, ""),
 )
-_SPEC_ActivitySummaryExposedLessonRefsItem = ('record', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryExposedLessonRefsItem'))
+_SPEC_ActivitySummaryExposedLessonRefsItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.documents", "ActivitySummaryExposedLessonRefsItem"),
+)
 _JSON_MODE_ActivitySummaryExposedLessonRefsItem = True
+
 
 def activity_summary_exposed_lesson_refs_item_from_json(data: Any) -> ActivitySummaryExposedLessonRefsItem:
     return record_from_json(ActivitySummaryExposedLessonRefsItem, data, json_mode=True)
 
+
 def activity_summary_exposed_lesson_refs_item_to_json(data: ActivitySummaryExposedLessonRefsItem) -> Any:
     return record_from_json(ActivitySummaryExposedLessonRefsItem, data, json_mode=True)
 
-ActivitySummaryTopRereadsItem = TypedDict('ActivitySummaryTopRereadsItem', {
-    'path': ForwardRef('str'),
-    'count': ForwardRef('int'),
-})
+
+ActivitySummaryTopRereadsItem = TypedDict(
+    "ActivitySummaryTopRereadsItem",
+    {
+        "path": ForwardRef("str"),
+        "count": ForwardRef("int"),
+    },
+)
 ActivitySummaryTopRereadsItem._JSON_MODE = True
 ActivitySummaryTopRereadsItem._FIELDS = (
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/top_rereads/items/properties/path"
-    ('path', 'path', ('str', (), (), ()), True, None, False, ''),
+    ("path", "path", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/top_rereads/items/properties/count"
-    ('count', 'count', ('int', (), (), ()), True, None, False, ''),
+    ("count", "count", ("int", (), (), ()), True, None, False, ""),
 )
-_SPEC_ActivitySummaryTopRereadsItem = ('record', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryTopRereadsItem'))
+_SPEC_ActivitySummaryTopRereadsItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.documents", "ActivitySummaryTopRereadsItem"),
+)
 _JSON_MODE_ActivitySummaryTopRereadsItem = True
+
 
 def activity_summary_top_rereads_item_from_json(data: Any) -> ActivitySummaryTopRereadsItem:
     return record_from_json(ActivitySummaryTopRereadsItem, data, json_mode=True)
 
+
 def activity_summary_top_rereads_item_to_json(data: ActivitySummaryTopRereadsItem) -> Any:
     return record_from_json(ActivitySummaryTopRereadsItem, data, json_mode=True)
 
-ActivitySummaryWorkflowRelaunchesItem = TypedDict('ActivitySummaryWorkflowRelaunchesItem', {
-    'name': ForwardRef('str'),
-    'count': ForwardRef('int'),
-    'statuses': ForwardRef('dict[str, int]'),
-})
+
+ActivitySummaryWorkflowRelaunchesItem = TypedDict(
+    "ActivitySummaryWorkflowRelaunchesItem",
+    {
+        "name": ForwardRef("str"),
+        "count": ForwardRef("int"),
+        "statuses": ForwardRef("dict[str, int]"),
+    },
+)
 ActivitySummaryWorkflowRelaunchesItem._JSON_MODE = True
 ActivitySummaryWorkflowRelaunchesItem._FIELDS = (
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/workflow_relaunches/items/properties/name"
-    ('name', 'name', ('str', (), (), ()), True, None, False, ''),
+    ("name", "name", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/workflow_relaunches/items/properties/count"
-    ('count', 'count', ('int', (), (), ()), True, None, False, ''),
+    ("count", "count", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/workflow_relaunches/items/properties/statuses"
-    ('statuses', 'statuses', ('map', (('int', (), (), ()),), (), ()), True, None, False, ''),
+    ("statuses", "statuses", ("map", (("int", (), (), ()),), (), ()), True, None, False, ""),
 )
-_SPEC_ActivitySummaryWorkflowRelaunchesItem = ('record', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryWorkflowRelaunchesItem'))
+_SPEC_ActivitySummaryWorkflowRelaunchesItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.documents", "ActivitySummaryWorkflowRelaunchesItem"),
+)
 _JSON_MODE_ActivitySummaryWorkflowRelaunchesItem = True
+
 
 def activity_summary_workflow_relaunches_item_from_json(data: Any) -> ActivitySummaryWorkflowRelaunchesItem:
     return record_from_json(ActivitySummaryWorkflowRelaunchesItem, data, json_mode=True)
 
+
 def activity_summary_workflow_relaunches_item_to_json(data: ActivitySummaryWorkflowRelaunchesItem) -> Any:
     return record_from_json(ActivitySummaryWorkflowRelaunchesItem, data, json_mode=True)
 
-ActivitySummary = TypedDict('ActivitySummary', {
-    'schema': ForwardRef("Literal['urn:planner:learning:activity-summary:v1']"),
-    'source_kind': ForwardRef("Literal['attempt', 'client_session']"),
-    'source_key': ForwardRef('str'),
-    'outcome': ForwardRef("Literal['success', 'failure', 'unknown']"),
-    'observed_at': ForwardRef('str'),
-    'tools_total': NotRequired[ForwardRef('int | None')],
-    'reads_total': NotRequired[ForwardRef('int | None')],
-    'reads_unique': NotRequired[ForwardRef('int | None')],
-    'retrieval_calls': NotRequired[ForwardRef('int | None')],
-    'retrieval_result_chars': NotRequired[ForwardRef('int | None')],
-    'retrieval_repeated_queries': NotRequired[ForwardRef('int | None')],
-    'usage_input': NotRequired[ForwardRef('int | None')],
-    'usage_cache_read': NotRequired[ForwardRef('int | None')],
-    'usage_cache_write': NotRequired[ForwardRef('int | None')],
-    'protected_writes': NotRequired[ForwardRef('list[str]')],
-    'workarounds': NotRequired[ForwardRef('list[str]')],
-    'workflow_relaunches': NotRequired[ForwardRef('list[ActivitySummaryWorkflowRelaunchesItem]')],
-    'top_rereads': NotRequired[ForwardRef('list[ActivitySummaryTopRereadsItem]')],
-    'error_loops': NotRequired[ForwardRef('list[ActivitySummaryErrorLoopsItem]')],
-    'files_changed': NotRequired[ForwardRef('list[str]')],
-    'checks': NotRequired[ForwardRef('list[ActivitySummaryChecksItem]')],
-    'cache_hit': NotRequired[ForwardRef('float | None')],
-    'agents': NotRequired[ForwardRef('list[ActivitySummaryAgentsItem]')],
-    'context_window_tokens': NotRequired[ForwardRef('int | None')],
-    'adapter_id': NotRequired[ForwardRef('str')],
-    'adapter_version': NotRequired[ForwardRef('str')],
-    'parser_version': NotRequired[ForwardRef('str')],
-    'source_format': NotRequired[ForwardRef('str')],
-    'metric_coverage': NotRequired[ForwardRef("dict[str, Literal['complete', 'partial', 'unknown']]")],
-    'task_outcome': NotRequired[ForwardRef("Literal['success', 'failure', 'unknown', None]")],
-    'exposure_coverage': NotRequired[ForwardRef("Literal['complete', 'unknown']")],
-    'exposed_lesson_refs': NotRequired[ForwardRef('list[ActivitySummaryExposedLessonRefsItem]')],
-})
+
+ActivitySummary = TypedDict(
+    "ActivitySummary",
+    {
+        "schema": ForwardRef("Literal['urn:planner:learning:activity-summary:v1']"),
+        "source_kind": ForwardRef("Literal['attempt', 'client_session']"),
+        "source_key": ForwardRef("str"),
+        "outcome": ForwardRef("Literal['success', 'failure', 'unknown']"),
+        "observed_at": ForwardRef("str"),
+        "tools_total": NotRequired[ForwardRef("int | None")],
+        "reads_total": NotRequired[ForwardRef("int | None")],
+        "reads_unique": NotRequired[ForwardRef("int | None")],
+        "retrieval_calls": NotRequired[ForwardRef("int | None")],
+        "retrieval_result_chars": NotRequired[ForwardRef("int | None")],
+        "retrieval_repeated_queries": NotRequired[ForwardRef("int | None")],
+        "usage_input": NotRequired[ForwardRef("int | None")],
+        "usage_cache_read": NotRequired[ForwardRef("int | None")],
+        "usage_cache_write": NotRequired[ForwardRef("int | None")],
+        "protected_writes": NotRequired[ForwardRef("list[str]")],
+        "workarounds": NotRequired[ForwardRef("list[str]")],
+        "workflow_relaunches": NotRequired[ForwardRef("list[ActivitySummaryWorkflowRelaunchesItem]")],
+        "top_rereads": NotRequired[ForwardRef("list[ActivitySummaryTopRereadsItem]")],
+        "error_loops": NotRequired[ForwardRef("list[ActivitySummaryErrorLoopsItem]")],
+        "files_changed": NotRequired[ForwardRef("list[str]")],
+        "checks": NotRequired[ForwardRef("list[ActivitySummaryChecksItem]")],
+        "cache_hit": NotRequired[ForwardRef("float | None")],
+        "agents": NotRequired[ForwardRef("list[ActivitySummaryAgentsItem]")],
+        "context_window_tokens": NotRequired[ForwardRef("int | None")],
+        "adapter_id": NotRequired[ForwardRef("str")],
+        "adapter_version": NotRequired[ForwardRef("str")],
+        "parser_version": NotRequired[ForwardRef("str")],
+        "source_format": NotRequired[ForwardRef("str")],
+        "metric_coverage": NotRequired[ForwardRef("dict[str, Literal['complete', 'partial', 'unknown']]")],
+        "task_outcome": NotRequired[ForwardRef("Literal['success', 'failure', 'unknown', None]")],
+        "exposure_coverage": NotRequired[ForwardRef("Literal['complete', 'unknown']")],
+        "exposed_lesson_refs": NotRequired[ForwardRef("list[ActivitySummaryExposedLessonRefsItem]")],
+    },
+)
 ActivitySummary._JSON_MODE = True
 ActivitySummary._FIELDS = (
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/schema"
-    ('schema', 'schema', ('literal', (), ('urn:planner:learning:activity-summary:v1',), ()), True, None, False, ''),
+    (
+        "schema",
+        "schema",
+        ("literal", (), ("urn:planner:learning:activity-summary:v1",), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/source_kind"
-    ('source_kind', 'source_kind', ('literal', (), ('attempt', 'client_session'), ()), True, None, False, ''),
+    ("source_kind", "source_kind", ("literal", (), ("attempt", "client_session"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/source_key"
-    ('source_key', 'source_key', ('str', (), (), ()), True, None, False, ''),
+    ("source_key", "source_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/outcome"
-    ('outcome', 'outcome', ('literal', (), ('success', 'failure', 'unknown'), ()), True, None, False, ''),
+    ("outcome", "outcome", ("literal", (), ("success", "failure", "unknown"), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/observed_at"
-    ('observed_at', 'observed_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("observed_at", "observed_at", ("datetime", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/tools_total"
-    ('tools_total', 'tools_total', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "tools_total",
+        "tools_total",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/reads_total"
-    ('reads_total', 'reads_total', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "reads_total",
+        "reads_total",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/reads_unique"
-    ('reads_unique', 'reads_unique', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "reads_unique",
+        "reads_unique",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/retrieval_calls"
-    ('retrieval_calls', 'retrieval_calls', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "retrieval_calls",
+        "retrieval_calls",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/retrieval_result_chars"
-    ('retrieval_result_chars', 'retrieval_result_chars', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "retrieval_result_chars",
+        "retrieval_result_chars",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/retrieval_repeated_queries"
-    ('retrieval_repeated_queries', 'retrieval_repeated_queries', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "retrieval_repeated_queries",
+        "retrieval_repeated_queries",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/usage_input"
-    ('usage_input', 'usage_input', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "usage_input",
+        "usage_input",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/usage_cache_read"
-    ('usage_cache_read', 'usage_cache_read', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "usage_cache_read",
+        "usage_cache_read",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/usage_cache_write"
-    ('usage_cache_write', 'usage_cache_write', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "usage_cache_write",
+        "usage_cache_write",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/protected_writes"
-    ('protected_writes', 'protected_writes', ('array', (('str', (), (), ()),), (), ()), False, None, False, ''),
+    (
+        "protected_writes",
+        "protected_writes",
+        ("array", (("str", (), (), ()),), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/workarounds"
-    ('workarounds', 'workarounds', ('array', (('str', (), (), ()),), (), ()), False, None, False, ''),
+    ("workarounds", "workarounds", ("array", (("str", (), (), ()),), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/workflow_relaunches"
-    ('workflow_relaunches', 'workflow_relaunches', ('array', (('ref', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryWorkflowRelaunchesItem')),), (), ()), False, None, False, ''),
+    (
+        "workflow_relaunches",
+        "workflow_relaunches",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.documents", "ActivitySummaryWorkflowRelaunchesItem"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/top_rereads"
-    ('top_rereads', 'top_rereads', ('array', (('ref', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryTopRereadsItem')),), (), ()), False, None, False, ''),
+    (
+        "top_rereads",
+        "top_rereads",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.documents", "ActivitySummaryTopRereadsItem"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/error_loops"
-    ('error_loops', 'error_loops', ('array', (('ref', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryErrorLoopsItem')),), (), ()), False, None, False, ''),
+    (
+        "error_loops",
+        "error_loops",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.documents", "ActivitySummaryErrorLoopsItem"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/files_changed"
-    ('files_changed', 'files_changed', ('array', (('str', (), (), ()),), (), ()), False, None, False, ''),
+    ("files_changed", "files_changed", ("array", (("str", (), (), ()),), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/checks"
-    ('checks', 'checks', ('array', (('ref', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryChecksItem')),), (), ()), False, None, False, ''),
+    (
+        "checks",
+        "checks",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.learning.generated.documents", "ActivitySummaryChecksItem")),),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/cache_hit"
-    ('cache_hit', 'cache_hit', ('union', (('float', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "cache_hit",
+        "cache_hit",
+        ("union", (("float", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/agents"
-    ('agents', 'agents', ('array', (('ref', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryAgentsItem')),), (), ()), False, None, False, ''),
+    (
+        "agents",
+        "agents",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.learning.generated.documents", "ActivitySummaryAgentsItem")),),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/context_window_tokens"
-    ('context_window_tokens', 'context_window_tokens', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "context_window_tokens",
+        "context_window_tokens",
+        ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/adapter_id"
-    ('adapter_id', 'adapter_id', ('str', (), (), ()), False, None, False, ''),
+    ("adapter_id", "adapter_id", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/adapter_version"
-    ('adapter_version', 'adapter_version', ('str', (), (), ()), False, None, False, ''),
+    ("adapter_version", "adapter_version", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/parser_version"
-    ('parser_version', 'parser_version', ('str', (), (), ()), False, None, False, ''),
+    ("parser_version", "parser_version", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/source_format"
-    ('source_format', 'source_format', ('str', (), (), ()), False, None, False, ''),
+    ("source_format", "source_format", ("str", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/metric_coverage"
-    ('metric_coverage', 'metric_coverage', ('map', (('literal', (), ('complete', 'partial', 'unknown'), ()),), (), ()), False, None, False, ''),
+    (
+        "metric_coverage",
+        "metric_coverage",
+        ("map", (("literal", (), ("complete", "partial", "unknown"), ()),), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/task_outcome"
-    ('task_outcome', 'task_outcome', ('literal', (), ('success', 'failure', 'unknown', None), ()), False, None, False, ''),
+    (
+        "task_outcome",
+        "task_outcome",
+        ("literal", (), ("success", "failure", "unknown", None), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/exposure_coverage"
-    ('exposure_coverage', 'exposure_coverage', ('literal', (), ('complete', 'unknown'), ()), False, 'unknown', True, ''),
+    (
+        "exposure_coverage",
+        "exposure_coverage",
+        ("literal", (), ("complete", "unknown"), ()),
+        False,
+        "unknown",
+        True,
+        "",
+    ),
     # schema field: "urn:planner:learning:activity-summary:v1#/properties/exposed_lesson_refs"
-    ('exposed_lesson_refs', 'exposed_lesson_refs', ('array', (('ref', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummaryExposedLessonRefsItem')),), (), ()), False, None, False, ''),
+    (
+        "exposed_lesson_refs",
+        "exposed_lesson_refs",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.learning.generated.documents", "ActivitySummaryExposedLessonRefsItem"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_ActivitySummary = ('record', (), (), ('planner.modules.learning.generated.documents', 'ActivitySummary'))
+_SPEC_ActivitySummary = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.documents", "ActivitySummary"),
+)
 _JSON_MODE_ActivitySummary = True
+
 
 def activity_summary_from_json(data: Any) -> ActivitySummary:
     return record_from_json(ActivitySummary, data, json_mode=True)
 
+
 def activity_summary_to_json(data: ActivitySummary) -> Any:
     return record_from_json(ActivitySummary, data, json_mode=True)
 
+
 type LearningDefinitions = Any
-_SPEC_LearningDefinitions = ('any', (), (), ())
+_SPEC_LearningDefinitions = ("any", (), (), ())
 _JSON_MODE_LearningDefinitions = True
+
 
 def learning_definitions_from_json(data: Any) -> LearningDefinitions:
     return convert(_SPEC_LearningDefinitions, data, json_mode=True)
+
 
 def learning_definitions_to_json(data: LearningDefinitions) -> Any:
     return convert(_SPEC_LearningDefinitions, data, encode=True, json_mode=True)

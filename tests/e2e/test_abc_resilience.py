@@ -15,7 +15,6 @@ import urllib.error
 import urllib.request
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,13 +23,12 @@ from uuid import UUID
 
 import pytest
 
-from planner.bootstrap import App, StaticTokenPepper, build_app, build_memory_app, token_authenticator
+from planner.bootstrap import App, build_app, build_memory_app
 from planner.entrypoints.api import create_app
 from planner.entrypoints.cli import main as cli_main
 from planner.kernel.actor import Actor, PrincipalKind
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import BackendUnavailable
-from planner.kernel.gateways import GatewayTable
 from planner.kernel.ids import HostId, PrincipalId, ProjectId, ScopeId, ToolIntentId, WorkerId, WorkspaceId
 from planner.kernel.ports_uow import RequestMeta, Surface
 from planner.kernel.scopes import ScopeKind, ScopeRegistry
@@ -186,23 +184,6 @@ def _active_pepper(app: App) -> bytes:
     return _PEPPER
 
 
-def _with_preserved_pepper(app: App, pepper: bytes | None) -> App:
-    """Ensure restarted PG apps preserve the initial instance's ``TokenPepperSource``."""
-    if pepper is None or _active_pepper(app) == pepper:
-        return app
-    pepper_gateway = StaticTokenPepper(pepper)
-    entries = dict(app.gateways.entries)
-    entries[TokenPepperSource] = pepper_gateway
-    gateways = GatewayTable(entries, app.gateways.kind)
-    if hasattr(app.bus, "_gateways"):
-        app.bus._gateways = gateways
-    return replace(
-        app,
-        gateways=gateways,
-        authenticator=token_authenticator(app.uow_factory, pepper_gateway, app.clock),
-    )
-
-
 def _open_e2e_app(
     *,
     clock: _MutableClock,
@@ -222,11 +203,11 @@ def _open_e2e_app(
         settings_overrides: dict[str, Any] = {
             "storage.backend": "postgres",
             "storage.postgres.dsn": pg_dsn,
+            "auth.token_pepper": pepper if pepper is not None else _PEPPER,
         }
         if instance_id is not None:
             settings_overrides["instance_id"] = str(instance_id)
-        pg_app = build_app(backend="postgres", web_auth=web_auth, settings_overrides=settings_overrides)
-        return _with_preserved_pepper(pg_app, pepper), True
+        return build_app(backend="postgres", web_auth=web_auth, settings_overrides=settings_overrides), True
     kwargs: dict[str, Any] = {
         "clock": clock,
         "entropy": entropy,
@@ -318,6 +299,7 @@ def _live_server(
                 "server": self.server.server_address,
             }
             sent = False
+            done = asyncio.Event()
             status_holder = [500]
             resp_headers: list[tuple[str, str]] = []
             chunks: list[bytes] = []
@@ -327,7 +309,7 @@ def _live_server(
                 if not sent:
                     sent = True
                     return {"type": "http.request", "body": req_body, "more_body": False}
-                await asyncio.sleep(0.01)
+                await done.wait()
                 return {"type": "http.disconnect"}
 
             async def send(message: dict[str, Any]) -> None:
@@ -339,6 +321,8 @@ def _live_server(
                     chunk = message.get("body", b"")
                     if chunk:
                         chunks.append(bytes(chunk))
+                    if not message.get("more_body", False):
+                        done.set()
 
             asyncio.run(asgi_holder[0](scope, receive, send))
             body_bytes = b"".join(chunks)
@@ -409,7 +393,7 @@ def _http_req(
 def _seed_owner(app: App) -> tuple[PrincipalId, str]:
     now = app.clock.now()
     owner_id = PrincipalId(app.ids.new_id())
-    secret = generate_secret(_StaticEntropy(505).bytes)
+    secret = generate_secret(os.urandom)
     with app.uow_factory(RequestMeta("seed-owner", Surface.TEST, None, now), readonly=False) as uow:
         uow.repo(PrincipalRepository).add(
             Principal(
@@ -464,13 +448,14 @@ def test_worker_disconnect_lease_expiry_fencing_bump_and_late_409_rejection() ->
     app, _using_pg = _open_e2e_app(clock=clock, entropy=_StaticEntropy(510))
     try:
         owner_id, owner_token = _seed_owner(app)
+        tag = owner_id.hex[-8:]
         with _live_server(app) as (base_url, api_url, _port):
             token_hdr = {"Authorization": f"Bearer {owner_token}"}
             st_ws, raw_ws = _http_req(
                 f"{api_url}/workspaces",
                 method="POST",
                 headers=token_hdr,
-                body={"slug": "resil-ws", "title": "Resilience WS"},
+                body={"slug": f"resil-ws-{tag}", "title": "Resilience WS"},
             )
             assert st_ws == 201
             ws_id = WorkspaceId(UUID(json.loads(raw_ws)["workspace_id"]))
@@ -481,7 +466,7 @@ def test_worker_disconnect_lease_expiry_fencing_bump_and_late_409_rejection() ->
                 headers=token_hdr,
                 body={
                     "workspace_id": str(ws_id),
-                    "slug": "resil-proj",
+                    "slug": f"resil-proj-{tag}",
                     "title": "Resilience Proj",
                     "description": "Lease expiry and late 409 check",
                 },
@@ -493,7 +478,7 @@ def test_worker_disconnect_lease_expiry_fencing_bump_and_late_409_rejection() ->
                 f"{api_url}/hosts",
                 method="POST",
                 headers=token_hdr,
-                body={"name": "worker-c", "platform": {"os": "linux", "arch": "x86_64"}},
+                body={"name": f"worker-c-{tag}", "platform": {"os": "linux", "arch": "x86_64"}},
             )
             assert st_h == 201
             host_id = HostId(UUID(json.loads(raw_h)["host_id"]))
@@ -521,9 +506,8 @@ def test_worker_disconnect_lease_expiry_fencing_bump_and_late_409_rejection() ->
             worker_id = WorkerId(UUID(w_doc["worker_id"]))
             worker_token = w_doc["token_secret"]
 
-            with app.uow_factory(
-                RequestMeta("start-run", Surface.TEST, None, clock.now()), readonly=False
-            ) as uow:
+            now = app.clock.now()
+            with app.uow_factory(RequestMeta("start-run", Surface.TEST, None, now), readonly=False) as uow:
                 run, _bundle, tasks = run_adhoc(
                     uow,
                     workspace_id=ws_id,
@@ -537,7 +521,7 @@ def test_worker_disconnect_lease_expiry_fencing_bump_and_late_409_rejection() ->
                         work_kind="research",
                     ),
                     ids=app.ids,
-                    now=clock.now(),
+                    now=now,
                 )
                 task = tasks[0]
                 assignment, _lease, _attempt, _claimed = claim_assignment(
@@ -547,7 +531,7 @@ def test_worker_disconnect_lease_expiry_fencing_bump_and_late_409_rejection() ->
                     worker_id=worker_id,
                     host_id=host_id,
                     ids=app.ids,
-                    now=clock.now(),
+                    now=now,
                     lease_ttl_seconds=30,
                 )
                 decision, _rec, _adv = advance_task(
@@ -555,7 +539,7 @@ def test_worker_disconnect_lease_expiry_fencing_bump_and_late_409_rejection() ->
                     run_id=run.id,
                     task_id=task.id,
                     ids=app.ids,
-                    now=clock.now(),
+                    now=now,
                 )
                 assert decision.action == "run_stage"
                 assert decision.stage_id is not None
@@ -567,17 +551,18 @@ def test_worker_disconnect_lease_expiry_fencing_bump_and_late_409_rejection() ->
                     stage_type="prepare_environment" if decision.stage_id == "prepare" else "agent_step",
                     round_no=decision.round_no or 1,
                     ids=app.ids,
-                    now=clock.now(),
+                    now=now,
                 )
                 uow.commit()
 
             stale_fencing = assignment.fencing_token
             # Worker C disconnects -> lease expires -> LeaseSweeper bumps fencing_epoch
             clock.advance(timedelta(seconds=60))
+            expired_now = now + timedelta(seconds=60)
             with app.uow_factory(
-                RequestMeta("sweep", Surface.BACKGROUND, None, clock.now()), readonly=False
+                RequestMeta("sweep", Surface.BACKGROUND, None, expired_now), readonly=False
             ) as uow:
-                expired_count = expire_leases(uow, now=clock.now())
+                expired_count = expire_leases(uow, now=expired_now)
                 assert expired_count >= 1
                 refreshed_task = uow.repo(RunTaskRepository).get(task.id)
                 refreshed_assign = uow.repo(AssignmentRepository).get(assignment.id)
@@ -624,6 +609,7 @@ def test_server_a_restart_preserves_state_and_client_b_never_falls_back_to_local
     clock = _MutableClock(datetime(2026, 12, 16, 6, 30, 0, tzinfo=UTC))
     app1, using_pg = _open_e2e_app(clock=clock, entropy=_StaticEntropy(520))
     owner_id, owner_token = _seed_owner(app1)
+    tag = owner_id.hex[-8:]
     owner_actor = Actor(owner_id, PrincipalKind.HUMAN, "ABC Owner")
 
     client_home = tmp_path / "client-b-home"
@@ -666,7 +652,7 @@ def test_server_a_restart_preserves_state_and_client_b_never_falls_back_to_local
                 cast(
                     Any,
                     client_b.dispatch(
-                        CreateWorkspace(slug="restart-ws", title="Restart WS"),
+                        CreateWorkspace(slug=f"restart-ws-{tag}", title="Restart WS"),
                         idempotency_key=client_b.new_idempotency_key(),
                     ),
                 ).workspace_id
@@ -677,7 +663,7 @@ def test_server_a_restart_preserves_state_and_client_b_never_falls_back_to_local
                     client_b.dispatch(
                         CreateProject(
                             workspace_id=ws_id,
-                            slug="restart-proj",
+                            slug=f"restart-proj-{tag}",
                             title="Restart Proj",
                             description="Persists across A restart",
                         ),
@@ -824,6 +810,7 @@ def test_full_three_node_abc_cycle_with_real_orch_binary_and_protocol_gate(  # n
     app, _using_pg = _open_e2e_app(clock=clock, entropy=_StaticEntropy(540))
     try:
         owner_id, owner_token = _seed_owner(app)
+        tag = owner_id.hex[-8:]
         with _live_server(app, settings={"api.min_client_version": "0.1.0"}) as (base_url, api_url, _port):
             # Node B registers workspace, project, host, worker
             token_hdr = {"Authorization": f"Bearer {owner_token}"}
@@ -831,7 +818,7 @@ def test_full_three_node_abc_cycle_with_real_orch_binary_and_protocol_gate(  # n
                 f"{api_url}/workspaces",
                 method="POST",
                 headers=token_hdr,
-                body={"slug": "abc-e2e-ws", "title": "ABC E2E"},
+                body={"slug": f"abc-e2e-ws-{tag}", "title": "ABC E2E"},
             )
             ws_id = WorkspaceId(UUID(json.loads(raw_ws)["workspace_id"]))
             _, raw_pr = _http_req(
@@ -840,7 +827,7 @@ def test_full_three_node_abc_cycle_with_real_orch_binary_and_protocol_gate(  # n
                 headers=token_hdr,
                 body={
                     "workspace_id": str(ws_id),
-                    "slug": "abc-e2e-proj",
+                    "slug": f"abc-e2e-proj-{tag}",
                     "title": "ABC E2E Proj",
                     "description": "3-node E2E",
                 },
@@ -850,7 +837,7 @@ def test_full_three_node_abc_cycle_with_real_orch_binary_and_protocol_gate(  # n
                 f"{api_url}/hosts",
                 method="POST",
                 headers=token_hdr,
-                body={"name": "node-c", "platform": {"os": "linux", "arch": "x86_64"}},
+                body={"name": f"node-c-{tag}", "platform": {"os": "linux", "arch": "x86_64"}},
             )
             host_id = json.loads(raw_h)["host_id"]
             _, raw_w = _http_req(
@@ -893,6 +880,9 @@ def test_full_three_node_abc_cycle_with_real_orch_binary_and_protocol_gate(  # n
                     ),
                     ids=app.ids,
                     now=clock.now(),
+                )
+                uow.repo(ScopeRegistry).create(
+                    ScopeId(run.id), ScopeKind.RUN, parent=ScopeId(proj_id), workspace_id=ws_id
                 )
                 uow.commit()
 

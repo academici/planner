@@ -13,18 +13,19 @@ from uuid import UUID
 
 from planner.kernel.generated._codec import record_from_json, record_to_json
 
-__all__ = ['ListPendingNotes', 'ListVaultNotes', 'RenderPlanMarkdown', 'RenderRunReport']
+__all__ = ["ListPendingNotes", "ListVaultNotes", "RenderPlanMarkdown", "RenderRunReport"]
 
 
 @dataclass(frozen=True, slots=True)
 class ListPendingNotes:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     workspace_id: UUID
     host_id: UUID
     vault_id: UUID
     after: str | None = None
     limit: int = 100
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:query:list-pending-notes:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:query:list-pending-notes:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -33,28 +34,40 @@ class ListPendingNotes:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 ListPendingNotes._FIELDS = (
     # schema field: "urn:planner:exports:query:list-pending-notes:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:query:list-pending-notes:v1#/properties/host_id"
-    ('host_id', 'host_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("host_id", "host_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:query:list-pending-notes:v1#/properties/vault_id"
-    ('vault_id', 'vault_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("vault_id", "vault_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:query:list-pending-notes:v1#/properties/after"
-    ('after', 'after', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "after",
+        "after",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:query:list-pending-notes:v1#/properties/limit"
-    ('limit', 'limit', ('int', (), (), ()), False, 100, True, ''),
+    ("limit", "limit", ("int", (), (), ()), False, 100, True, ""),
 )
-_SPEC_ListPendingNotes = ('record', (), (), ('planner.modules.exports.generated.queries', 'ListPendingNotes'))
+_SPEC_ListPendingNotes = ("record", (), (), ("planner.modules.exports.generated.queries", "ListPendingNotes"))
 _JSON_MODE_ListPendingNotes = False
+
 
 @dataclass(frozen=True, slots=True)
 class ListVaultNotes:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     project_id: UUID
     after: str | None = None
     limit: int | None = None
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:query:list-vault-notes:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:query:list-vault-notes:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -63,23 +76,35 @@ class ListVaultNotes:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 ListVaultNotes._FIELDS = (
     # schema field: "urn:planner:exports:query:list-vault-notes:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:query:list-vault-notes:v1#/properties/after"
-    ('after', 'after', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "after",
+        "after",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:query:list-vault-notes:v1#/properties/limit"
-    ('limit', 'limit', ('int', (), (), ()), False, None, False, ''),
+    ("limit", "limit", ("int", (), (), ()), False, None, False, ""),
 )
-_SPEC_ListVaultNotes = ('record', (), (), ('planner.modules.exports.generated.queries', 'ListVaultNotes'))
+_SPEC_ListVaultNotes = ("record", (), (), ("planner.modules.exports.generated.queries", "ListVaultNotes"))
 _JSON_MODE_ListVaultNotes = False
+
 
 @dataclass(frozen=True, slots=True)
 class RenderPlanMarkdown:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     plan_id: UUID
     revision_no: int | None = None
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:query:render-plan-markdown:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:query:render-plan-markdown:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -88,21 +113,30 @@ class RenderPlanMarkdown:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 RenderPlanMarkdown._FIELDS = (
     # schema field: "urn:planner:exports:query:render-plan-markdown:v1#/properties/plan_id"
-    ('plan_id', 'plan_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("plan_id", "plan_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:query:render-plan-markdown:v1#/properties/revision_no"
-    ('revision_no', 'revision_no', ('int', (), (), ()), False, None, False, ''),
+    ("revision_no", "revision_no", ("int", (), (), ()), False, None, False, ""),
 )
-_SPEC_RenderPlanMarkdown = ('record', (), (), ('planner.modules.exports.generated.queries', 'RenderPlanMarkdown'))
+_SPEC_RenderPlanMarkdown = (
+    "record",
+    (),
+    (),
+    ("planner.modules.exports.generated.queries", "RenderPlanMarkdown"),
+)
 _JSON_MODE_RenderPlanMarkdown = False
+
 
 @dataclass(frozen=True, slots=True)
 class RenderRunReport:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     run_id: UUID
-    variant: Literal['full', 'summary'] = 'full'
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:query:render-run-report:v1'
+    variant: Literal["full", "summary"] = "full"
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:query:render-run-report:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -111,11 +145,13 @@ class RenderRunReport:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 RenderRunReport._FIELDS = (
     # schema field: "urn:planner:exports:query:render-run-report:v1#/properties/run_id"
-    ('run_id', 'run_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("run_id", "run_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:query:render-run-report:v1#/properties/variant"
-    ('variant', 'variant', ('literal', (), ('full', 'summary'), ()), False, 'full', True, ''),
+    ("variant", "variant", ("literal", (), ("full", "summary"), ()), False, "full", True, ""),
 )
-_SPEC_RenderRunReport = ('record', (), (), ('planner.modules.exports.generated.queries', 'RenderRunReport'))
+_SPEC_RenderRunReport = ("record", (), (), ("planner.modules.exports.generated.queries", "RenderRunReport"))
 _JSON_MODE_RenderRunReport = False

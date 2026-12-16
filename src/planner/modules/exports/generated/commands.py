@@ -13,14 +13,15 @@ from uuid import UUID
 
 from planner.kernel.generated._codec import record_from_json, record_to_json
 
-__all__ = ['PurgeNotes', 'RecordNoteWritten', 'RequeueNote']
+__all__ = ["PurgeNotes", "RecordNoteWritten", "RequeueNote"]
 
 
 @dataclass(frozen=True, slots=True)
 class PurgeNotes:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     batch: int = 500
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:command:purge-notes:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:command:purge-notes:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -29,25 +30,29 @@ class PurgeNotes:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 PurgeNotes._FIELDS = (
     # schema field: "urn:planner:exports:command:purge-notes:v1#/properties/batch"
-    ('batch', 'batch', ('int', (), (), ()), False, 500, True, ''),
+    ("batch", "batch", ("int", (), (), ()), False, 500, True, ""),
 )
-_SPEC_PurgeNotes = ('record', (), (), ('planner.modules.exports.generated.commands', 'PurgeNotes'))
+_SPEC_PurgeNotes = ("record", (), (), ("planner.modules.exports.generated.commands", "PurgeNotes"))
 _JSON_MODE_PurgeNotes = False
+
 
 @dataclass(frozen=True, slots=True)
 class RecordNoteWritten:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     project_id: UUID
     note_id: UUID
     vault_id: UUID
     relative_path: str
     generation: int
-    outcome: Literal['created', 'verified_existing', 'modified_existing']
+    outcome: Literal["created", "verified_existing", "modified_existing"]
     expected_digest: str
     observed_digest: str
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:command:record-note-written:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:command:record-note-written:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -56,34 +61,51 @@ class RecordNoteWritten:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 RecordNoteWritten._FIELDS = (
     # schema field: "urn:planner:exports:command:record-note-written:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:command:record-note-written:v1#/properties/note_id"
-    ('note_id', 'note_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("note_id", "note_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:command:record-note-written:v1#/properties/vault_id"
-    ('vault_id', 'vault_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("vault_id", "vault_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:command:record-note-written:v1#/properties/relative_path"
-    ('relative_path', 'relative_path', ('str', (), (), ()), True, None, False, ''),
+    ("relative_path", "relative_path", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:command:record-note-written:v1#/properties/generation"
-    ('generation', 'generation', ('int', (), (), ()), True, None, False, ''),
+    ("generation", "generation", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:command:record-note-written:v1#/properties/outcome"
-    ('outcome', 'outcome', ('literal', (), ('created', 'verified_existing', 'modified_existing'), ()), True, None, False, ''),
+    (
+        "outcome",
+        "outcome",
+        ("literal", (), ("created", "verified_existing", "modified_existing"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:exports:command:record-note-written:v1#/properties/expected_digest"
-    ('expected_digest', 'expected_digest', ('str', (), (), ()), True, None, False, ''),
+    ("expected_digest", "expected_digest", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:command:record-note-written:v1#/properties/observed_digest"
-    ('observed_digest', 'observed_digest', ('str', (), (), ()), True, None, False, ''),
+    ("observed_digest", "observed_digest", ("str", (), (), ()), True, None, False, ""),
 )
-_SPEC_RecordNoteWritten = ('record', (), (), ('planner.modules.exports.generated.commands', 'RecordNoteWritten'))
+_SPEC_RecordNoteWritten = (
+    "record",
+    (),
+    (),
+    ("planner.modules.exports.generated.commands", "RecordNoteWritten"),
+)
 _JSON_MODE_RecordNoteWritten = False
+
 
 @dataclass(frozen=True, slots=True)
 class RequeueNote:
-    'exports contract; semantics: the exports module.'
+    "exports contract; semantics: the exports module."
+
     project_id: UUID
     note_id: UUID
     expected_generation: int
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:exports:command:requeue-note:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:exports:command:requeue-note:v1"
     _FIELDS: ClassVar[tuple]
 
     @classmethod
@@ -92,13 +114,15 @@ class RequeueNote:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 RequeueNote._FIELDS = (
     # schema field: "urn:planner:exports:command:requeue-note:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:command:requeue-note:v1#/properties/note_id"
-    ('note_id', 'note_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("note_id", "note_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:command:requeue-note:v1#/properties/expected_generation"
-    ('expected_generation', 'expected_generation', ('int', (), (), ()), True, None, False, ''),
+    ("expected_generation", "expected_generation", ("int", (), (), ()), True, None, False, ""),
 )
-_SPEC_RequeueNote = ('record', (), (), ('planner.modules.exports.generated.commands', 'RequeueNote'))
+_SPEC_RequeueNote = ("record", (), (), ("planner.modules.exports.generated.commands", "RequeueNote"))
 _JSON_MODE_RequeueNote = False

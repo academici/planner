@@ -10,112 +10,205 @@ from typing import Any, ForwardRef, NotRequired, TypedDict
 
 from planner.kernel.generated._codec import record_from_json
 
-__all__ = ['GetCandidate', 'ListCandidates', 'ListSignals', 'PathologyStats', 'get_candidate_from_json', 'get_candidate_to_json', 'list_candidates_from_json', 'list_candidates_to_json', 'list_signals_from_json', 'list_signals_to_json', 'pathology_stats_from_json', 'pathology_stats_to_json']
+__all__ = [
+    "GetCandidate",
+    "ListCandidates",
+    "ListSignals",
+    "PathologyStats",
+    "get_candidate_from_json",
+    "get_candidate_to_json",
+    "list_candidates_from_json",
+    "list_candidates_to_json",
+    "list_signals_from_json",
+    "list_signals_to_json",
+    "pathology_stats_from_json",
+    "pathology_stats_to_json",
+]
 
 
-GetCandidate = TypedDict('GetCandidate', {
-    'workspace_id': ForwardRef('str'),
-    'candidate_id': ForwardRef('str'),
-    'proposals_after': NotRequired[ForwardRef('str | None')],
-    'proposals_limit': NotRequired[ForwardRef('int')],
-})
+GetCandidate = TypedDict(
+    "GetCandidate",
+    {
+        "workspace_id": ForwardRef("str"),
+        "candidate_id": ForwardRef("str"),
+        "proposals_after": NotRequired[ForwardRef("str | None")],
+        "proposals_limit": NotRequired[ForwardRef("int")],
+    },
+)
 GetCandidate._JSON_MODE = True
 GetCandidate._FIELDS = (
     # schema field: "urn:planner:learning:query:get-candidate:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:query:get-candidate:v1#/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:query:get-candidate:v1#/properties/proposals_after"
-    ('proposals_after', 'proposals_after', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "proposals_after",
+        "proposals_after",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:query:get-candidate:v1#/properties/proposals_limit"
-    ('proposals_limit', 'proposals_limit', ('int', (), (), ()), False, None, False, ''),
+    ("proposals_limit", "proposals_limit", ("int", (), (), ()), False, None, False, ""),
 )
-_SPEC_GetCandidate = ('record', (), (), ('planner.modules.learning.generated.queries', 'GetCandidate'))
+_SPEC_GetCandidate = ("record", (), (), ("planner.modules.learning.generated.queries", "GetCandidate"))
 _JSON_MODE_GetCandidate = True
+
 
 def get_candidate_from_json(data: Any) -> GetCandidate:
     return record_from_json(GetCandidate, data, json_mode=True)
 
+
 def get_candidate_to_json(data: GetCandidate) -> Any:
     return record_from_json(GetCandidate, data, json_mode=True)
 
-ListCandidates = TypedDict('ListCandidates', {
-    'workspace_id': ForwardRef('str'),
-    'project_id': NotRequired[ForwardRef('str')],
-    'states': NotRequired[ForwardRef("list[Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']]")],
-    'detector': NotRequired[ForwardRef("Literal['resolved_failure', 'workaround', 'pathology', 'workflow_relaunch']")],
-    'min_tier': NotRequired[ForwardRef("Literal['none', 'tentative', 'moderate', 'strong', 'core']")],
-    'after': NotRequired[ForwardRef('str | None')],
-    'limit': NotRequired[ForwardRef('int')],
-})
+
+ListCandidates = TypedDict(
+    "ListCandidates",
+    {
+        "workspace_id": ForwardRef("str"),
+        "project_id": NotRequired[ForwardRef("str")],
+        "states": NotRequired[
+            ForwardRef("list[Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']]")
+        ],
+        "detector": NotRequired[
+            ForwardRef("Literal['resolved_failure', 'workaround', 'pathology', 'workflow_relaunch']")
+        ],
+        "min_tier": NotRequired[ForwardRef("Literal['none', 'tentative', 'moderate', 'strong', 'core']")],
+        "after": NotRequired[ForwardRef("str | None")],
+        "limit": NotRequired[ForwardRef("int")],
+    },
+)
 ListCandidates._JSON_MODE = True
 ListCandidates._FIELDS = (
     # schema field: "urn:planner:learning:query:list-candidates:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:query:list-candidates:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:learning:query:list-candidates:v1#/properties/states"
-    ('states', 'states', ('array', (('literal', (), ('observed', 'candidate', 'promoted', 'rejected', 'deprecated'), ()),), (), ()), False, ['candidate'], False, ''),
+    (
+        "states",
+        "states",
+        (
+            "array",
+            (("literal", (), ("observed", "candidate", "promoted", "rejected", "deprecated"), ()),),
+            (),
+            (),
+        ),
+        False,
+        ["candidate"],
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:query:list-candidates:v1#/properties/detector"
-    ('detector', 'detector', ('literal', (), ('resolved_failure', 'workaround', 'pathology', 'workflow_relaunch'), ()), False, None, False, ''),
+    (
+        "detector",
+        "detector",
+        ("literal", (), ("resolved_failure", "workaround", "pathology", "workflow_relaunch"), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:query:list-candidates:v1#/properties/min_tier"
-    ('min_tier', 'min_tier', ('literal', (), ('none', 'tentative', 'moderate', 'strong', 'core'), ()), False, None, False, ''),
+    (
+        "min_tier",
+        "min_tier",
+        ("literal", (), ("none", "tentative", "moderate", "strong", "core"), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:query:list-candidates:v1#/properties/after"
-    ('after', 'after', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "after",
+        "after",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:query:list-candidates:v1#/properties/limit"
-    ('limit', 'limit', ('int', (), (), ()), False, None, False, ''),
+    ("limit", "limit", ("int", (), (), ()), False, None, False, ""),
 )
-_SPEC_ListCandidates = ('record', (), (), ('planner.modules.learning.generated.queries', 'ListCandidates'))
+_SPEC_ListCandidates = ("record", (), (), ("planner.modules.learning.generated.queries", "ListCandidates"))
 _JSON_MODE_ListCandidates = True
+
 
 def list_candidates_from_json(data: Any) -> ListCandidates:
     return record_from_json(ListCandidates, data, json_mode=True)
 
+
 def list_candidates_to_json(data: ListCandidates) -> Any:
     return record_from_json(ListCandidates, data, json_mode=True)
 
-ListSignals = TypedDict('ListSignals', {
-    'workspace_id': ForwardRef('str'),
-    'candidate_id': ForwardRef('str'),
-    'after': NotRequired[ForwardRef('str | None')],
-    'limit': NotRequired[ForwardRef('int')],
-})
+
+ListSignals = TypedDict(
+    "ListSignals",
+    {
+        "workspace_id": ForwardRef("str"),
+        "candidate_id": ForwardRef("str"),
+        "after": NotRequired[ForwardRef("str | None")],
+        "limit": NotRequired[ForwardRef("int")],
+    },
+)
 ListSignals._JSON_MODE = True
 ListSignals._FIELDS = (
     # schema field: "urn:planner:learning:query:list-signals:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:query:list-signals:v1#/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:query:list-signals:v1#/properties/after"
-    ('after', 'after', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "after",
+        "after",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:query:list-signals:v1#/properties/limit"
-    ('limit', 'limit', ('int', (), (), ()), False, None, False, ''),
+    ("limit", "limit", ("int", (), (), ()), False, None, False, ""),
 )
-_SPEC_ListSignals = ('record', (), (), ('planner.modules.learning.generated.queries', 'ListSignals'))
+_SPEC_ListSignals = ("record", (), (), ("planner.modules.learning.generated.queries", "ListSignals"))
 _JSON_MODE_ListSignals = True
+
 
 def list_signals_from_json(data: Any) -> ListSignals:
     return record_from_json(ListSignals, data, json_mode=True)
 
+
 def list_signals_to_json(data: ListSignals) -> Any:
     return record_from_json(ListSignals, data, json_mode=True)
 
-PathologyStats = TypedDict('PathologyStats', {
-    'project_id': ForwardRef('str'),
-    'window': NotRequired[ForwardRef('int')],
-})
+
+PathologyStats = TypedDict(
+    "PathologyStats",
+    {
+        "project_id": ForwardRef("str"),
+        "window": NotRequired[ForwardRef("int")],
+    },
+)
 PathologyStats._JSON_MODE = True
 PathologyStats._FIELDS = (
     # schema field: "urn:planner:learning:query:pathology-stats:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:query:pathology-stats:v1#/properties/window"
-    ('window', 'window', ('int', (), (), ()), False, 20, True, ''),
+    ("window", "window", ("int", (), (), ()), False, 20, True, ""),
 )
-_SPEC_PathologyStats = ('record', (), (), ('planner.modules.learning.generated.queries', 'PathologyStats'))
+_SPEC_PathologyStats = ("record", (), (), ("planner.modules.learning.generated.queries", "PathologyStats"))
 _JSON_MODE_PathologyStats = True
+
 
 def pathology_stats_from_json(data: Any) -> PathologyStats:
     return record_from_json(PathologyStats, data, json_mode=True)
+
 
 def pathology_stats_to_json(data: PathologyStats) -> Any:
     return record_from_json(PathologyStats, data, json_mode=True)

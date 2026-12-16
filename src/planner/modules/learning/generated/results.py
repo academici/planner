@@ -10,131 +10,244 @@ from typing import Any, ForwardRef, TypedDict
 
 from planner.kernel.generated._codec import record_from_json
 
-__all__ = ['ExtractCandidatesResult', 'PromoteCandidateResult', 'RecomputeConfidenceResult', 'RecomputeConfidenceResultTransitions', 'RecordActivityResult', 'ReviewCandidateResult', 'extract_candidates_result_from_json', 'extract_candidates_result_to_json', 'promote_candidate_result_from_json', 'promote_candidate_result_to_json', 'recompute_confidence_result_from_json', 'recompute_confidence_result_to_json', 'recompute_confidence_result_transitions_from_json', 'recompute_confidence_result_transitions_to_json', 'record_activity_result_from_json', 'record_activity_result_to_json', 'review_candidate_result_from_json', 'review_candidate_result_to_json']
+__all__ = [
+    "ExtractCandidatesResult",
+    "PromoteCandidateResult",
+    "RecomputeConfidenceResult",
+    "RecomputeConfidenceResultTransitions",
+    "RecordActivityResult",
+    "ReviewCandidateResult",
+    "extract_candidates_result_from_json",
+    "extract_candidates_result_to_json",
+    "promote_candidate_result_from_json",
+    "promote_candidate_result_to_json",
+    "recompute_confidence_result_from_json",
+    "recompute_confidence_result_to_json",
+    "recompute_confidence_result_transitions_from_json",
+    "recompute_confidence_result_transitions_to_json",
+    "record_activity_result_from_json",
+    "record_activity_result_to_json",
+    "review_candidate_result_from_json",
+    "review_candidate_result_to_json",
+]
 
 
-ExtractCandidatesResult = TypedDict('ExtractCandidatesResult', {
-    'activity_record_id': ForwardRef('str'),
-    'created': ForwardRef('list[str]'),
-    'signaled': ForwardRef('list[str]'),
-})
+ExtractCandidatesResult = TypedDict(
+    "ExtractCandidatesResult",
+    {
+        "activity_record_id": ForwardRef("str"),
+        "created": ForwardRef("list[str]"),
+        "signaled": ForwardRef("list[str]"),
+    },
+)
 ExtractCandidatesResult._JSON_MODE = True
 ExtractCandidatesResult._FIELDS = (
     # schema field: "urn:planner:learning:result:extract-candidates:v1#/properties/activity_record_id"
-    ('activity_record_id', 'activity_record_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("activity_record_id", "activity_record_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:result:extract-candidates:v1#/properties/created"
-    ('created', 'created', ('array', (('uuid', (), (), ()),), (), ()), True, None, False, ''),
+    ("created", "created", ("array", (("uuid", (), (), ()),), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:result:extract-candidates:v1#/properties/signaled"
-    ('signaled', 'signaled', ('array', (('uuid', (), (), ()),), (), ()), True, None, False, ''),
+    ("signaled", "signaled", ("array", (("uuid", (), (), ()),), (), ()), True, None, False, ""),
 )
-_SPEC_ExtractCandidatesResult = ('record', (), (), ('planner.modules.learning.generated.results', 'ExtractCandidatesResult'))
+_SPEC_ExtractCandidatesResult = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.results", "ExtractCandidatesResult"),
+)
 _JSON_MODE_ExtractCandidatesResult = True
+
 
 def extract_candidates_result_from_json(data: Any) -> ExtractCandidatesResult:
     return record_from_json(ExtractCandidatesResult, data, json_mode=True)
 
+
 def extract_candidates_result_to_json(data: ExtractCandidatesResult) -> Any:
     return record_from_json(ExtractCandidatesResult, data, json_mode=True)
 
-PromoteCandidateResult = TypedDict('PromoteCandidateResult', {
-    'lesson_id': ForwardRef('str'),
-})
+
+PromoteCandidateResult = TypedDict(
+    "PromoteCandidateResult",
+    {
+        "lesson_id": ForwardRef("str"),
+    },
+)
 PromoteCandidateResult._JSON_MODE = True
 PromoteCandidateResult._FIELDS = (
     # schema field: "urn:planner:learning:result:promote-candidate:v1#/properties/lesson_id"
-    ('lesson_id', 'lesson_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("lesson_id", "lesson_id", ("uuid", (), (), ()), True, None, False, ""),
 )
-_SPEC_PromoteCandidateResult = ('record', (), (), ('planner.modules.learning.generated.results', 'PromoteCandidateResult'))
+_SPEC_PromoteCandidateResult = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.results", "PromoteCandidateResult"),
+)
 _JSON_MODE_PromoteCandidateResult = True
+
 
 def promote_candidate_result_from_json(data: Any) -> PromoteCandidateResult:
     return record_from_json(PromoteCandidateResult, data, json_mode=True)
 
+
 def promote_candidate_result_to_json(data: PromoteCandidateResult) -> Any:
     return record_from_json(PromoteCandidateResult, data, json_mode=True)
 
-RecomputeConfidenceResultTransitions = TypedDict('RecomputeConfidenceResultTransitions', {
-    'to_candidate': ForwardRef('int'),
-    'deprecated': ForwardRef('int'),
-    'curated_ready': ForwardRef('int'),
-    'lesson_decay': ForwardRef('int'),
-})
+
+RecomputeConfidenceResultTransitions = TypedDict(
+    "RecomputeConfidenceResultTransitions",
+    {
+        "to_candidate": ForwardRef("int"),
+        "deprecated": ForwardRef("int"),
+        "curated_ready": ForwardRef("int"),
+        "lesson_decay": ForwardRef("int"),
+    },
+)
 RecomputeConfidenceResultTransitions._JSON_MODE = True
 RecomputeConfidenceResultTransitions._FIELDS = (
     # schema field: "urn:planner:learning:result:recompute-confidence:v1#/properties/transitions/properties/to_candidate"
-    ('to_candidate', 'to_candidate', ('int', (), (), ()), True, None, False, ''),
+    ("to_candidate", "to_candidate", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:result:recompute-confidence:v1#/properties/transitions/properties/deprecated"
-    ('deprecated', 'deprecated', ('int', (), (), ()), True, None, False, ''),
+    ("deprecated", "deprecated", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:result:recompute-confidence:v1#/properties/transitions/properties/curated_ready"
-    ('curated_ready', 'curated_ready', ('int', (), (), ()), True, None, False, ''),
+    ("curated_ready", "curated_ready", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:result:recompute-confidence:v1#/properties/transitions/properties/lesson_decay"
-    ('lesson_decay', 'lesson_decay', ('int', (), (), ()), True, None, False, ''),
+    ("lesson_decay", "lesson_decay", ("int", (), (), ()), True, None, False, ""),
 )
-_SPEC_RecomputeConfidenceResultTransitions = ('record', (), (), ('planner.modules.learning.generated.results', 'RecomputeConfidenceResultTransitions'))
+_SPEC_RecomputeConfidenceResultTransitions = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.results", "RecomputeConfidenceResultTransitions"),
+)
 _JSON_MODE_RecomputeConfidenceResultTransitions = True
+
 
 def recompute_confidence_result_transitions_from_json(data: Any) -> RecomputeConfidenceResultTransitions:
     return record_from_json(RecomputeConfidenceResultTransitions, data, json_mode=True)
 
+
 def recompute_confidence_result_transitions_to_json(data: RecomputeConfidenceResultTransitions) -> Any:
     return record_from_json(RecomputeConfidenceResultTransitions, data, json_mode=True)
 
-RecomputeConfidenceResult = TypedDict('RecomputeConfidenceResult', {
-    'recomputed': ForwardRef('int'),
-    'transitions': ForwardRef('RecomputeConfidenceResultTransitions'),
-})
+
+RecomputeConfidenceResult = TypedDict(
+    "RecomputeConfidenceResult",
+    {
+        "recomputed": ForwardRef("int"),
+        "transitions": ForwardRef("RecomputeConfidenceResultTransitions"),
+    },
+)
 RecomputeConfidenceResult._JSON_MODE = True
 RecomputeConfidenceResult._FIELDS = (
     # schema field: "urn:planner:learning:result:recompute-confidence:v1#/properties/recomputed"
-    ('recomputed', 'recomputed', ('int', (), (), ()), True, None, False, ''),
+    ("recomputed", "recomputed", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:result:recompute-confidence:v1#/properties/transitions"
-    ('transitions', 'transitions', ('ref', (), (), ('planner.modules.learning.generated.results', 'RecomputeConfidenceResultTransitions')), True, None, False, ''),
+    (
+        "transitions",
+        "transitions",
+        (
+            "ref",
+            (),
+            (),
+            ("planner.modules.learning.generated.results", "RecomputeConfidenceResultTransitions"),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_RecomputeConfidenceResult = ('record', (), (), ('planner.modules.learning.generated.results', 'RecomputeConfidenceResult'))
+_SPEC_RecomputeConfidenceResult = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.results", "RecomputeConfidenceResult"),
+)
 _JSON_MODE_RecomputeConfidenceResult = True
+
 
 def recompute_confidence_result_from_json(data: Any) -> RecomputeConfidenceResult:
     return record_from_json(RecomputeConfidenceResult, data, json_mode=True)
 
+
 def recompute_confidence_result_to_json(data: RecomputeConfidenceResult) -> Any:
     return record_from_json(RecomputeConfidenceResult, data, json_mode=True)
 
-RecordActivityResult = TypedDict('RecordActivityResult', {
-    'activity_record_id': ForwardRef('str | None'),
-    'observations': ForwardRef('int'),
-})
+
+RecordActivityResult = TypedDict(
+    "RecordActivityResult",
+    {
+        "activity_record_id": ForwardRef("str | None"),
+        "observations": ForwardRef("int"),
+    },
+)
 RecordActivityResult._JSON_MODE = True
 RecordActivityResult._FIELDS = (
     # schema field: "urn:planner:learning:result:record-activity:v1#/properties/activity_record_id"
-    ('activity_record_id', 'activity_record_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "activity_record_id",
+        "activity_record_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:result:record-activity:v1#/properties/observations"
-    ('observations', 'observations', ('int', (), (), ()), True, None, False, ''),
+    ("observations", "observations", ("int", (), (), ()), True, None, False, ""),
 )
-_SPEC_RecordActivityResult = ('record', (), (), ('planner.modules.learning.generated.results', 'RecordActivityResult'))
+_SPEC_RecordActivityResult = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.results", "RecordActivityResult"),
+)
 _JSON_MODE_RecordActivityResult = True
+
 
 def record_activity_result_from_json(data: Any) -> RecordActivityResult:
     return record_from_json(RecordActivityResult, data, json_mode=True)
 
+
 def record_activity_result_to_json(data: RecordActivityResult) -> Any:
     return record_from_json(RecordActivityResult, data, json_mode=True)
 
-ReviewCandidateResult = TypedDict('ReviewCandidateResult', {
-    'review_id': ForwardRef('str'),
-    'state': ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
-})
+
+ReviewCandidateResult = TypedDict(
+    "ReviewCandidateResult",
+    {
+        "review_id": ForwardRef("str"),
+        "state": ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
+    },
+)
 ReviewCandidateResult._JSON_MODE = True
 ReviewCandidateResult._FIELDS = (
     # schema field: "urn:planner:learning:result:review-candidate:v1#/properties/review_id"
-    ('review_id', 'review_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("review_id", "review_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:result:review-candidate:v1#/properties/state"
-    ('state', 'state', ('literal', (), ('observed', 'candidate', 'promoted', 'rejected', 'deprecated'), ()), True, None, False, ''),
+    (
+        "state",
+        "state",
+        ("literal", (), ("observed", "candidate", "promoted", "rejected", "deprecated"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_ReviewCandidateResult = ('record', (), (), ('planner.modules.learning.generated.results', 'ReviewCandidateResult'))
+_SPEC_ReviewCandidateResult = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.results", "ReviewCandidateResult"),
+)
 _JSON_MODE_ReviewCandidateResult = True
+
 
 def review_candidate_result_from_json(data: Any) -> ReviewCandidateResult:
     return record_from_json(ReviewCandidateResult, data, json_mode=True)
+
 
 def review_candidate_result_to_json(data: ReviewCandidateResult) -> Any:
     return record_from_json(ReviewCandidateResult, data, json_mode=True)

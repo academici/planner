@@ -10,66 +10,92 @@ from typing import Any, ForwardRef, TypedDict
 
 from planner.kernel.generated._codec import record_from_json
 
-__all__ = ['VaultNoteQueued', 'VaultNoteWritten', 'vault_note_queued_from_json', 'vault_note_queued_to_json', 'vault_note_written_from_json', 'vault_note_written_to_json']
+__all__ = [
+    "VaultNoteQueued",
+    "VaultNoteWritten",
+    "vault_note_queued_from_json",
+    "vault_note_queued_to_json",
+    "vault_note_written_from_json",
+    "vault_note_written_to_json",
+]
 
 
-VaultNoteQueued = TypedDict('VaultNoteQueued', {
-    'note_id': ForwardRef('str'),
-    'project_id': ForwardRef('str'),
-    'kind': ForwardRef("Literal['plan_archived', 'run_finished']"),
-    'event_id': ForwardRef('str'),
-    'name': ForwardRef('str'),
-})
+VaultNoteQueued = TypedDict(
+    "VaultNoteQueued",
+    {
+        "note_id": ForwardRef("str"),
+        "project_id": ForwardRef("str"),
+        "kind": ForwardRef("Literal['plan_archived', 'run_finished']"),
+        "event_id": ForwardRef("str"),
+        "name": ForwardRef("str"),
+    },
+)
 VaultNoteQueued._JSON_MODE = True
 VaultNoteQueued._FIELDS = (
     # schema field: "urn:planner:exports:event:vault-note-queued:v1#/properties/note_id"
-    ('note_id', 'note_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("note_id", "note_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:event:vault-note-queued:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:event:vault-note-queued:v1#/properties/kind"
-    ('kind', 'kind', ('literal', (), ('plan_archived', 'run_finished'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("plan_archived", "run_finished"), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:event:vault-note-queued:v1#/properties/event_id"
-    ('event_id', 'event_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("event_id", "event_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:event:vault-note-queued:v1#/properties/name"
-    ('name', 'name', ('str', (), (), ()), True, None, False, ''),
+    ("name", "name", ("str", (), (), ()), True, None, False, ""),
 )
-_SPEC_VaultNoteQueued = ('record', (), (), ('planner.modules.exports.generated.events', 'VaultNoteQueued'))
+_SPEC_VaultNoteQueued = ("record", (), (), ("planner.modules.exports.generated.events", "VaultNoteQueued"))
 _JSON_MODE_VaultNoteQueued = True
+
 
 def vault_note_queued_from_json(data: Any) -> VaultNoteQueued:
     return record_from_json(VaultNoteQueued, data, json_mode=True)
 
+
 def vault_note_queued_to_json(data: VaultNoteQueued) -> Any:
     return record_from_json(VaultNoteQueued, data, json_mode=True)
 
-VaultNoteWritten = TypedDict('VaultNoteWritten', {
-    'note_id': ForwardRef('str'),
-    'vault_id': ForwardRef('str'),
-    'generation': ForwardRef('int'),
-    'host_id': ForwardRef('str'),
-    'relative_path': ForwardRef('str'),
-    'outcome': ForwardRef("Literal['created', 'verified_existing', 'modified_existing']"),
-})
+
+VaultNoteWritten = TypedDict(
+    "VaultNoteWritten",
+    {
+        "note_id": ForwardRef("str"),
+        "vault_id": ForwardRef("str"),
+        "generation": ForwardRef("int"),
+        "host_id": ForwardRef("str"),
+        "relative_path": ForwardRef("str"),
+        "outcome": ForwardRef("Literal['created', 'verified_existing', 'modified_existing']"),
+    },
+)
 VaultNoteWritten._JSON_MODE = True
 VaultNoteWritten._FIELDS = (
     # schema field: "urn:planner:exports:event:vault-note-written:v1#/properties/note_id"
-    ('note_id', 'note_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("note_id", "note_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:event:vault-note-written:v1#/properties/vault_id"
-    ('vault_id', 'vault_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("vault_id", "vault_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:event:vault-note-written:v1#/properties/generation"
-    ('generation', 'generation', ('int', (), (), ()), True, None, False, ''),
+    ("generation", "generation", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:event:vault-note-written:v1#/properties/host_id"
-    ('host_id', 'host_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("host_id", "host_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:event:vault-note-written:v1#/properties/relative_path"
-    ('relative_path', 'relative_path', ('str', (), (), ()), True, None, False, ''),
+    ("relative_path", "relative_path", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:exports:event:vault-note-written:v1#/properties/outcome"
-    ('outcome', 'outcome', ('literal', (), ('created', 'verified_existing', 'modified_existing'), ()), True, None, False, ''),
+    (
+        "outcome",
+        "outcome",
+        ("literal", (), ("created", "verified_existing", "modified_existing"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_VaultNoteWritten = ('record', (), (), ('planner.modules.exports.generated.events', 'VaultNoteWritten'))
+_SPEC_VaultNoteWritten = ("record", (), (), ("planner.modules.exports.generated.events", "VaultNoteWritten"))
 _JSON_MODE_VaultNoteWritten = True
+
 
 def vault_note_written_from_json(data: Any) -> VaultNoteWritten:
     return record_from_json(VaultNoteWritten, data, json_mode=True)
+
 
 def vault_note_written_to_json(data: VaultNoteWritten) -> Any:
     return record_from_json(VaultNoteWritten, data, json_mode=True)

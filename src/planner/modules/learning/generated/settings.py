@@ -12,7 +12,16 @@ from typing import Any, ClassVar, Self
 
 from planner.kernel.generated._codec import from_settings, record_from_json, record_to_json
 
-__all__ = ['LearningConfidenceSettings', 'LearningConsolidationSettings', 'LearningDetectorsSettings', 'LearningRecomputeSettings', 'LearningSettings', 'LearningSignalsSettings', 'LearningSourcesSettings', 'LearningThresholdsSettings']
+__all__ = [
+    "LearningConfidenceSettings",
+    "LearningConsolidationSettings",
+    "LearningDetectorsSettings",
+    "LearningRecomputeSettings",
+    "LearningSettings",
+    "LearningSignalsSettings",
+    "LearningSourcesSettings",
+    "LearningThresholdsSettings",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,10 +30,10 @@ class LearningConfidenceSettings:
     beta: float
     volume_k: float
     decay_lambda: float
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:learning:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:learning:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'learning'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b'
+    SECTION: ClassVar[str] = "learning"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -36,18 +45,34 @@ class LearningConfidenceSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 LearningConfidenceSettings._FIELDS = (
     # schema field: "urn:planner:settings:learning:v1#/properties/confidence/properties/alpha"
-    ('alpha', 'alpha', ('float', (), (), ()), True, 1.0, True, 'learning.confidence.alpha'),
+    ("alpha", "alpha", ("float", (), (), ()), True, 1.0, True, "learning.confidence.alpha"),
     # schema field: "urn:planner:settings:learning:v1#/properties/confidence/properties/beta"
-    ('beta', 'beta', ('float', (), (), ()), True, 1.0, True, 'learning.confidence.beta'),
+    ("beta", "beta", ("float", (), (), ()), True, 1.0, True, "learning.confidence.beta"),
     # schema field: "urn:planner:settings:learning:v1#/properties/confidence/properties/volume_k"
-    ('volume_k', 'volume_k', ('float', (), (), ()), True, 20.0, True, 'learning.confidence.volume_k'),
+    ("volume_k", "volume_k", ("float", (), (), ()), True, 20.0, True, "learning.confidence.volume_k"),
     # schema field: "urn:planner:settings:learning:v1#/properties/confidence/properties/decay_lambda"
-    ('decay_lambda', 'decay_lambda', ('float', (), (), ()), True, 0.95, True, 'learning.confidence.decay_lambda'),
+    (
+        "decay_lambda",
+        "decay_lambda",
+        ("float", (), (), ()),
+        True,
+        0.95,
+        True,
+        "learning.confidence.decay_lambda",
+    ),
 )
-_SPEC_LearningConfidenceSettings = ('record', (), (), ('planner.modules.learning.generated.settings', 'LearningConfidenceSettings'))
+_SPEC_LearningConfidenceSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.settings", "LearningConfidenceSettings"),
+)
 _JSON_MODE_LearningConfidenceSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class LearningConsolidationSettings:
@@ -55,10 +80,10 @@ class LearningConsolidationSettings:
     trigger_high: float
     action_high: float
     action_low: float
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:learning:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:learning:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'learning'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b'
+    SECTION: ClassVar[str] = "learning"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -70,18 +95,50 @@ class LearningConsolidationSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 LearningConsolidationSettings._FIELDS = (
     # schema field: "urn:planner:settings:learning:v1#/properties/consolidation/properties/shortlist_threshold"
-    ('shortlist_threshold', 'shortlist_threshold', ('float', (), (), ()), True, 0.4, True, 'learning.consolidation.shortlist_threshold'),
+    (
+        "shortlist_threshold",
+        "shortlist_threshold",
+        ("float", (), (), ()),
+        True,
+        0.4,
+        True,
+        "learning.consolidation.shortlist_threshold",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/consolidation/properties/trigger_high"
-    ('trigger_high', 'trigger_high', ('float', (), (), ()), True, 0.6, True, 'learning.consolidation.trigger_high'),
+    (
+        "trigger_high",
+        "trigger_high",
+        ("float", (), (), ()),
+        True,
+        0.6,
+        True,
+        "learning.consolidation.trigger_high",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/consolidation/properties/action_high"
-    ('action_high', 'action_high', ('float', (), (), ()), True, 0.6, True, 'learning.consolidation.action_high'),
+    (
+        "action_high",
+        "action_high",
+        ("float", (), (), ()),
+        True,
+        0.6,
+        True,
+        "learning.consolidation.action_high",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/consolidation/properties/action_low"
-    ('action_low', 'action_low', ('float', (), (), ()), True, 0.2, True, 'learning.consolidation.action_low'),
+    ("action_low", "action_low", ("float", (), (), ()), True, 0.2, True, "learning.consolidation.action_low"),
 )
-_SPEC_LearningConsolidationSettings = ('record', (), (), ('planner.modules.learning.generated.settings', 'LearningConsolidationSettings'))
+_SPEC_LearningConsolidationSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.settings", "LearningConsolidationSettings"),
+)
 _JSON_MODE_LearningConsolidationSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class LearningDetectorsSettings:
@@ -105,10 +162,10 @@ class LearningDetectorsSettings:
     fanout_min_agents: int
     fanout_max_files: int
     extra_runner_patterns: tuple[str, ...]
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:learning:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:learning:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'learning'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b'
+    SECTION: ClassVar[str] = "learning"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -120,58 +177,226 @@ class LearningDetectorsSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 LearningDetectorsSettings._FIELDS = (
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/pathology_window"
-    ('pathology_window', 'pathology_window', ('int', (), (), ()), True, 5, True, 'learning.detectors.pathology_window'),
+    (
+        "pathology_window",
+        "pathology_window",
+        ("int", (), (), ()),
+        True,
+        5,
+        True,
+        "learning.detectors.pathology_window",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/pathology_min_hits"
-    ('pathology_min_hits', 'pathology_min_hits', ('int', (), (), ()), True, 2, True, 'learning.detectors.pathology_min_hits'),
+    (
+        "pathology_min_hits",
+        "pathology_min_hits",
+        ("int", (), (), ()),
+        True,
+        2,
+        True,
+        "learning.detectors.pathology_min_hits",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/similar_command"
-    ('similar_command', 'similar_command', ('float', (), (), ()), True, 0.6, True, 'learning.detectors.similar_command'),
+    (
+        "similar_command",
+        "similar_command",
+        ("float", (), (), ()),
+        True,
+        0.6,
+        True,
+        "learning.detectors.similar_command",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/workflow_relaunch_min"
-    ('workflow_relaunch_min', 'workflow_relaunch_min', ('int', (), (), ()), True, 3, True, 'learning.detectors.workflow_relaunch_min'),
+    (
+        "workflow_relaunch_min",
+        "workflow_relaunch_min",
+        ("int", (), (), ()),
+        True,
+        3,
+        True,
+        "learning.detectors.workflow_relaunch_min",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/reread_min_total"
-    ('reread_min_total', 'reread_min_total', ('int', (), (), ()), True, 10, True, 'learning.detectors.reread_min_total'),
+    (
+        "reread_min_total",
+        "reread_min_total",
+        ("int", (), (), ()),
+        True,
+        10,
+        True,
+        "learning.detectors.reread_min_total",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/reread_ratio_max"
-    ('reread_ratio_max', 'reread_ratio_max', ('float', (), (), ()), True, 0.4, True, 'learning.detectors.reread_ratio_max'),
+    (
+        "reread_ratio_max",
+        "reread_ratio_max",
+        ("float", (), (), ()),
+        True,
+        0.4,
+        True,
+        "learning.detectors.reread_ratio_max",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/error_loop_info_len"
-    ('error_loop_info_len', 'error_loop_info_len', ('int', (), (), ()), True, 3, True, 'learning.detectors.error_loop_info_len'),
+    (
+        "error_loop_info_len",
+        "error_loop_info_len",
+        ("int", (), (), ()),
+        True,
+        3,
+        True,
+        "learning.detectors.error_loop_info_len",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/error_loop_attention_len"
-    ('error_loop_attention_len', 'error_loop_attention_len', ('int', (), (), ()), True, 5, True, 'learning.detectors.error_loop_attention_len'),
+    (
+        "error_loop_attention_len",
+        "error_loop_attention_len",
+        ("int", (), (), ()),
+        True,
+        5,
+        True,
+        "learning.detectors.error_loop_attention_len",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/noop_min_tools"
-    ('noop_min_tools', 'noop_min_tools', ('int', (), (), ()), True, 20, True, 'learning.detectors.noop_min_tools'),
+    (
+        "noop_min_tools",
+        "noop_min_tools",
+        ("int", (), (), ()),
+        True,
+        20,
+        True,
+        "learning.detectors.noop_min_tools",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/cache_hit_low"
-    ('cache_hit_low', 'cache_hit_low', ('float', (), (), ()), True, 0.4, True, 'learning.detectors.cache_hit_low'),
+    (
+        "cache_hit_low",
+        "cache_hit_low",
+        ("float", (), (), ()),
+        True,
+        0.4,
+        True,
+        "learning.detectors.cache_hit_low",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/cache_miss_min_tokens"
-    ('cache_miss_min_tokens', 'cache_miss_min_tokens', ('int', (), (), ()), True, 200000, True, 'learning.detectors.cache_miss_min_tokens'),
+    (
+        "cache_miss_min_tokens",
+        "cache_miss_min_tokens",
+        ("int", (), (), ()),
+        True,
+        200000,
+        True,
+        "learning.detectors.cache_miss_min_tokens",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/retrieval_in_share"
-    ('retrieval_in_share', 'retrieval_in_share', ('float', (), (), ()), True, 0.25, True, 'learning.detectors.retrieval_in_share'),
+    (
+        "retrieval_in_share",
+        "retrieval_in_share",
+        ("float", (), (), ()),
+        True,
+        0.25,
+        True,
+        "learning.detectors.retrieval_in_share",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/retrieval_repeated_min"
-    ('retrieval_repeated_min', 'retrieval_repeated_min', ('int', (), (), ()), True, 2, True, 'learning.detectors.retrieval_repeated_min'),
+    (
+        "retrieval_repeated_min",
+        "retrieval_repeated_min",
+        ("int", (), (), ()),
+        True,
+        2,
+        True,
+        "learning.detectors.retrieval_repeated_min",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/chars_per_token"
-    ('chars_per_token', 'chars_per_token', ('float', (), (), ()), True, 4.0, True, 'learning.detectors.chars_per_token'),
+    (
+        "chars_per_token",
+        "chars_per_token",
+        ("float", (), (), ()),
+        True,
+        4.0,
+        True,
+        "learning.detectors.chars_per_token",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/static_min_msgs"
-    ('static_min_msgs', 'static_min_msgs', ('int', (), (), ()), True, 3, True, 'learning.detectors.static_min_msgs'),
+    (
+        "static_min_msgs",
+        "static_min_msgs",
+        ("int", (), (), ()),
+        True,
+        3,
+        True,
+        "learning.detectors.static_min_msgs",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/static_window_share"
-    ('static_window_share', 'static_window_share', ('float', (), (), ()), True, 0.7, True, 'learning.detectors.static_window_share'),
+    (
+        "static_window_share",
+        "static_window_share",
+        ("float", (), (), ()),
+        True,
+        0.7,
+        True,
+        "learning.detectors.static_window_share",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/static_max_tools"
-    ('static_max_tools', 'static_max_tools', ('int', (), (), ()), True, 15, True, 'learning.detectors.static_max_tools'),
+    (
+        "static_max_tools",
+        "static_max_tools",
+        ("int", (), (), ()),
+        True,
+        15,
+        True,
+        "learning.detectors.static_max_tools",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/fanout_min_agents"
-    ('fanout_min_agents', 'fanout_min_agents', ('int', (), (), ()), True, 8, True, 'learning.detectors.fanout_min_agents'),
+    (
+        "fanout_min_agents",
+        "fanout_min_agents",
+        ("int", (), (), ()),
+        True,
+        8,
+        True,
+        "learning.detectors.fanout_min_agents",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/fanout_max_files"
-    ('fanout_max_files', 'fanout_max_files', ('int', (), (), ()), True, 5, True, 'learning.detectors.fanout_max_files'),
+    (
+        "fanout_max_files",
+        "fanout_max_files",
+        ("int", (), (), ()),
+        True,
+        5,
+        True,
+        "learning.detectors.fanout_max_files",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors/properties/extra_runner_patterns"
-    ('extra_runner_patterns', 'extra_runner_patterns', ('array', (('str', (), (), ()),), (), ()), True, [], True, 'learning.detectors.extra_runner_patterns'),
+    (
+        "extra_runner_patterns",
+        "extra_runner_patterns",
+        ("array", (("str", (), (), ()),), (), ()),
+        True,
+        [],
+        True,
+        "learning.detectors.extra_runner_patterns",
+    ),
 )
-_SPEC_LearningDetectorsSettings = ('record', (), (), ('planner.modules.learning.generated.settings', 'LearningDetectorsSettings'))
+_SPEC_LearningDetectorsSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.settings", "LearningDetectorsSettings"),
+)
 _JSON_MODE_LearningDetectorsSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class LearningRecomputeSettings:
     interval_seconds: int
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:learning:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:learning:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'learning'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b'
+    SECTION: ClassVar[str] = "learning"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -183,20 +408,36 @@ class LearningRecomputeSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 LearningRecomputeSettings._FIELDS = (
     # schema field: "urn:planner:settings:learning:v1#/properties/recompute/properties/interval_seconds"
-    ('interval_seconds', 'interval_seconds', ('int', (), (), ()), True, 86400, True, 'learning.recompute.interval_seconds'),
+    (
+        "interval_seconds",
+        "interval_seconds",
+        ("int", (), (), ()),
+        True,
+        86400,
+        True,
+        "learning.recompute.interval_seconds",
+    ),
 )
-_SPEC_LearningRecomputeSettings = ('record', (), (), ('planner.modules.learning.generated.settings', 'LearningRecomputeSettings'))
+_SPEC_LearningRecomputeSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.settings", "LearningRecomputeSettings"),
+)
 _JSON_MODE_LearningRecomputeSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class LearningSignalsSettings:
     enabled: bool
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:learning:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:learning:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'learning'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b'
+    SECTION: ClassVar[str] = "learning"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -208,20 +449,28 @@ class LearningSignalsSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 LearningSignalsSettings._FIELDS = (
     # schema field: "urn:planner:settings:learning:v1#/properties/signals/properties/enabled"
-    ('enabled', 'enabled', ('bool', (), (), ()), True, True, True, 'learning.signals.enabled'),
+    ("enabled", "enabled", ("bool", (), (), ()), True, True, True, "learning.signals.enabled"),
 )
-_SPEC_LearningSignalsSettings = ('record', (), (), ('planner.modules.learning.generated.settings', 'LearningSignalsSettings'))
+_SPEC_LearningSignalsSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.settings", "LearningSignalsSettings"),
+)
 _JSON_MODE_LearningSignalsSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class LearningSourcesSettings:
     client_sessions: bool
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:learning:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:learning:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'learning'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b'
+    SECTION: ClassVar[str] = "learning"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -233,12 +482,28 @@ class LearningSourcesSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 LearningSourcesSettings._FIELDS = (
     # schema field: "urn:planner:settings:learning:v1#/properties/sources/properties/client_sessions"
-    ('client_sessions', 'client_sessions', ('bool', (), (), ()), True, True, True, 'learning.sources.client_sessions'),
+    (
+        "client_sessions",
+        "client_sessions",
+        ("bool", (), (), ()),
+        True,
+        True,
+        True,
+        "learning.sources.client_sessions",
+    ),
 )
-_SPEC_LearningSourcesSettings = ('record', (), (), ('planner.modules.learning.generated.settings', 'LearningSourcesSettings'))
+_SPEC_LearningSourcesSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.settings", "LearningSourcesSettings"),
+)
 _JSON_MODE_LearningSourcesSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class LearningThresholdsSettings:
@@ -249,10 +514,10 @@ class LearningThresholdsSettings:
     curated_min_conf: float
     curated_min_passrate: float
     deprecate_conf: float
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:learning:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:learning:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'learning'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b'
+    SECTION: ClassVar[str] = "learning"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
@@ -264,28 +529,93 @@ class LearningThresholdsSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 LearningThresholdsSettings._FIELDS = (
     # schema field: "urn:planner:settings:learning:v1#/properties/thresholds/properties/candidate_min_n"
-    ('candidate_min_n', 'candidate_min_n', ('int', (), (), ()), True, 15, True, 'learning.thresholds.candidate_min_n'),
+    (
+        "candidate_min_n",
+        "candidate_min_n",
+        ("int", (), (), ()),
+        True,
+        15,
+        True,
+        "learning.thresholds.candidate_min_n",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/thresholds/properties/candidate_min_n_floor"
-    ('candidate_min_n_floor', 'candidate_min_n_floor', ('int', (), (), ()), True, 3, True, 'learning.thresholds.candidate_min_n_floor'),
+    (
+        "candidate_min_n_floor",
+        "candidate_min_n_floor",
+        ("int", (), (), ()),
+        True,
+        3,
+        True,
+        "learning.thresholds.candidate_min_n_floor",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/thresholds/properties/candidate_min_conf"
-    ('candidate_min_conf', 'candidate_min_conf', ('float', (), (), ()), True, 0.6, True, 'learning.thresholds.candidate_min_conf'),
+    (
+        "candidate_min_conf",
+        "candidate_min_conf",
+        ("float", (), (), ()),
+        True,
+        0.6,
+        True,
+        "learning.thresholds.candidate_min_conf",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/thresholds/properties/curated_min_n"
-    ('curated_min_n', 'curated_min_n', ('int', (), (), ()), True, 50, True, 'learning.thresholds.curated_min_n'),
+    (
+        "curated_min_n",
+        "curated_min_n",
+        ("int", (), (), ()),
+        True,
+        50,
+        True,
+        "learning.thresholds.curated_min_n",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/thresholds/properties/curated_min_conf"
-    ('curated_min_conf', 'curated_min_conf', ('float', (), (), ()), True, 0.8, True, 'learning.thresholds.curated_min_conf'),
+    (
+        "curated_min_conf",
+        "curated_min_conf",
+        ("float", (), (), ()),
+        True,
+        0.8,
+        True,
+        "learning.thresholds.curated_min_conf",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/thresholds/properties/curated_min_passrate"
-    ('curated_min_passrate', 'curated_min_passrate', ('float', (), (), ()), True, 0.95, True, 'learning.thresholds.curated_min_passrate'),
+    (
+        "curated_min_passrate",
+        "curated_min_passrate",
+        ("float", (), (), ()),
+        True,
+        0.95,
+        True,
+        "learning.thresholds.curated_min_passrate",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/thresholds/properties/deprecate_conf"
-    ('deprecate_conf', 'deprecate_conf', ('float', (), (), ()), True, 0.4, True, 'learning.thresholds.deprecate_conf'),
+    (
+        "deprecate_conf",
+        "deprecate_conf",
+        ("float", (), (), ()),
+        True,
+        0.4,
+        True,
+        "learning.thresholds.deprecate_conf",
+    ),
 )
-_SPEC_LearningThresholdsSettings = ('record', (), (), ('planner.modules.learning.generated.settings', 'LearningThresholdsSettings'))
+_SPEC_LearningThresholdsSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.settings", "LearningThresholdsSettings"),
+)
 _JSON_MODE_LearningThresholdsSettings = False
+
 
 @dataclass(frozen=True, slots=True)
 class LearningSettings:
     "Settings section 'learning' owned by learning. Every leaf carries x-skm metadata read by the settings registry."
+
     signals: LearningSignalsSettings
     sources: LearningSourcesSettings
     thresholds: LearningThresholdsSettings
@@ -293,15 +623,16 @@ class LearningSettings:
     detectors: LearningDetectorsSettings
     consolidation: LearningConsolidationSettings
     recompute: LearningRecomputeSettings
-    SCHEMA_URN: ClassVar[str] = 'urn:planner:settings:learning:v1'
+    SCHEMA_URN: ClassVar[str] = "urn:planner:settings:learning:v1"
     _FIELDS: ClassVar[tuple]
-    SECTION: ClassVar[str] = 'learning'
-    SCHEMA_DIGEST: ClassVar[str] = 'sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b'
+    SECTION: ClassVar[str] = "learning"
+    SCHEMA_DIGEST: ClassVar[str] = "sha256:8c32eae4006eb481a13a061dc0035f26e762f2b689de2acdd438a78278e8025b"
 
     @classmethod
     def from_settings(cls, values: Mapping[str, Any]) -> Self:
         return from_settings(cls, values)
-    CONFIG_CHAIN: ClassVar[str] = 'work'
+
+    CONFIG_CHAIN: ClassVar[str] = "work"
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Self:
@@ -309,21 +640,84 @@ class LearningSettings:
 
     def to_json(self) -> dict[str, Any]:
         return record_to_json(self)
+
+
 LearningSettings._FIELDS = (
     # schema field: "urn:planner:settings:learning:v1#/properties/signals"
-    ('signals', 'signals', ('ref', (), (), ('planner.modules.learning.generated.settings', 'LearningSignalsSettings')), True, None, False, ''),
+    (
+        "signals",
+        "signals",
+        ("ref", (), (), ("planner.modules.learning.generated.settings", "LearningSignalsSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/sources"
-    ('sources', 'sources', ('ref', (), (), ('planner.modules.learning.generated.settings', 'LearningSourcesSettings')), True, None, False, ''),
+    (
+        "sources",
+        "sources",
+        ("ref", (), (), ("planner.modules.learning.generated.settings", "LearningSourcesSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/thresholds"
-    ('thresholds', 'thresholds', ('ref', (), (), ('planner.modules.learning.generated.settings', 'LearningThresholdsSettings')), True, None, False, ''),
+    (
+        "thresholds",
+        "thresholds",
+        ("ref", (), (), ("planner.modules.learning.generated.settings", "LearningThresholdsSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/confidence"
-    ('confidence', 'confidence', ('ref', (), (), ('planner.modules.learning.generated.settings', 'LearningConfidenceSettings')), True, None, False, ''),
+    (
+        "confidence",
+        "confidence",
+        ("ref", (), (), ("planner.modules.learning.generated.settings", "LearningConfidenceSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/detectors"
-    ('detectors', 'detectors', ('ref', (), (), ('planner.modules.learning.generated.settings', 'LearningDetectorsSettings')), True, None, False, ''),
+    (
+        "detectors",
+        "detectors",
+        ("ref", (), (), ("planner.modules.learning.generated.settings", "LearningDetectorsSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/consolidation"
-    ('consolidation', 'consolidation', ('ref', (), (), ('planner.modules.learning.generated.settings', 'LearningConsolidationSettings')), True, None, False, ''),
+    (
+        "consolidation",
+        "consolidation",
+        ("ref", (), (), ("planner.modules.learning.generated.settings", "LearningConsolidationSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:settings:learning:v1#/properties/recompute"
-    ('recompute', 'recompute', ('ref', (), (), ('planner.modules.learning.generated.settings', 'LearningRecomputeSettings')), True, None, False, ''),
+    (
+        "recompute",
+        "recompute",
+        ("ref", (), (), ("planner.modules.learning.generated.settings", "LearningRecomputeSettings")),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_LearningSettings = ('record', (), (), ('planner.modules.learning.generated.settings', 'LearningSettings'))
+_SPEC_LearningSettings = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.settings", "LearningSettings"),
+)
 _JSON_MODE_LearningSettings = False

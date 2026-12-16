@@ -260,7 +260,8 @@ def _seed_workspace_and_worker(
     del clock
     now = app.clock.now()
     owner_id = PrincipalId(app.ids.new_id())
-    sec = generate_secret(_StaticEntropy(612).bytes)
+    tag = owner_id.hex[-8:]
+    sec = generate_secret(os.urandom)
     with app.uow_factory(RequestMeta("seed", Surface.TEST, None, now), readonly=False) as uow:
         uow.repo(PrincipalRepository).add(
             Principal(
@@ -308,14 +309,14 @@ def _seed_workspace_and_worker(
     actor = Actor(owner_id, PrincipalKind.HUMAN, "Stage Owner")
     client = app.client(actor=actor, surface=Surface.API)
     ws_id = WorkspaceId(
-        cast(Any, client.dispatch(CreateWorkspace(slug="mcp-ws", title="MCP WS"))).workspace_id
+        cast(Any, client.dispatch(CreateWorkspace(slug=f"mcp-ws-{tag}", title="MCP WS"))).workspace_id
     )
     proj_id = ProjectId(
         cast(
             Any,
             client.dispatch(
                 CreateProject(
-                    workspace_id=ws_id, slug="mcp-proj", title="MCP Proj", description="Stage MCP E2E"
+                    workspace_id=ws_id, slug=f"mcp-proj-{tag}", title="MCP Proj", description="Stage MCP E2E"
                 )
             ),
         ).project_id
@@ -323,7 +324,7 @@ def _seed_workspace_and_worker(
     host_id = cast(
         Any,
         client.dispatch(
-            RegisterHost.from_json({"name": "mcp-host", "platform": {"os": "linux", "arch": "x86_64"}})
+            RegisterHost.from_json({"name": f"mcp-host-{tag}", "platform": {"os": "linux", "arch": "x86_64"}})
         ),
     ).host_id
     worker_res = cast(
@@ -371,7 +372,11 @@ def _open_e2e_app(clock: _MutableClock, entropy: _StaticEntropy) -> App:
             assert int(row[0]) >= 160000, f"PostgreSQL 16+ required, got {row}"
         return build_app(
             backend="postgres",
-            settings_overrides={"storage.backend": "postgres", "storage.postgres.dsn": dsn},
+            settings_overrides={
+                "storage.backend": "postgres",
+                "storage.postgres.dsn": dsn,
+                "auth.token_pepper": _PEPPER,
+            },
         )
     return build_memory_app(clock=clock, entropy=entropy, pepper=_PEPPER)
 
@@ -385,7 +390,7 @@ def test_http_stage_mcp_rejects_stale_fencing_and_revoked_worker_live() -> None:
         owner_id, ws_id, proj_id, host_id, worker_id, worker_principal_id, worker_token = (
             _seed_workspace_and_worker(app, clock)
         )
-        now = clock.now()
+        now = app.clock.now()
         with app.uow_factory(RequestMeta("setup-stage", Surface.TEST, None, now), readonly=False) as uow:
             run, _bundle, tasks = run_adhoc(
                 uow,
@@ -479,10 +484,11 @@ def test_http_stage_mcp_rejects_stale_fencing_and_revoked_worker_live() -> None:
 
             # 3. Lease expiry -> subsequent Stage MCP call rejected with HTTP 409 LEASE_LOST
             clock.advance(timedelta(seconds=120))
+            expired_now = now + timedelta(seconds=120)
             with app.uow_factory(
-                RequestMeta("sweep", Surface.BACKGROUND, None, clock.now()), readonly=False
+                RequestMeta("sweep", Surface.BACKGROUND, None, expired_now), readonly=False
             ) as uow:
-                expire_leases(uow, now=clock.now())
+                expire_leases(uow, now=expired_now)
                 uow.commit()
             st_exp, body_exp = _http_mcp_post(
                 mcp_url,
@@ -495,9 +501,11 @@ def test_http_stage_mcp_rejects_stale_fencing_and_revoked_worker_live() -> None:
 
             # 4. Revoke worker token mid-run -> rejected immediately with HTTP 401 UNAUTHENTICATED
             with app.uow_factory(
-                RequestMeta("revoke", Surface.API, None, clock.now()), readonly=False
+                RequestMeta("revoke", Surface.API, None, app.clock.now()), readonly=False
             ) as uow:
-                revoke_principal_tokens(uow, worker_principal_id, by=owner_id, now=clock.now(), disable=True)
+                revoke_principal_tokens(
+                    uow, worker_principal_id, by=owner_id, now=app.clock.now(), disable=True
+                )
                 uow.commit()
             st_rev, body_rev = _http_mcp_post(
                 mcp_url,
@@ -679,8 +687,8 @@ def test_orch_worker_stage_mcp_bridge_so_peercred_admits_stage_and_rejects_forei
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as foreign:
                     foreign.settimeout(2.0)
                     foreign.connect(stage_socket_path)
-                    foreign.sendall(b'{"jsonrpc":"2.0","id":99,"method":"initialize","params":{}}\n')
                     try:
+                        foreign.sendall(b'{"jsonrpc":"2.0","id":99,"method":"initialize","params":{}}\n')
                         reply = foreign.recv(4096)
                     except OSError:
                         reply = b""

@@ -10,85 +10,253 @@ from typing import Any, ForwardRef, NotRequired, TypedDict
 
 from planner.kernel.generated._codec import convert, record_from_json
 
-__all__ = ['DeriveProjectGraphRequest', 'DeriveProjectGraphResult', 'DeriveProjectGraphResultDefsJsonValue', 'ImportCodeGraphRequest', 'ImportCodeGraphResult', 'ImportCodeGraphResultDefsJsonValue', 'derive_project_graph_request_from_json', 'derive_project_graph_request_to_json', 'derive_project_graph_result_defs_json_value_from_json', 'derive_project_graph_result_defs_json_value_to_json', 'derive_project_graph_result_from_json', 'derive_project_graph_result_to_json', 'import_code_graph_request_from_json', 'import_code_graph_request_to_json', 'import_code_graph_result_defs_json_value_from_json', 'import_code_graph_result_defs_json_value_to_json', 'import_code_graph_result_from_json', 'import_code_graph_result_to_json']
+__all__ = [
+    "DeriveProjectGraphRequest",
+    "DeriveProjectGraphResult",
+    "DeriveProjectGraphResultDefsJsonValue",
+    "ImportCodeGraphRequest",
+    "ImportCodeGraphResult",
+    "ImportCodeGraphResultDefsJsonValue",
+    "derive_project_graph_request_from_json",
+    "derive_project_graph_request_to_json",
+    "derive_project_graph_result_defs_json_value_from_json",
+    "derive_project_graph_result_defs_json_value_to_json",
+    "derive_project_graph_result_from_json",
+    "derive_project_graph_result_to_json",
+    "import_code_graph_request_from_json",
+    "import_code_graph_request_to_json",
+    "import_code_graph_result_defs_json_value_from_json",
+    "import_code_graph_result_defs_json_value_to_json",
+    "import_code_graph_result_from_json",
+    "import_code_graph_result_to_json",
+]
 
 
-DeriveProjectGraphRequest = TypedDict('DeriveProjectGraphRequest', {
-    'project_id': ForwardRef('str'),
-    'mount': NotRequired[ForwardRef('str | None')],
-})
+DeriveProjectGraphRequest = TypedDict(
+    "DeriveProjectGraphRequest",
+    {
+        "project_id": ForwardRef("str"),
+        "mount": NotRequired[ForwardRef("str | None")],
+    },
+)
 DeriveProjectGraphRequest._JSON_MODE = True
 DeriveProjectGraphRequest._FIELDS = (
     # schema field: "urn:planner:knowledge:host:derive-project-graph:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:host:derive-project-graph:v1#/properties/mount"
-    ('mount', 'mount', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "mount",
+        "mount",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_DeriveProjectGraphRequest = ('record', (), (), ('planner.modules.knowledge.generated.host', 'DeriveProjectGraphRequest'))
+_SPEC_DeriveProjectGraphRequest = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.host", "DeriveProjectGraphRequest"),
+)
 _JSON_MODE_DeriveProjectGraphRequest = True
+
 
 def derive_project_graph_request_from_json(data: Any) -> DeriveProjectGraphRequest:
     return record_from_json(DeriveProjectGraphRequest, data, json_mode=True)
 
+
 def derive_project_graph_request_to_json(data: DeriveProjectGraphRequest) -> Any:
     return record_from_json(DeriveProjectGraphRequest, data, json_mode=True)
 
-type DeriveProjectGraphResultDefsJsonValue = str | float | bool | None | list[DeriveProjectGraphResultDefsJsonValue] | dict[str, DeriveProjectGraphResultDefsJsonValue]
-_SPEC_DeriveProjectGraphResultDefsJsonValue = ('union', (('union', (('str', (), (), ()), ('float', (), (), ()), ('bool', (), (), ()), ('null', (), (), ())), (), ()), ('array', (('ref', (), (), ('planner.modules.knowledge.generated.host', 'DeriveProjectGraphResultDefsJsonValue')),), (), ()), ('map', (('ref', (), (), ('planner.modules.knowledge.generated.host', 'DeriveProjectGraphResultDefsJsonValue')),), (), ())), (), ())
+
+type DeriveProjectGraphResultDefsJsonValue = (
+    str
+    | float
+    | bool
+    | None
+    | list[DeriveProjectGraphResultDefsJsonValue]
+    | dict[str, DeriveProjectGraphResultDefsJsonValue]
+)
+_SPEC_DeriveProjectGraphResultDefsJsonValue = (
+    "union",
+    (
+        (
+            "union",
+            (("str", (), (), ()), ("float", (), (), ()), ("bool", (), (), ()), ("null", (), (), ())),
+            (),
+            (),
+        ),
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.knowledge.generated.host", "DeriveProjectGraphResultDefsJsonValue"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        (
+            "map",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.knowledge.generated.host", "DeriveProjectGraphResultDefsJsonValue"),
+                ),
+            ),
+            (),
+            (),
+        ),
+    ),
+    (),
+    (),
+)
 _JSON_MODE_DeriveProjectGraphResultDefsJsonValue = True
+
 
 def derive_project_graph_result_defs_json_value_from_json(data: Any) -> DeriveProjectGraphResultDefsJsonValue:
     return convert(_SPEC_DeriveProjectGraphResultDefsJsonValue, data, json_mode=True)
 
+
 def derive_project_graph_result_defs_json_value_to_json(data: DeriveProjectGraphResultDefsJsonValue) -> Any:
     return convert(_SPEC_DeriveProjectGraphResultDefsJsonValue, data, encode=True, json_mode=True)
 
+
 type DeriveProjectGraphResult = dict[str, DeriveProjectGraphResultDefsJsonValue]
-_SPEC_DeriveProjectGraphResult = ('map', (('ref', (), (), ('planner.modules.knowledge.generated.host', 'DeriveProjectGraphResultDefsJsonValue')),), (), ())
+_SPEC_DeriveProjectGraphResult = (
+    "map",
+    (("ref", (), (), ("planner.modules.knowledge.generated.host", "DeriveProjectGraphResultDefsJsonValue")),),
+    (),
+    (),
+)
 _JSON_MODE_DeriveProjectGraphResult = True
+
 
 def derive_project_graph_result_from_json(data: Any) -> DeriveProjectGraphResult:
     return convert(_SPEC_DeriveProjectGraphResult, data, json_mode=True)
 
+
 def derive_project_graph_result_to_json(data: DeriveProjectGraphResult) -> Any:
     return convert(_SPEC_DeriveProjectGraphResult, data, encode=True, json_mode=True)
 
-ImportCodeGraphRequest = TypedDict('ImportCodeGraphRequest', {
-    'project_id': ForwardRef('str'),
-    'mount': NotRequired[ForwardRef('str | None')],
-})
+
+ImportCodeGraphRequest = TypedDict(
+    "ImportCodeGraphRequest",
+    {
+        "project_id": ForwardRef("str"),
+        "mount": NotRequired[ForwardRef("str | None")],
+    },
+)
 ImportCodeGraphRequest._JSON_MODE = True
 ImportCodeGraphRequest._FIELDS = (
     # schema field: "urn:planner:knowledge:host:import-code-graph:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:host:import-code-graph:v1#/properties/mount"
-    ('mount', 'mount', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "mount",
+        "mount",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_ImportCodeGraphRequest = ('record', (), (), ('planner.modules.knowledge.generated.host', 'ImportCodeGraphRequest'))
+_SPEC_ImportCodeGraphRequest = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.host", "ImportCodeGraphRequest"),
+)
 _JSON_MODE_ImportCodeGraphRequest = True
+
 
 def import_code_graph_request_from_json(data: Any) -> ImportCodeGraphRequest:
     return record_from_json(ImportCodeGraphRequest, data, json_mode=True)
 
+
 def import_code_graph_request_to_json(data: ImportCodeGraphRequest) -> Any:
     return record_from_json(ImportCodeGraphRequest, data, json_mode=True)
 
-type ImportCodeGraphResultDefsJsonValue = str | float | bool | None | list[ImportCodeGraphResultDefsJsonValue] | dict[str, ImportCodeGraphResultDefsJsonValue]
-_SPEC_ImportCodeGraphResultDefsJsonValue = ('union', (('union', (('str', (), (), ()), ('float', (), (), ()), ('bool', (), (), ()), ('null', (), (), ())), (), ()), ('array', (('ref', (), (), ('planner.modules.knowledge.generated.host', 'ImportCodeGraphResultDefsJsonValue')),), (), ()), ('map', (('ref', (), (), ('planner.modules.knowledge.generated.host', 'ImportCodeGraphResultDefsJsonValue')),), (), ())), (), ())
+
+type ImportCodeGraphResultDefsJsonValue = (
+    str
+    | float
+    | bool
+    | None
+    | list[ImportCodeGraphResultDefsJsonValue]
+    | dict[str, ImportCodeGraphResultDefsJsonValue]
+)
+_SPEC_ImportCodeGraphResultDefsJsonValue = (
+    "union",
+    (
+        (
+            "union",
+            (("str", (), (), ()), ("float", (), (), ()), ("bool", (), (), ()), ("null", (), (), ())),
+            (),
+            (),
+        ),
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.knowledge.generated.host", "ImportCodeGraphResultDefsJsonValue"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        (
+            "map",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.knowledge.generated.host", "ImportCodeGraphResultDefsJsonValue"),
+                ),
+            ),
+            (),
+            (),
+        ),
+    ),
+    (),
+    (),
+)
 _JSON_MODE_ImportCodeGraphResultDefsJsonValue = True
+
 
 def import_code_graph_result_defs_json_value_from_json(data: Any) -> ImportCodeGraphResultDefsJsonValue:
     return convert(_SPEC_ImportCodeGraphResultDefsJsonValue, data, json_mode=True)
 
+
 def import_code_graph_result_defs_json_value_to_json(data: ImportCodeGraphResultDefsJsonValue) -> Any:
     return convert(_SPEC_ImportCodeGraphResultDefsJsonValue, data, encode=True, json_mode=True)
 
+
 type ImportCodeGraphResult = dict[str, ImportCodeGraphResultDefsJsonValue]
-_SPEC_ImportCodeGraphResult = ('map', (('ref', (), (), ('planner.modules.knowledge.generated.host', 'ImportCodeGraphResultDefsJsonValue')),), (), ())
+_SPEC_ImportCodeGraphResult = (
+    "map",
+    (("ref", (), (), ("planner.modules.knowledge.generated.host", "ImportCodeGraphResultDefsJsonValue")),),
+    (),
+    (),
+)
 _JSON_MODE_ImportCodeGraphResult = True
+
 
 def import_code_graph_result_from_json(data: Any) -> ImportCodeGraphResult:
     return convert(_SPEC_ImportCodeGraphResult, data, json_mode=True)
+
 
 def import_code_graph_result_to_json(data: ImportCodeGraphResult) -> Any:
     return convert(_SPEC_ImportCodeGraphResult, data, encode=True, json_mode=True)

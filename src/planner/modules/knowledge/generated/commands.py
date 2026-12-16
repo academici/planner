@@ -10,429 +10,961 @@ from typing import Any, ForwardRef, NotRequired, TypedDict
 
 from planner.kernel.generated._codec import convert, record_from_json
 
-__all__ = ['DeprecateLesson', 'ExpireMemory', 'Forget', 'ForgetScope', 'ImportGraph', 'ImportGraphDefsJsonValue', 'ImportGraphDefsLimitation', 'ImportGraphEdgesItem', 'ImportGraphIndex', 'ImportGraphNodesItem', 'PromoteLesson', 'PromoteLessonDefsCandidateForPromotion', 'PromoteLessonDefsEvidenceRef', 'PromoteLessonDefsLessonApplicability', 'Remember', 'RememberScope', 'deprecate_lesson_from_json', 'deprecate_lesson_to_json', 'expire_memory_from_json', 'expire_memory_to_json', 'forget_from_json', 'forget_scope_from_json', 'forget_scope_to_json', 'forget_to_json', 'import_graph_defs_json_value_from_json', 'import_graph_defs_json_value_to_json', 'import_graph_defs_limitation_from_json', 'import_graph_defs_limitation_to_json', 'import_graph_edges_item_from_json', 'import_graph_edges_item_to_json', 'import_graph_from_json', 'import_graph_index_from_json', 'import_graph_index_to_json', 'import_graph_nodes_item_from_json', 'import_graph_nodes_item_to_json', 'import_graph_to_json', 'promote_lesson_defs_candidate_for_promotion_from_json', 'promote_lesson_defs_candidate_for_promotion_to_json', 'promote_lesson_defs_evidence_ref_from_json', 'promote_lesson_defs_evidence_ref_to_json', 'promote_lesson_defs_lesson_applicability_from_json', 'promote_lesson_defs_lesson_applicability_to_json', 'promote_lesson_from_json', 'promote_lesson_to_json', 'remember_from_json', 'remember_scope_from_json', 'remember_scope_to_json', 'remember_to_json']
+__all__ = [
+    "DeprecateLesson",
+    "ExpireMemory",
+    "Forget",
+    "ForgetScope",
+    "ImportGraph",
+    "ImportGraphDefsJsonValue",
+    "ImportGraphDefsLimitation",
+    "ImportGraphEdgesItem",
+    "ImportGraphIndex",
+    "ImportGraphNodesItem",
+    "PromoteLesson",
+    "PromoteLessonDefsCandidateForPromotion",
+    "PromoteLessonDefsEvidenceRef",
+    "PromoteLessonDefsLessonApplicability",
+    "Remember",
+    "RememberScope",
+    "deprecate_lesson_from_json",
+    "deprecate_lesson_to_json",
+    "expire_memory_from_json",
+    "expire_memory_to_json",
+    "forget_from_json",
+    "forget_scope_from_json",
+    "forget_scope_to_json",
+    "forget_to_json",
+    "import_graph_defs_json_value_from_json",
+    "import_graph_defs_json_value_to_json",
+    "import_graph_defs_limitation_from_json",
+    "import_graph_defs_limitation_to_json",
+    "import_graph_edges_item_from_json",
+    "import_graph_edges_item_to_json",
+    "import_graph_from_json",
+    "import_graph_index_from_json",
+    "import_graph_index_to_json",
+    "import_graph_nodes_item_from_json",
+    "import_graph_nodes_item_to_json",
+    "import_graph_to_json",
+    "promote_lesson_defs_candidate_for_promotion_from_json",
+    "promote_lesson_defs_candidate_for_promotion_to_json",
+    "promote_lesson_defs_evidence_ref_from_json",
+    "promote_lesson_defs_evidence_ref_to_json",
+    "promote_lesson_defs_lesson_applicability_from_json",
+    "promote_lesson_defs_lesson_applicability_to_json",
+    "promote_lesson_from_json",
+    "promote_lesson_to_json",
+    "remember_from_json",
+    "remember_scope_from_json",
+    "remember_scope_to_json",
+    "remember_to_json",
+]
 
 
-DeprecateLesson = TypedDict('DeprecateLesson', {
-    'workspace_id': ForwardRef('str'),
-    'lesson_id': ForwardRef('str'),
-    'reason': ForwardRef('str'),
-    'expected_row_version': ForwardRef('int'),
-})
+DeprecateLesson = TypedDict(
+    "DeprecateLesson",
+    {
+        "workspace_id": ForwardRef("str"),
+        "lesson_id": ForwardRef("str"),
+        "reason": ForwardRef("str"),
+        "expected_row_version": ForwardRef("int"),
+    },
+)
 DeprecateLesson._JSON_MODE = True
 DeprecateLesson._FIELDS = (
     # schema field: "urn:planner:knowledge:command:deprecate-lesson:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:deprecate-lesson:v1#/properties/lesson_id"
-    ('lesson_id', 'lesson_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("lesson_id", "lesson_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:deprecate-lesson:v1#/properties/reason"
-    ('reason', 'reason', ('str', (), (), ()), True, None, False, ''),
+    ("reason", "reason", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:deprecate-lesson:v1#/properties/expected_row_version"
-    ('expected_row_version', 'expected_row_version', ('int', (), (), ()), True, None, False, ''),
+    ("expected_row_version", "expected_row_version", ("int", (), (), ()), True, None, False, ""),
 )
-_SPEC_DeprecateLesson = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'DeprecateLesson'))
+_SPEC_DeprecateLesson = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.commands", "DeprecateLesson"),
+)
 _JSON_MODE_DeprecateLesson = True
+
 
 def deprecate_lesson_from_json(data: Any) -> DeprecateLesson:
     return record_from_json(DeprecateLesson, data, json_mode=True)
 
+
 def deprecate_lesson_to_json(data: DeprecateLesson) -> Any:
     return record_from_json(DeprecateLesson, data, json_mode=True)
 
-ExpireMemory = TypedDict('ExpireMemory', {
-    'batch': NotRequired[ForwardRef('int')],
-})
+
+ExpireMemory = TypedDict(
+    "ExpireMemory",
+    {
+        "batch": NotRequired[ForwardRef("int")],
+    },
+)
 ExpireMemory._JSON_MODE = True
 ExpireMemory._FIELDS = (
     # schema field: "urn:planner:knowledge:command:expire-memory:v1#/properties/batch"
-    ('batch', 'batch', ('int', (), (), ()), False, 500, True, ''),
+    ("batch", "batch", ("int", (), (), ()), False, 500, True, ""),
 )
-_SPEC_ExpireMemory = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'ExpireMemory'))
+_SPEC_ExpireMemory = ("record", (), (), ("planner.modules.knowledge.generated.commands", "ExpireMemory"))
 _JSON_MODE_ExpireMemory = True
+
 
 def expire_memory_from_json(data: Any) -> ExpireMemory:
     return record_from_json(ExpireMemory, data, json_mode=True)
 
+
 def expire_memory_to_json(data: ExpireMemory) -> Any:
     return record_from_json(ExpireMemory, data, json_mode=True)
 
-ForgetScope = TypedDict('ForgetScope', {
-    'kind': ForwardRef("Literal['project', 'namespace', 'global']"),
-    'namespace': NotRequired[ForwardRef('str')],
-})
+
+ForgetScope = TypedDict(
+    "ForgetScope",
+    {
+        "kind": ForwardRef("Literal['project', 'namespace', 'global']"),
+        "namespace": NotRequired[ForwardRef("str")],
+    },
+)
 ForgetScope._JSON_MODE = True
 ForgetScope._FIELDS = (
     # schema field: "urn:planner:knowledge:command:forget:v1#/properties/scope/properties/kind"
-    ('kind', 'kind', ('literal', (), ('project', 'namespace', 'global'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("project", "namespace", "global"), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:forget:v1#/properties/scope/properties/namespace"
-    ('namespace', 'namespace', ('str', (), (), ()), False, None, False, ''),
+    ("namespace", "namespace", ("str", (), (), ()), False, None, False, ""),
 )
-_SPEC_ForgetScope = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'ForgetScope'))
+_SPEC_ForgetScope = ("record", (), (), ("planner.modules.knowledge.generated.commands", "ForgetScope"))
 _JSON_MODE_ForgetScope = True
+
 
 def forget_scope_from_json(data: Any) -> ForgetScope:
     return record_from_json(ForgetScope, data, json_mode=True)
 
+
 def forget_scope_to_json(data: ForgetScope) -> Any:
     return record_from_json(ForgetScope, data, json_mode=True)
 
-Forget = TypedDict('Forget', {
-    'project_id': ForwardRef('str | None'),
-    'entry_id': NotRequired[ForwardRef('str')],
-    'scope': NotRequired[ForwardRef('ForgetScope')],
-    'kind': NotRequired[ForwardRef("Literal['active_handoff']")],
-})
+
+Forget = TypedDict(
+    "Forget",
+    {
+        "project_id": ForwardRef("str | None"),
+        "entry_id": NotRequired[ForwardRef("str")],
+        "scope": NotRequired[ForwardRef("ForgetScope")],
+        "kind": NotRequired[ForwardRef("Literal['active_handoff']")],
+    },
+)
 Forget._JSON_MODE = True
 Forget._FIELDS = (
     # schema field: "urn:planner:knowledge:command:forget:v1#/properties/project_id"
-    ('project_id', 'project_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "project_id",
+        "project_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:forget:v1#/properties/entry_id"
-    ('entry_id', 'entry_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("entry_id", "entry_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:command:forget:v1#/properties/scope"
-    ('scope', 'scope', ('ref', (), (), ('planner.modules.knowledge.generated.commands', 'ForgetScope')), False, None, False, ''),
+    (
+        "scope",
+        "scope",
+        ("ref", (), (), ("planner.modules.knowledge.generated.commands", "ForgetScope")),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:forget:v1#/properties/kind"
-    ('kind', 'kind', ('literal', (), ('active_handoff',), ()), False, None, False, ''),
+    ("kind", "kind", ("literal", (), ("active_handoff",), ()), False, None, False, ""),
 )
-_SPEC_Forget = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'Forget'))
+_SPEC_Forget = ("record", (), (), ("planner.modules.knowledge.generated.commands", "Forget"))
 _JSON_MODE_Forget = True
+
 
 def forget_from_json(data: Any) -> Forget:
     return record_from_json(Forget, data, json_mode=True)
 
+
 def forget_to_json(data: Forget) -> Any:
     return record_from_json(Forget, data, json_mode=True)
 
-type ImportGraphDefsJsonValue = str | float | bool | None | list[ImportGraphDefsJsonValue] | dict[str, ImportGraphDefsJsonValue]
-_SPEC_ImportGraphDefsJsonValue = ('union', (('union', (('str', (), (), ()), ('float', (), (), ()), ('bool', (), (), ()), ('null', (), (), ())), (), ()), ('array', (('ref', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphDefsJsonValue')),), (), ()), ('map', (('ref', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphDefsJsonValue')),), (), ())), (), ())
+
+type ImportGraphDefsJsonValue = (
+    str | float | bool | None | list[ImportGraphDefsJsonValue] | dict[str, ImportGraphDefsJsonValue]
+)
+_SPEC_ImportGraphDefsJsonValue = (
+    "union",
+    (
+        (
+            "union",
+            (("str", (), (), ()), ("float", (), (), ()), ("bool", (), (), ()), ("null", (), (), ())),
+            (),
+            (),
+        ),
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.knowledge.generated.commands", "ImportGraphDefsJsonValue")),),
+            (),
+            (),
+        ),
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.knowledge.generated.commands", "ImportGraphDefsJsonValue")),),
+            (),
+            (),
+        ),
+    ),
+    (),
+    (),
+)
 _JSON_MODE_ImportGraphDefsJsonValue = True
+
 
 def import_graph_defs_json_value_from_json(data: Any) -> ImportGraphDefsJsonValue:
     return convert(_SPEC_ImportGraphDefsJsonValue, data, json_mode=True)
 
+
 def import_graph_defs_json_value_to_json(data: ImportGraphDefsJsonValue) -> Any:
     return convert(_SPEC_ImportGraphDefsJsonValue, data, encode=True, json_mode=True)
 
-ImportGraphEdgesItem = TypedDict('ImportGraphEdgesItem', {
-    'src_key': ForwardRef('str'),
-    'dst_key': ForwardRef('str'),
-    'type': ForwardRef("Literal['uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references']"),
-    'attrs': ForwardRef('dict[str, ImportGraphDefsJsonValue]'),
-    'source_key': ForwardRef('str'),
-    'basis': NotRequired[ForwardRef("Literal['declared', 'lsp', 'ast', 'text', 'heuristic']")],
-})
+
+ImportGraphEdgesItem = TypedDict(
+    "ImportGraphEdgesItem",
+    {
+        "src_key": ForwardRef("str"),
+        "dst_key": ForwardRef("str"),
+        "type": ForwardRef(
+            "Literal['uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references']"
+        ),
+        "attrs": ForwardRef("dict[str, ImportGraphDefsJsonValue]"),
+        "source_key": ForwardRef("str"),
+        "basis": NotRequired[ForwardRef("Literal['declared', 'lsp', 'ast', 'text', 'heuristic']")],
+    },
+)
 ImportGraphEdgesItem._JSON_MODE = True
 ImportGraphEdgesItem._FIELDS = (
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/edges/items/properties/src_key"
-    ('src_key', 'src_key', ('str', (), (), ()), True, None, False, ''),
+    ("src_key", "src_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/edges/items/properties/dst_key"
-    ('dst_key', 'dst_key', ('str', (), (), ()), True, None, False, ''),
+    ("dst_key", "dst_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/edges/items/properties/type"
-    ('type', 'type', ('literal', (), ('uses', 'knows', 'relates_to', 'belongs_to', 'depends_on', 'provided_by', 'requires', 'references'), ()), True, None, False, ''),
+    (
+        "type",
+        "type",
+        (
+            "literal",
+            (),
+            (
+                "uses",
+                "knows",
+                "relates_to",
+                "belongs_to",
+                "depends_on",
+                "provided_by",
+                "requires",
+                "references",
+            ),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/edges/items/properties/attrs"
-    ('attrs', 'attrs', ('map', (('ref', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "attrs",
+        "attrs",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.knowledge.generated.commands", "ImportGraphDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/edges/items/properties/source_key"
-    ('source_key', 'source_key', ('str', (), (), ()), True, None, False, ''),
+    ("source_key", "source_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/edges/items/properties/basis"
-    ('basis', 'basis', ('literal', (), ('declared', 'lsp', 'ast', 'text', 'heuristic'), ()), False, None, False, ''),
+    (
+        "basis",
+        "basis",
+        ("literal", (), ("declared", "lsp", "ast", "text", "heuristic"), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_ImportGraphEdgesItem = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphEdgesItem'))
+_SPEC_ImportGraphEdgesItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.commands", "ImportGraphEdgesItem"),
+)
 _JSON_MODE_ImportGraphEdgesItem = True
+
 
 def import_graph_edges_item_from_json(data: Any) -> ImportGraphEdgesItem:
     return record_from_json(ImportGraphEdgesItem, data, json_mode=True)
 
+
 def import_graph_edges_item_to_json(data: ImportGraphEdgesItem) -> Any:
     return record_from_json(ImportGraphEdgesItem, data, json_mode=True)
 
-ImportGraphDefsLimitation = TypedDict('ImportGraphDefsLimitation', {
-    'code': ForwardRef("Literal['depth_limit', 'node_limit', 'language_unsupported', 'dynamic_dispatch', 'generated_excluded', 'parse_errors', 'index_stale', 'index_old', 'index_dirty', 'no_index', 'cross_repository_unresolved']"),
-    'message': ForwardRef('str'),
-    'count': ForwardRef('int | None'),
-})
+
+ImportGraphDefsLimitation = TypedDict(
+    "ImportGraphDefsLimitation",
+    {
+        "code": ForwardRef(
+            "Literal['depth_limit', 'node_limit', 'language_unsupported', 'dynamic_dispatch', 'generated_excluded', 'parse_errors', 'index_stale', 'index_old', 'index_dirty', 'no_index', 'cross_repository_unresolved']"
+        ),
+        "message": ForwardRef("str"),
+        "count": ForwardRef("int | None"),
+    },
+)
 ImportGraphDefsLimitation._JSON_MODE = True
 ImportGraphDefsLimitation._FIELDS = (
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/Limitation/properties/code"
-    ('code', 'code', ('literal', (), ('depth_limit', 'node_limit', 'language_unsupported', 'dynamic_dispatch', 'generated_excluded', 'parse_errors', 'index_stale', 'index_old', 'index_dirty', 'no_index', 'cross_repository_unresolved'), ()), True, None, False, ''),
+    (
+        "code",
+        "code",
+        (
+            "literal",
+            (),
+            (
+                "depth_limit",
+                "node_limit",
+                "language_unsupported",
+                "dynamic_dispatch",
+                "generated_excluded",
+                "parse_errors",
+                "index_stale",
+                "index_old",
+                "index_dirty",
+                "no_index",
+                "cross_repository_unresolved",
+            ),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/Limitation/properties/message"
-    ('message', 'message', ('str', (), (), ()), True, None, False, ''),
+    ("message", "message", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/Limitation/properties/count"
-    ('count', 'count', ('union', (('int', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    ("count", "count", ("union", (("int", (), (), ()), ("null", (), (), ())), (), ()), True, None, False, ""),
 )
-_SPEC_ImportGraphDefsLimitation = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphDefsLimitation'))
+_SPEC_ImportGraphDefsLimitation = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.commands", "ImportGraphDefsLimitation"),
+)
 _JSON_MODE_ImportGraphDefsLimitation = True
+
 
 def import_graph_defs_limitation_from_json(data: Any) -> ImportGraphDefsLimitation:
     return record_from_json(ImportGraphDefsLimitation, data, json_mode=True)
 
+
 def import_graph_defs_limitation_to_json(data: ImportGraphDefsLimitation) -> Any:
     return record_from_json(ImportGraphDefsLimitation, data, json_mode=True)
 
-ImportGraphIndex = TypedDict('ImportGraphIndex', {
-    'dirty': ForwardRef('bool'),
-    'languages': ForwardRef('list[str]'),
-    'basis_default': ForwardRef("Literal['declared', 'lsp', 'ast', 'text', 'heuristic']"),
-    'tool_name': ForwardRef('str'),
-    'tool_version': ForwardRef('str'),
-    'indexed_at': ForwardRef('str'),
-    'completeness': ForwardRef("Literal['complete', 'partial']"),
-    'limitations': ForwardRef('list[ImportGraphDefsLimitation]'),
-    'files_indexed': ForwardRef('int'),
-    'files_skipped': ForwardRef('int'),
-    'revision': NotRequired[ForwardRef('str | None')],
-})
+
+ImportGraphIndex = TypedDict(
+    "ImportGraphIndex",
+    {
+        "dirty": ForwardRef("bool"),
+        "languages": ForwardRef("list[str]"),
+        "basis_default": ForwardRef("Literal['declared', 'lsp', 'ast', 'text', 'heuristic']"),
+        "tool_name": ForwardRef("str"),
+        "tool_version": ForwardRef("str"),
+        "indexed_at": ForwardRef("str"),
+        "completeness": ForwardRef("Literal['complete', 'partial']"),
+        "limitations": ForwardRef("list[ImportGraphDefsLimitation]"),
+        "files_indexed": ForwardRef("int"),
+        "files_skipped": ForwardRef("int"),
+        "revision": NotRequired[ForwardRef("str | None")],
+    },
+)
 ImportGraphIndex._JSON_MODE = True
 ImportGraphIndex._FIELDS = (
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/dirty"
-    ('dirty', 'dirty', ('bool', (), (), ()), True, None, False, ''),
+    ("dirty", "dirty", ("bool", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/languages"
-    ('languages', 'languages', ('array', (('str', (), (), ()),), (), ()), True, None, False, ''),
+    ("languages", "languages", ("array", (("str", (), (), ()),), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/basis_default"
-    ('basis_default', 'basis_default', ('literal', (), ('declared', 'lsp', 'ast', 'text', 'heuristic'), ()), True, None, False, ''),
+    (
+        "basis_default",
+        "basis_default",
+        ("literal", (), ("declared", "lsp", "ast", "text", "heuristic"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/tool_name"
-    ('tool_name', 'tool_name', ('str', (), (), ()), True, None, False, ''),
+    ("tool_name", "tool_name", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/tool_version"
-    ('tool_version', 'tool_version', ('str', (), (), ()), True, None, False, ''),
+    ("tool_version", "tool_version", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/indexed_at"
-    ('indexed_at', 'indexed_at', ('datetime', (), (), ()), True, None, False, ''),
+    ("indexed_at", "indexed_at", ("datetime", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/completeness"
-    ('completeness', 'completeness', ('literal', (), ('complete', 'partial'), ()), True, None, False, ''),
+    ("completeness", "completeness", ("literal", (), ("complete", "partial"), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/limitations"
-    ('limitations', 'limitations', ('array', (('ref', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphDefsLimitation')),), (), ()), True, None, False, ''),
+    (
+        "limitations",
+        "limitations",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.knowledge.generated.commands", "ImportGraphDefsLimitation")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/files_indexed"
-    ('files_indexed', 'files_indexed', ('int', (), (), ()), True, None, False, ''),
+    ("files_indexed", "files_indexed", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/files_skipped"
-    ('files_skipped', 'files_skipped', ('int', (), (), ()), True, None, False, ''),
+    ("files_skipped", "files_skipped", ("int", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index/properties/revision"
-    ('revision', 'revision', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "revision",
+        "revision",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_ImportGraphIndex = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphIndex'))
+_SPEC_ImportGraphIndex = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.commands", "ImportGraphIndex"),
+)
 _JSON_MODE_ImportGraphIndex = True
+
 
 def import_graph_index_from_json(data: Any) -> ImportGraphIndex:
     return record_from_json(ImportGraphIndex, data, json_mode=True)
 
+
 def import_graph_index_to_json(data: ImportGraphIndex) -> Any:
     return record_from_json(ImportGraphIndex, data, json_mode=True)
 
-ImportGraphNodesItem = TypedDict('ImportGraphNodesItem', {
-    'node_key': ForwardRef('str'),
-    'type': ForwardRef("Literal['project', 'agent', 'memory', 'skill', 'entity', 'tool', 'package', 'doc', 'symbol']"),
-    'attrs': ForwardRef('dict[str, ImportGraphDefsJsonValue]'),
-})
+
+ImportGraphNodesItem = TypedDict(
+    "ImportGraphNodesItem",
+    {
+        "node_key": ForwardRef("str"),
+        "type": ForwardRef(
+            "Literal['project', 'agent', 'memory', 'skill', 'entity', 'tool', 'package', 'doc', 'symbol']"
+        ),
+        "attrs": ForwardRef("dict[str, ImportGraphDefsJsonValue]"),
+    },
+)
 ImportGraphNodesItem._JSON_MODE = True
 ImportGraphNodesItem._FIELDS = (
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/nodes/items/properties/node_key"
-    ('node_key', 'node_key', ('str', (), (), ()), True, None, False, ''),
+    ("node_key", "node_key", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/nodes/items/properties/type"
-    ('type', 'type', ('literal', (), ('project', 'agent', 'memory', 'skill', 'entity', 'tool', 'package', 'doc', 'symbol'), ()), True, None, False, ''),
+    (
+        "type",
+        "type",
+        (
+            "literal",
+            (),
+            ("project", "agent", "memory", "skill", "entity", "tool", "package", "doc", "symbol"),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/nodes/items/properties/attrs"
-    ('attrs', 'attrs', ('map', (('ref', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphDefsJsonValue')),), (), ()), True, None, False, ''),
+    (
+        "attrs",
+        "attrs",
+        (
+            "map",
+            (("ref", (), (), ("planner.modules.knowledge.generated.commands", "ImportGraphDefsJsonValue")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_ImportGraphNodesItem = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphNodesItem'))
+_SPEC_ImportGraphNodesItem = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.commands", "ImportGraphNodesItem"),
+)
 _JSON_MODE_ImportGraphNodesItem = True
+
 
 def import_graph_nodes_item_from_json(data: Any) -> ImportGraphNodesItem:
     return record_from_json(ImportGraphNodesItem, data, json_mode=True)
 
+
 def import_graph_nodes_item_to_json(data: ImportGraphNodesItem) -> Any:
     return record_from_json(ImportGraphNodesItem, data, json_mode=True)
 
-ImportGraph = TypedDict('ImportGraph', {
-    'project_id': ForwardRef('str | None'),
-    'source': ForwardRef('str'),
-    'repository_id': ForwardRef('str | None'),
-    'index': ForwardRef('ImportGraphIndex'),
-    'nodes': ForwardRef('list[ImportGraphNodesItem]'),
-    'edges': ForwardRef('list[ImportGraphEdgesItem]'),
-    'workspace_id': NotRequired[ForwardRef('str')],
-    'replace': NotRequired[ForwardRef('bool')],
-})
+
+ImportGraph = TypedDict(
+    "ImportGraph",
+    {
+        "project_id": ForwardRef("str | None"),
+        "source": ForwardRef("str"),
+        "repository_id": ForwardRef("str | None"),
+        "index": ForwardRef("ImportGraphIndex"),
+        "nodes": ForwardRef("list[ImportGraphNodesItem]"),
+        "edges": ForwardRef("list[ImportGraphEdgesItem]"),
+        "workspace_id": NotRequired[ForwardRef("str")],
+        "replace": NotRequired[ForwardRef("bool")],
+    },
+)
 ImportGraph._JSON_MODE = True
 ImportGraph._FIELDS = (
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/project_id"
-    ('project_id', 'project_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "project_id",
+        "project_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/source"
-    ('source', 'source', ('str', (), (), ()), True, None, False, ''),
+    ("source", "source", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/repository_id"
-    ('repository_id', 'repository_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "repository_id",
+        "repository_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/index"
-    ('index', 'index', ('ref', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphIndex')), True, None, False, ''),
+    (
+        "index",
+        "index",
+        ("ref", (), (), ("planner.modules.knowledge.generated.commands", "ImportGraphIndex")),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/nodes"
-    ('nodes', 'nodes', ('array', (('ref', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphNodesItem')),), (), ()), True, None, False, ''),
+    (
+        "nodes",
+        "nodes",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.knowledge.generated.commands", "ImportGraphNodesItem")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/edges"
-    ('edges', 'edges', ('array', (('ref', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraphEdgesItem')),), (), ()), True, None, False, ''),
+    (
+        "edges",
+        "edges",
+        (
+            "array",
+            (("ref", (), (), ("planner.modules.knowledge.generated.commands", "ImportGraphEdgesItem")),),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:command:import-graph:v1#/properties/replace"
-    ('replace', 'replace', ('bool', (), (), ()), False, True, True, ''),
+    ("replace", "replace", ("bool", (), (), ()), False, True, True, ""),
 )
-_SPEC_ImportGraph = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'ImportGraph'))
+_SPEC_ImportGraph = ("record", (), (), ("planner.modules.knowledge.generated.commands", "ImportGraph"))
 _JSON_MODE_ImportGraph = True
+
 
 def import_graph_from_json(data: Any) -> ImportGraph:
     return record_from_json(ImportGraph, data, json_mode=True)
 
+
 def import_graph_to_json(data: ImportGraph) -> Any:
     return record_from_json(ImportGraph, data, json_mode=True)
 
-PromoteLessonDefsEvidenceRef = TypedDict('PromoteLessonDefsEvidenceRef', {
-    'kind': ForwardRef('str'),
-    'id': ForwardRef('str'),
-})
+
+PromoteLessonDefsEvidenceRef = TypedDict(
+    "PromoteLessonDefsEvidenceRef",
+    {
+        "kind": ForwardRef("str"),
+        "id": ForwardRef("str"),
+    },
+)
 PromoteLessonDefsEvidenceRef._JSON_MODE = True
 PromoteLessonDefsEvidenceRef._FIELDS = (
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/EvidenceRef/properties/kind"
-    ('kind', 'kind', ('str', (), (), ()), True, None, False, ''),
+    ("kind", "kind", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/EvidenceRef/properties/id"
-    ('id', 'id', ('str', (), (), ()), True, None, False, ''),
+    ("id", "id", ("str", (), (), ()), True, None, False, ""),
 )
-_SPEC_PromoteLessonDefsEvidenceRef = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'PromoteLessonDefsEvidenceRef'))
+_SPEC_PromoteLessonDefsEvidenceRef = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.commands", "PromoteLessonDefsEvidenceRef"),
+)
 _JSON_MODE_PromoteLessonDefsEvidenceRef = True
+
 
 def promote_lesson_defs_evidence_ref_from_json(data: Any) -> PromoteLessonDefsEvidenceRef:
     return record_from_json(PromoteLessonDefsEvidenceRef, data, json_mode=True)
 
+
 def promote_lesson_defs_evidence_ref_to_json(data: PromoteLessonDefsEvidenceRef) -> Any:
     return record_from_json(PromoteLessonDefsEvidenceRef, data, json_mode=True)
 
-PromoteLessonDefsCandidateForPromotion = TypedDict('PromoteLessonDefsCandidateForPromotion', {
-    'candidate_id': ForwardRef('str'),
-    'workspace_id': ForwardRef('str'),
-    'scope_id': ForwardRef('str'),
-    'kind': ForwardRef("Literal['heuristic', 'procedure', 'gotcha']"),
-    'trigger': ForwardRef('str'),
-    'action': ForwardRef('str'),
-    'evidence': ForwardRef('list[PromoteLessonDefsEvidenceRef]'),
-    'confidence': ForwardRef('float'),
-    'tier': ForwardRef("Literal['none', 'tentative', 'moderate', 'strong', 'core']"),
-})
+
+PromoteLessonDefsCandidateForPromotion = TypedDict(
+    "PromoteLessonDefsCandidateForPromotion",
+    {
+        "candidate_id": ForwardRef("str"),
+        "workspace_id": ForwardRef("str"),
+        "scope_id": ForwardRef("str"),
+        "kind": ForwardRef("Literal['heuristic', 'procedure', 'gotcha']"),
+        "trigger": ForwardRef("str"),
+        "action": ForwardRef("str"),
+        "evidence": ForwardRef("list[PromoteLessonDefsEvidenceRef]"),
+        "confidence": ForwardRef("float"),
+        "tier": ForwardRef("Literal['none', 'tentative', 'moderate', 'strong', 'core']"),
+    },
+)
 PromoteLessonDefsCandidateForPromotion._JSON_MODE = True
 PromoteLessonDefsCandidateForPromotion._FIELDS = (
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/CandidateForPromotion/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/CandidateForPromotion/properties/workspace_id"
-    ('workspace_id', 'workspace_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("workspace_id", "workspace_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/CandidateForPromotion/properties/scope_id"
-    ('scope_id', 'scope_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("scope_id", "scope_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/CandidateForPromotion/properties/kind"
-    ('kind', 'kind', ('literal', (), ('heuristic', 'procedure', 'gotcha'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("heuristic", "procedure", "gotcha"), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/CandidateForPromotion/properties/trigger"
-    ('trigger', 'trigger', ('str', (), (), ()), True, None, False, ''),
+    ("trigger", "trigger", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/CandidateForPromotion/properties/action"
-    ('action', 'action', ('str', (), (), ()), True, None, False, ''),
+    ("action", "action", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/CandidateForPromotion/properties/evidence"
-    ('evidence', 'evidence', ('array', (('ref', (), (), ('planner.modules.knowledge.generated.commands', 'PromoteLessonDefsEvidenceRef')),), (), ()), True, None, False, ''),
+    (
+        "evidence",
+        "evidence",
+        (
+            "array",
+            (
+                (
+                    "ref",
+                    (),
+                    (),
+                    ("planner.modules.knowledge.generated.commands", "PromoteLessonDefsEvidenceRef"),
+                ),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/CandidateForPromotion/properties/confidence"
-    ('confidence', 'confidence', ('float', (), (), ()), True, None, False, ''),
+    ("confidence", "confidence", ("float", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/CandidateForPromotion/properties/tier"
-    ('tier', 'tier', ('literal', (), ('none', 'tentative', 'moderate', 'strong', 'core'), ()), True, None, False, ''),
+    (
+        "tier",
+        "tier",
+        ("literal", (), ("none", "tentative", "moderate", "strong", "core"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_PromoteLessonDefsCandidateForPromotion = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'PromoteLessonDefsCandidateForPromotion'))
+_SPEC_PromoteLessonDefsCandidateForPromotion = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.commands", "PromoteLessonDefsCandidateForPromotion"),
+)
 _JSON_MODE_PromoteLessonDefsCandidateForPromotion = True
 
-def promote_lesson_defs_candidate_for_promotion_from_json(data: Any) -> PromoteLessonDefsCandidateForPromotion:
+
+def promote_lesson_defs_candidate_for_promotion_from_json(
+    data: Any,
+) -> PromoteLessonDefsCandidateForPromotion:
     return record_from_json(PromoteLessonDefsCandidateForPromotion, data, json_mode=True)
+
 
 def promote_lesson_defs_candidate_for_promotion_to_json(data: PromoteLessonDefsCandidateForPromotion) -> Any:
     return record_from_json(PromoteLessonDefsCandidateForPromotion, data, json_mode=True)
 
-PromoteLessonDefsLessonApplicability = TypedDict('PromoteLessonDefsLessonApplicability', {
-    'applies_to': NotRequired[ForwardRef('str | None')],
-    'validated_versions': NotRequired[ForwardRef('list[list[str]]')],
-    'review_after': NotRequired[ForwardRef('str | None')],
-})
+
+PromoteLessonDefsLessonApplicability = TypedDict(
+    "PromoteLessonDefsLessonApplicability",
+    {
+        "applies_to": NotRequired[ForwardRef("str | None")],
+        "validated_versions": NotRequired[ForwardRef("list[list[str]]")],
+        "review_after": NotRequired[ForwardRef("str | None")],
+    },
+)
 PromoteLessonDefsLessonApplicability._JSON_MODE = True
 PromoteLessonDefsLessonApplicability._FIELDS = (
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/LessonApplicability/properties/applies_to"
-    ('applies_to', 'applies_to', ('union', (('str', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "applies_to",
+        "applies_to",
+        ("union", (("str", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/LessonApplicability/properties/validated_versions"
-    ('validated_versions', 'validated_versions', ('array', (('tuple', (('str', (), (), ()), ('str', (), (), ())), (), ()),), (), ()), False, None, False, ''),
+    (
+        "validated_versions",
+        "validated_versions",
+        ("array", (("tuple", (("str", (), (), ()), ("str", (), (), ())), (), ()),), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:defs:v1#/$defs/LessonApplicability/properties/review_after"
-    ('review_after', 'review_after', ('union', (('datetime', (), (), ()), ('null', (), (), ())), (), ()), False, None, False, ''),
+    (
+        "review_after",
+        "review_after",
+        ("union", (("datetime", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_PromoteLessonDefsLessonApplicability = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'PromoteLessonDefsLessonApplicability'))
+_SPEC_PromoteLessonDefsLessonApplicability = (
+    "record",
+    (),
+    (),
+    ("planner.modules.knowledge.generated.commands", "PromoteLessonDefsLessonApplicability"),
+)
 _JSON_MODE_PromoteLessonDefsLessonApplicability = True
+
 
 def promote_lesson_defs_lesson_applicability_from_json(data: Any) -> PromoteLessonDefsLessonApplicability:
     return record_from_json(PromoteLessonDefsLessonApplicability, data, json_mode=True)
 
+
 def promote_lesson_defs_lesson_applicability_to_json(data: PromoteLessonDefsLessonApplicability) -> Any:
     return record_from_json(PromoteLessonDefsLessonApplicability, data, json_mode=True)
 
-PromoteLesson = TypedDict('PromoteLesson', {
-    'candidate': ForwardRef('PromoteLessonDefsCandidateForPromotion'),
-    'supersedes_lesson_id': NotRequired[ForwardRef('str')],
-    'applicability': NotRequired[ForwardRef('PromoteLessonDefsLessonApplicability')],
-})
+
+PromoteLesson = TypedDict(
+    "PromoteLesson",
+    {
+        "candidate": ForwardRef("PromoteLessonDefsCandidateForPromotion"),
+        "supersedes_lesson_id": NotRequired[ForwardRef("str")],
+        "applicability": NotRequired[ForwardRef("PromoteLessonDefsLessonApplicability")],
+    },
+)
 PromoteLesson._JSON_MODE = True
 PromoteLesson._FIELDS = (
     # schema field: "urn:planner:knowledge:command:promote-lesson:v1#/properties/candidate"
-    ('candidate', 'candidate', ('ref', (), (), ('planner.modules.knowledge.generated.commands', 'PromoteLessonDefsCandidateForPromotion')), True, None, False, ''),
+    (
+        "candidate",
+        "candidate",
+        (
+            "ref",
+            (),
+            (),
+            ("planner.modules.knowledge.generated.commands", "PromoteLessonDefsCandidateForPromotion"),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:promote-lesson:v1#/properties/supersedes_lesson_id"
-    ('supersedes_lesson_id', 'supersedes_lesson_id', ('uuid', (), (), ()), False, None, False, ''),
+    ("supersedes_lesson_id", "supersedes_lesson_id", ("uuid", (), (), ()), False, None, False, ""),
     # schema field: "urn:planner:knowledge:command:promote-lesson:v1#/properties/applicability"
-    ('applicability', 'applicability', ('ref', (), (), ('planner.modules.knowledge.generated.commands', 'PromoteLessonDefsLessonApplicability')), False, None, False, ''),
+    (
+        "applicability",
+        "applicability",
+        (
+            "ref",
+            (),
+            (),
+            ("planner.modules.knowledge.generated.commands", "PromoteLessonDefsLessonApplicability"),
+        ),
+        False,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_PromoteLesson = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'PromoteLesson'))
+_SPEC_PromoteLesson = ("record", (), (), ("planner.modules.knowledge.generated.commands", "PromoteLesson"))
 _JSON_MODE_PromoteLesson = True
+
 
 def promote_lesson_from_json(data: Any) -> PromoteLesson:
     return record_from_json(PromoteLesson, data, json_mode=True)
 
+
 def promote_lesson_to_json(data: PromoteLesson) -> Any:
     return record_from_json(PromoteLesson, data, json_mode=True)
 
-RememberScope = TypedDict('RememberScope', {
-    'kind': ForwardRef("Literal['project', 'namespace', 'global']"),
-    'namespace': NotRequired[ForwardRef('str')],
-})
+
+RememberScope = TypedDict(
+    "RememberScope",
+    {
+        "kind": ForwardRef("Literal['project', 'namespace', 'global']"),
+        "namespace": NotRequired[ForwardRef("str")],
+    },
+)
 RememberScope._JSON_MODE = True
 RememberScope._FIELDS = (
     # schema field: "urn:planner:knowledge:command:remember:v1#/properties/scope/properties/kind"
-    ('kind', 'kind', ('literal', (), ('project', 'namespace', 'global'), ()), True, None, False, ''),
+    ("kind", "kind", ("literal", (), ("project", "namespace", "global"), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:remember:v1#/properties/scope/properties/namespace"
-    ('namespace', 'namespace', ('str', (), (), ()), False, None, False, ''),
+    ("namespace", "namespace", ("str", (), (), ()), False, None, False, ""),
 )
-_SPEC_RememberScope = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'RememberScope'))
+_SPEC_RememberScope = ("record", (), (), ("planner.modules.knowledge.generated.commands", "RememberScope"))
 _JSON_MODE_RememberScope = True
+
 
 def remember_scope_from_json(data: Any) -> RememberScope:
     return record_from_json(RememberScope, data, json_mode=True)
 
+
 def remember_scope_to_json(data: RememberScope) -> Any:
     return record_from_json(RememberScope, data, json_mode=True)
 
-Remember = TypedDict('Remember', {
-    'project_id': ForwardRef('str | None'),
-    'kind': ForwardRef("Literal['context', 'fact', 'blocker', 'coordination', 'active_handoff', 'health_probe']"),
-    'body': ForwardRef('str'),
-    'ttl_hours': ForwardRef('float | None'),
-    'source': ForwardRef("Literal['cli', 'mcp', 'hook', 'api', 'internal']"),
-    'scope': NotRequired[ForwardRef('RememberScope')],
-    'expected_handoff_id': NotRequired[ForwardRef('str | None')],
-})
+
+Remember = TypedDict(
+    "Remember",
+    {
+        "project_id": ForwardRef("str | None"),
+        "kind": ForwardRef(
+            "Literal['context', 'fact', 'blocker', 'coordination', 'active_handoff', 'health_probe']"
+        ),
+        "body": ForwardRef("str"),
+        "ttl_hours": ForwardRef("float | None"),
+        "source": ForwardRef("Literal['cli', 'mcp', 'hook', 'api', 'internal']"),
+        "scope": NotRequired[ForwardRef("RememberScope")],
+        "expected_handoff_id": NotRequired[ForwardRef("str | None")],
+    },
+)
 Remember._JSON_MODE = True
 Remember._FIELDS = (
     # schema field: "urn:planner:knowledge:command:remember:v1#/properties/project_id"
-    ('project_id', 'project_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "project_id",
+        "project_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:remember:v1#/properties/kind"
-    ('kind', 'kind', ('literal', (), ('context', 'fact', 'blocker', 'coordination', 'active_handoff', 'health_probe'), ()), True, None, False, ''),
+    (
+        "kind",
+        "kind",
+        ("literal", (), ("context", "fact", "blocker", "coordination", "active_handoff", "health_probe"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:remember:v1#/properties/body"
-    ('body', 'body', ('str', (), (), ()), True, None, False, ''),
+    ("body", "body", ("str", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:knowledge:command:remember:v1#/properties/ttl_hours"
-    ('ttl_hours', 'ttl_hours', ('union', (('float', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "ttl_hours",
+        "ttl_hours",
+        ("union", (("float", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:remember:v1#/properties/source"
-    ('source', 'source', ('literal', (), ('cli', 'mcp', 'hook', 'api', 'internal'), ()), True, None, False, ''),
+    (
+        "source",
+        "source",
+        ("literal", (), ("cli", "mcp", "hook", "api", "internal"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:remember:v1#/properties/scope"
-    ('scope', 'scope', ('ref', (), (), ('planner.modules.knowledge.generated.commands', 'RememberScope')), False, {'kind': 'project'}, False, ''),
+    (
+        "scope",
+        "scope",
+        ("ref", (), (), ("planner.modules.knowledge.generated.commands", "RememberScope")),
+        False,
+        {"kind": "project"},
+        False,
+        "",
+    ),
     # schema field: "urn:planner:knowledge:command:remember:v1#/properties/expected_handoff_id"
-    ('expected_handoff_id', 'expected_handoff_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), False, None, True, ''),
+    (
+        "expected_handoff_id",
+        "expected_handoff_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        False,
+        None,
+        True,
+        "",
+    ),
 )
-_SPEC_Remember = ('record', (), (), ('planner.modules.knowledge.generated.commands', 'Remember'))
+_SPEC_Remember = ("record", (), (), ("planner.modules.knowledge.generated.commands", "Remember"))
 _JSON_MODE_Remember = True
+
 
 def remember_from_json(data: Any) -> Remember:
     return record_from_json(Remember, data, json_mode=True)
+
 
 def remember_to_json(data: Remember) -> Any:
     return record_from_json(Remember, data, json_mode=True)

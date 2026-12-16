@@ -10,115 +10,260 @@ from typing import Any, ForwardRef, TypedDict
 
 from planner.kernel.generated._codec import record_from_json
 
-__all__ = ['CandidateExtracted', 'CandidatePromoted', 'CandidateReviewed', 'CandidateStateChanged', 'candidate_extracted_from_json', 'candidate_extracted_to_json', 'candidate_promoted_from_json', 'candidate_promoted_to_json', 'candidate_reviewed_from_json', 'candidate_reviewed_to_json', 'candidate_state_changed_from_json', 'candidate_state_changed_to_json']
+__all__ = [
+    "CandidateExtracted",
+    "CandidatePromoted",
+    "CandidateReviewed",
+    "CandidateStateChanged",
+    "candidate_extracted_from_json",
+    "candidate_extracted_to_json",
+    "candidate_promoted_from_json",
+    "candidate_promoted_to_json",
+    "candidate_reviewed_from_json",
+    "candidate_reviewed_to_json",
+    "candidate_state_changed_from_json",
+    "candidate_state_changed_to_json",
+]
 
 
-CandidateExtracted = TypedDict('CandidateExtracted', {
-    'candidate_id': ForwardRef('str'),
-    'project_id': ForwardRef('str'),
-    'detector': ForwardRef("Literal['resolved_failure', 'workaround', 'pathology', 'workflow_relaunch']"),
-    'pathology_code': ForwardRef("Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'] | None"),
-    'consolidation': ForwardRef("Literal['add', 'update', 'noop', 'conflict']"),
-    'conflicts_with_id': ForwardRef('str | None'),
-})
+CandidateExtracted = TypedDict(
+    "CandidateExtracted",
+    {
+        "candidate_id": ForwardRef("str"),
+        "project_id": ForwardRef("str"),
+        "detector": ForwardRef("Literal['resolved_failure', 'workaround', 'pathology', 'workflow_relaunch']"),
+        "pathology_code": ForwardRef(
+            "Literal['file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'] | None"
+        ),
+        "consolidation": ForwardRef("Literal['add', 'update', 'noop', 'conflict']"),
+        "conflicts_with_id": ForwardRef("str | None"),
+    },
+)
 CandidateExtracted._JSON_MODE = True
 CandidateExtracted._FIELDS = (
     # schema field: "urn:planner:learning:event:candidate-extracted:v1#/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:event:candidate-extracted:v1#/properties/project_id"
-    ('project_id', 'project_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("project_id", "project_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:event:candidate-extracted:v1#/properties/detector"
-    ('detector', 'detector', ('literal', (), ('resolved_failure', 'workaround', 'pathology', 'workflow_relaunch'), ()), True, None, False, ''),
+    (
+        "detector",
+        "detector",
+        ("literal", (), ("resolved_failure", "workaround", "pathology", "workflow_relaunch"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:event:candidate-extracted:v1#/properties/pathology_code"
-    ('pathology_code', 'pathology_code', ('union', (('literal', (), ('file_reread', 'tool_error_loop', 'no_op_run', 'no_verify', 'cache_miss', 'retrieval_stuffing', 'protected_write', 'static_context', 'fanout'), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "pathology_code",
+        "pathology_code",
+        (
+            "union",
+            (
+                (
+                    "literal",
+                    (),
+                    (
+                        "file_reread",
+                        "tool_error_loop",
+                        "no_op_run",
+                        "no_verify",
+                        "cache_miss",
+                        "retrieval_stuffing",
+                        "protected_write",
+                        "static_context",
+                        "fanout",
+                    ),
+                    (),
+                ),
+                ("null", (), (), ()),
+            ),
+            (),
+            (),
+        ),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:event:candidate-extracted:v1#/properties/consolidation"
-    ('consolidation', 'consolidation', ('literal', (), ('add', 'update', 'noop', 'conflict'), ()), True, None, False, ''),
+    (
+        "consolidation",
+        "consolidation",
+        ("literal", (), ("add", "update", "noop", "conflict"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:event:candidate-extracted:v1#/properties/conflicts_with_id"
-    ('conflicts_with_id', 'conflicts_with_id', ('union', (('uuid', (), (), ()), ('null', (), (), ())), (), ()), True, None, False, ''),
+    (
+        "conflicts_with_id",
+        "conflicts_with_id",
+        ("union", (("uuid", (), (), ()), ("null", (), (), ())), (), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_CandidateExtracted = ('record', (), (), ('planner.modules.learning.generated.events', 'CandidateExtracted'))
+_SPEC_CandidateExtracted = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.events", "CandidateExtracted"),
+)
 _JSON_MODE_CandidateExtracted = True
+
 
 def candidate_extracted_from_json(data: Any) -> CandidateExtracted:
     return record_from_json(CandidateExtracted, data, json_mode=True)
 
+
 def candidate_extracted_to_json(data: CandidateExtracted) -> Any:
     return record_from_json(CandidateExtracted, data, json_mode=True)
 
-CandidatePromoted = TypedDict('CandidatePromoted', {
-    'candidate_id': ForwardRef('str'),
-    'lesson_id': ForwardRef('str'),
-    'promoted_by': ForwardRef('str'),
-    'override_low_confidence': ForwardRef('bool'),
-})
+
+CandidatePromoted = TypedDict(
+    "CandidatePromoted",
+    {
+        "candidate_id": ForwardRef("str"),
+        "lesson_id": ForwardRef("str"),
+        "promoted_by": ForwardRef("str"),
+        "override_low_confidence": ForwardRef("bool"),
+    },
+)
 CandidatePromoted._JSON_MODE = True
 CandidatePromoted._FIELDS = (
     # schema field: "urn:planner:learning:event:candidate-promoted:v1#/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:event:candidate-promoted:v1#/properties/lesson_id"
-    ('lesson_id', 'lesson_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("lesson_id", "lesson_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:event:candidate-promoted:v1#/properties/promoted_by"
-    ('promoted_by', 'promoted_by', ('uuid', (), (), ()), True, None, False, ''),
+    ("promoted_by", "promoted_by", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:event:candidate-promoted:v1#/properties/override_low_confidence"
-    ('override_low_confidence', 'override_low_confidence', ('bool', (), (), ()), True, None, False, ''),
+    ("override_low_confidence", "override_low_confidence", ("bool", (), (), ()), True, None, False, ""),
 )
-_SPEC_CandidatePromoted = ('record', (), (), ('planner.modules.learning.generated.events', 'CandidatePromoted'))
+_SPEC_CandidatePromoted = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.events", "CandidatePromoted"),
+)
 _JSON_MODE_CandidatePromoted = True
+
 
 def candidate_promoted_from_json(data: Any) -> CandidatePromoted:
     return record_from_json(CandidatePromoted, data, json_mode=True)
 
+
 def candidate_promoted_to_json(data: CandidatePromoted) -> Any:
     return record_from_json(CandidatePromoted, data, json_mode=True)
 
-CandidateReviewed = TypedDict('CandidateReviewed', {
-    'candidate_id': ForwardRef('str'),
-    'review_id': ForwardRef('str'),
-    'verdict': ForwardRef("Literal['approve', 'reject', 'edit', 'comment']"),
-    'reviewer_id': ForwardRef('str'),
-})
+
+CandidateReviewed = TypedDict(
+    "CandidateReviewed",
+    {
+        "candidate_id": ForwardRef("str"),
+        "review_id": ForwardRef("str"),
+        "verdict": ForwardRef("Literal['approve', 'reject', 'edit', 'comment']"),
+        "reviewer_id": ForwardRef("str"),
+    },
+)
 CandidateReviewed._JSON_MODE = True
 CandidateReviewed._FIELDS = (
     # schema field: "urn:planner:learning:event:candidate-reviewed:v1#/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:event:candidate-reviewed:v1#/properties/review_id"
-    ('review_id', 'review_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("review_id", "review_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:event:candidate-reviewed:v1#/properties/verdict"
-    ('verdict', 'verdict', ('literal', (), ('approve', 'reject', 'edit', 'comment'), ()), True, None, False, ''),
+    (
+        "verdict",
+        "verdict",
+        ("literal", (), ("approve", "reject", "edit", "comment"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:event:candidate-reviewed:v1#/properties/reviewer_id"
-    ('reviewer_id', 'reviewer_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("reviewer_id", "reviewer_id", ("uuid", (), (), ()), True, None, False, ""),
 )
-_SPEC_CandidateReviewed = ('record', (), (), ('planner.modules.learning.generated.events', 'CandidateReviewed'))
+_SPEC_CandidateReviewed = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.events", "CandidateReviewed"),
+)
 _JSON_MODE_CandidateReviewed = True
+
 
 def candidate_reviewed_from_json(data: Any) -> CandidateReviewed:
     return record_from_json(CandidateReviewed, data, json_mode=True)
 
+
 def candidate_reviewed_to_json(data: CandidateReviewed) -> Any:
     return record_from_json(CandidateReviewed, data, json_mode=True)
 
-CandidateStateChanged = TypedDict('CandidateStateChanged', {
-    'candidate_id': ForwardRef('str'),
-    'from': ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
-    'to': ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
-    'reason': ForwardRef("Literal['numeric_gate', 'source_support_low', 'reobserved', 'rejected']"),
-})
+
+CandidateStateChanged = TypedDict(
+    "CandidateStateChanged",
+    {
+        "candidate_id": ForwardRef("str"),
+        "from": ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
+        "to": ForwardRef("Literal['observed', 'candidate', 'promoted', 'rejected', 'deprecated']"),
+        "reason": ForwardRef("Literal['numeric_gate', 'source_support_low', 'reobserved', 'rejected']"),
+    },
+)
 CandidateStateChanged._JSON_MODE = True
 CandidateStateChanged._FIELDS = (
     # schema field: "urn:planner:learning:event:candidate-state-changed:v1#/properties/candidate_id"
-    ('candidate_id', 'candidate_id', ('uuid', (), (), ()), True, None, False, ''),
+    ("candidate_id", "candidate_id", ("uuid", (), (), ()), True, None, False, ""),
     # schema field: "urn:planner:learning:event:candidate-state-changed:v1#/properties/from"
-    ('from', 'from_', ('literal', (), ('observed', 'candidate', 'promoted', 'rejected', 'deprecated'), ()), True, None, False, ''),
+    (
+        "from",
+        "from_",
+        ("literal", (), ("observed", "candidate", "promoted", "rejected", "deprecated"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:event:candidate-state-changed:v1#/properties/to"
-    ('to', 'to', ('literal', (), ('observed', 'candidate', 'promoted', 'rejected', 'deprecated'), ()), True, None, False, ''),
+    (
+        "to",
+        "to",
+        ("literal", (), ("observed", "candidate", "promoted", "rejected", "deprecated"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
     # schema field: "urn:planner:learning:event:candidate-state-changed:v1#/properties/reason"
-    ('reason', 'reason', ('literal', (), ('numeric_gate', 'source_support_low', 'reobserved', 'rejected'), ()), True, None, False, ''),
+    (
+        "reason",
+        "reason",
+        ("literal", (), ("numeric_gate", "source_support_low", "reobserved", "rejected"), ()),
+        True,
+        None,
+        False,
+        "",
+    ),
 )
-_SPEC_CandidateStateChanged = ('record', (), (), ('planner.modules.learning.generated.events', 'CandidateStateChanged'))
+_SPEC_CandidateStateChanged = (
+    "record",
+    (),
+    (),
+    ("planner.modules.learning.generated.events", "CandidateStateChanged"),
+)
 _JSON_MODE_CandidateStateChanged = True
+
 
 def candidate_state_changed_from_json(data: Any) -> CandidateStateChanged:
     return record_from_json(CandidateStateChanged, data, json_mode=True)
+
 
 def candidate_state_changed_to_json(data: CandidateStateChanged) -> Any:
     return record_from_json(CandidateStateChanged, data, json_mode=True)

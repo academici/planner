@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import psycopg
 
+    REPOSITORIES: Mapping[type, Callable[[psycopg.Connection], object]]
+
 __all__ = ["REPOSITORIES"]
 
 _REPOSITORIES_CACHE: list[Mapping[type, Callable[["psycopg.Connection"], object]]] = []
