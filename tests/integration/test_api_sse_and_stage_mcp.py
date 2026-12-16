@@ -3296,3 +3296,281 @@ def test_worker_seal_output_resolves_output_id_and_report_attempt_failure(  # no
     assert late_res.status == 409
     assert late_res.json()["code"] == "LEASE_LOST"
     assert adhoc_run.id is not None
+
+
+def test_worker_stage_result_validates_output_id_when_output_digest_supplied(  # noqa: PLR0915 -- full M1 matrix
+    monkeypatch: Any,
+) -> None:
+    """M1 regression: supplying output_digest must never bypass sealed output_id validation."""
+    import base64
+
+    from planner.modules.execution.public import run_adhoc
+
+    _ensure_orch_native(monkeypatch)
+    env = _build_env()
+    now = env.clock.now()
+    meta = RequestMeta("seed-m1-output-validation", Surface.TEST, None, now)
+
+    with env.app.uow_factory(meta, readonly=False) as uow:
+        seed_run = uow.repo(RunRepository).get(env.run_id)
+        uow.repo(RunRepository).save(
+            replace(seed_run, status=RunStatus.PAUSED, row_version=seed_run.row_version + 1),
+            expected_version=seed_run.row_version,
+        )
+        adhoc_scope_id = ScopeId(env.app.ids.new_id())
+        uow.repo(ScopeRegistry).create(
+            adhoc_scope_id, ScopeKind.RUN, parent=ScopeId(env.project_id), workspace_id=env.workspace_id
+        )
+        _run, _bundle, adhoc_tasks = run_adhoc(
+            uow,
+            workspace_id=env.workspace_id,
+            project_id=env.project_id,
+            scope_id=adhoc_scope_id,
+            created_by=env.owner_id,
+            request=AdhocRequestInput(
+                request_id="adhoc-m1-1",
+                title="Adhoc M1 Validation Test",
+                instruction_text="Validate output_id even when output_digest is also sent",
+                work_kind="docs",
+                write_scope=("README.md",),
+            ),
+            ids=env.app.ids,
+            now=now,
+        )
+        task1 = adhoc_tasks[0]
+        uow.commit()
+
+    claim_res = _req(
+        env.asgi,
+        "POST",
+        "/api/v1/worker/assignments/claim",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9201"}),
+        body={
+            "worker_id": str(env.worker_id),
+            "host_id": str(env.host_id),
+            "workspace_id": str(env.workspace_id),
+            "offer": {
+                "capabilities": ["fake"],
+                "labels": [],
+                "environment_kinds": ["git_worktree"],
+                "isolation_profiles": ["worktree"],
+            },
+        },
+    )
+    assert claim_res.status == 200
+    claimed = claim_res.json()
+    claim_obj = {
+        "assignment_id": claimed["assignment_id"],
+        "attempt_id": claimed["attempt_id"],
+        "worker_id": str(env.worker_id),
+        "fencing_token": claimed["fencing_token"],
+    }
+
+    prep_begin = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9202"}),
+        body={
+            "claim": claim_obj,
+            "stage_id": "prepare",
+            "round_no": 1,
+            "input_digest": claimed["instruction"]["input_digest"],
+        },
+    )
+    assert prep_begin.status == 201
+    prep_stage_id = prep_begin.json()["stage_record_id"]
+
+    prep_res = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages/{prep_stage_id}/result",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9203"}),
+        body={
+            "claim": claim_obj,
+            "stage_record_id": prep_stage_id,
+            "outcome_kind": "success",
+            "outcome": {"environment_id": str(env.app.ids.new_id()), "kind": "git_worktree"},
+            "evidence": [],
+        },
+    )
+    assert prep_res.status == 200
+
+    exec_begin = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9204"}),
+        body={
+            "claim": claim_obj,
+            "stage_id": "execute",
+            "round_no": 1,
+            "input_digest": prep_res.json()["next"]["input_digest"],
+            "runtime_token_secret": _make_orch_worker_runtime_secret(89),
+        },
+    )
+    assert exec_begin.status == 201
+    exec_stage_id = exec_begin.json()["stage_record_id"]
+    exec_step_id = exec_begin.json()["step"]["step_id"]
+
+    repo_id = str(env.app.ids.new_id())
+    base_sha, head_sha, tree_sha, blob_sha = "1" * 40, "2" * 40, "3" * 40, "4" * 40
+    path_b64 = base64.urlsafe_b64encode(b"README.md").decode("ascii").rstrip("=")
+    canonical_tree_payload = json.dumps(
+        [
+            "skm-output-v2",
+            [["primary", repo_id, "sha1", base_sha, head_sha, tree_sha, [[path_b64, f"100644 {blob_sha}"]]]],
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    tree_digest = "sha256:" + hashlib.sha256(canonical_tree_payload).hexdigest()
+    sealed_res = _req(
+        env.asgi,
+        "POST",
+        f"/api/v1/worker/assignments/{claimed['assignment_id']}/outputs",
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9205"}),
+        body={
+            "claim": claim_obj,
+            "stage_record_id": exec_stage_id,
+            "step_id": exec_step_id,
+            "manifest": {
+                "algorithm": "skm-output-v2",
+                "mounts": [
+                    {
+                        "mount": "primary",
+                        "repository_id": repo_id,
+                        "object_format": "sha1",
+                        "base_commit": base_sha,
+                        "head_commit": head_sha,
+                        "tree_sha": tree_sha,
+                    }
+                ],
+                "changed_paths": [
+                    {"mount": "primary", "path_bytes": path_b64, "fingerprint": f"100644 {blob_sha}"}
+                ],
+                "tree_digest": tree_digest,
+            },
+            "patch": None,
+            "source": "executor",
+        },
+    )
+    assert sealed_res.status == 201
+    sealed_doc = sealed_res.json()
+    sealed_id = sealed_doc["output_id"]
+    sealed_digest = sealed_doc["manifest_digest"]
+    wrong_digest = "sha256:" + ("f" * 64)
+    result_url = f"/api/v1/worker/assignments/{claimed['assignment_id']}/stages/{exec_stage_id}/result"
+
+    # 1. Forged/unknown output_id WITH output_digest supplied at top level -> 422 INVALID_REFERENCE
+    forged_with_digest = _req(
+        env.asgi,
+        "POST",
+        result_url,
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9206"}),
+        body={
+            "claim": claim_obj,
+            "stage_record_id": exec_stage_id,
+            "outcome_kind": "success",
+            "output_digest": sealed_digest,
+            "outcome": {"step_id": exec_step_id, "output_id": str(env.app.ids.new_id())},
+            "evidence": [],
+        },
+    )
+    assert forged_with_digest.status == 422
+    assert forged_with_digest.json()["code"] == "INVALID_REFERENCE"
+
+    # 2. Forged/unknown output_id WITH output_digest inside outcome -> 422 INVALID_REFERENCE
+    forged_nested_digest = _req(
+        env.asgi,
+        "POST",
+        result_url,
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9207"}),
+        body={
+            "claim": claim_obj,
+            "stage_record_id": exec_stage_id,
+            "outcome_kind": "success",
+            "output_id": str(env.app.ids.new_id()),
+            "outcome": {"step_id": exec_step_id, "output_digest": sealed_digest},
+            "evidence": [],
+        },
+    )
+    assert forged_nested_digest.status == 422
+    assert forged_nested_digest.json()["code"] == "INVALID_REFERENCE"
+
+    # 3. Valid sealed output_id WITH conflicting/mismatched output_digest -> 422 SCHEMA_INVALID
+    mismatched_top = _req(
+        env.asgi,
+        "POST",
+        result_url,
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9208"}),
+        body={
+            "claim": claim_obj,
+            "stage_record_id": exec_stage_id,
+            "outcome_kind": "success",
+            "output_digest": wrong_digest,
+            "outcome": {"step_id": exec_step_id, "output_id": sealed_id},
+            "evidence": [],
+        },
+    )
+    assert mismatched_top.status == 422
+    assert mismatched_top.json()["code"] == "SCHEMA_INVALID"
+
+    mismatched_nested = _req(
+        env.asgi,
+        "POST",
+        result_url,
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9209"}),
+        body={
+            "claim": claim_obj,
+            "stage_record_id": exec_stage_id,
+            "outcome_kind": "success",
+            "outcome": {"step_id": exec_step_id, "output_id": sealed_id, "output_digest": wrong_digest},
+            "evidence": [],
+        },
+    )
+    assert mismatched_nested.status == 422
+    assert mismatched_nested.json()["code"] == "SCHEMA_INVALID"
+
+    # 4. Conflicting top-level vs outcome output_id or output_digest -> 422 SCHEMA_INVALID
+    conflicting_ids = _req(
+        env.asgi,
+        "POST",
+        result_url,
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9210"}),
+        body={
+            "claim": claim_obj,
+            "stage_record_id": exec_stage_id,
+            "outcome_kind": "success",
+            "output_id": sealed_id,
+            "outcome": {"step_id": exec_step_id, "output_id": str(env.app.ids.new_id())},
+            "evidence": [],
+        },
+    )
+    assert conflicting_ids.status == 422
+    assert conflicting_ids.json()["code"] == "SCHEMA_INVALID"
+
+    # Rejections left the stage RUNNING and task EXECUTING with zero state corruption
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        assert uow.repo(RunTaskRepository).get(task1.id).status is TaskStatus.EXECUTING
+        assert uow.repo(AttemptRepository).get_stage(UUID(exec_stage_id)).state is StageState.RUNNING
+
+    # 5. Valid sealed output_id WITH matching output_digest succeeds and accepts task
+    matching_ok = _req(
+        env.asgi,
+        "POST",
+        result_url,
+        headers=_auth(env.worker_token, {"Idempotency-Key": "129f58d0-d040-485b-88cc-445cd75e9211"}),
+        body={
+            "claim": claim_obj,
+            "stage_record_id": exec_stage_id,
+            "outcome_kind": "success",
+            "output_digest": sealed_digest,
+            "outcome": {"step_id": exec_step_id, "output_id": sealed_id},
+            "evidence": [],
+        },
+    )
+    assert matching_ok.status == 200
+    assert matching_ok.json()["task_status"] == "accepted"
+    with env.app.uow_factory(meta, readonly=True) as uow:
+        assert uow.repo(RunTaskRepository).get(task1.id).output_digest == sealed_digest

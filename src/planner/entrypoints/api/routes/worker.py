@@ -1561,6 +1561,52 @@ def _extract_sealed_outputs(attempt: Attempt) -> list[dict[str, Any]]:
     ]
 
 
+def _extract_stage_output_refs(
+    body: Mapping[str, Any],
+    result_payload: Mapping[str, Any] | None,
+) -> tuple[str | None, object]:
+    body_digest_raw = body.get("output_digest")
+    if body_digest_raw is not None and (not isinstance(body_digest_raw, str) or not body_digest_raw):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "output_digest must be a non-empty string",
+            details={"field": "output_digest"},
+        )
+    payload_digest_raw = result_payload.get("output_digest") if result_payload is not None else None
+    if payload_digest_raw is not None and (not isinstance(payload_digest_raw, str) or not payload_digest_raw):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "outcome.output_digest must be a non-empty string",
+            details={"field": "output_digest"},
+        )
+    if (
+        body_digest_raw is not None
+        and payload_digest_raw is not None
+        and body_digest_raw != payload_digest_raw
+    ):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "Body output_digest does not match outcome output_digest",
+            details={"field": "output_digest"},
+        )
+    output_digest: str | None = body_digest_raw if body_digest_raw is not None else payload_digest_raw
+
+    body_output_id: object = body.get("output_id")
+    payload_output_id: object = result_payload.get("output_id") if result_payload is not None else None
+    if (
+        body_output_id is not None
+        and payload_output_id is not None
+        and _uuid(body_output_id, "output_id") != _uuid(payload_output_id, "output_id")
+    ):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "Body output_id does not match outcome output_id",
+            details={"field": "output_id"},
+        )
+    raw_output_id: object = body_output_id if body_output_id is not None else payload_output_id
+    return output_digest, raw_output_id
+
+
 def _resolve_sealed_output_digest(attempt: Attempt, raw_output_id: object) -> str:
     parsed_id = str(_uuid(raw_output_id, "output_id"))
     for entry in reversed(_extract_sealed_outputs(attempt)):
@@ -1785,15 +1831,7 @@ async def _stage_result(app: App, request: Request) -> Response:
     result_payload: dict[str, Any] | None = (
         dict(cast("Mapping[str, Any]", raw_payload)) if isinstance(raw_payload, Mapping) else None
     )
-    raw_output_digest = body.get("output_digest")
-    output_digest = raw_output_digest if isinstance(raw_output_digest, str) and raw_output_digest else None
-    if output_digest is None and result_payload is not None:
-        raw_out_digest = result_payload.get("output_digest")
-        if isinstance(raw_out_digest, str) and raw_out_digest:
-            output_digest = raw_out_digest
-    raw_output_id: object = body.get("output_id")
-    if raw_output_id is None and result_payload is not None:
-        raw_output_id = result_payload.get("output_id")
+    output_digest, raw_output_id = _extract_stage_output_refs(body, result_payload)
     error_code = cast("str | None", body.get("error_code"))
     if error_code is None and result_payload is not None:
         raw_err = result_payload.get("error_code")
@@ -1829,8 +1867,15 @@ async def _stage_result(app: App, request: Request) -> Response:
             attempt = attempt_repo.get(assignment.attempt_id)
             prior_sealed = _extract_sealed_outputs(attempt)
             resolved_output_digest = output_digest
-            if resolved_output_digest is None and raw_output_id is not None:
-                resolved_output_digest = _resolve_sealed_output_digest(attempt, raw_output_id)
+            if raw_output_id is not None:
+                sealed_digest = _resolve_sealed_output_digest(attempt, raw_output_id)
+                if resolved_output_digest is not None and resolved_output_digest != sealed_digest:
+                    raise ValidationFailed(
+                        ErrorCode.SCHEMA_INVALID,
+                        "output_digest does not match sealed output_id",
+                        details={"field": "output_digest", "expected": sealed_digest},
+                    )
+                resolved_output_digest = sealed_digest
 
             stage = attempt_repo.get_stage(stage_record_id)
             updated = record_stage_result(

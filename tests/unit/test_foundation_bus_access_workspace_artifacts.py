@@ -1350,3 +1350,109 @@ def test_memory_uow_clones_mappingproxy_after_pin_resource_and_savepoint() -> No
         final_pins = list_pinned_resources(uow, scope_id=ScopeId(proj_id))
         assert sorted(str(item.version) for item in final_pins) == ["1.0.0", "2.0.0"]
         assert all(isinstance(item.manifest, MappingProxyType) for item in final_pins)
+
+
+def test_memory_uow_clone_snapshot_isolates_memo_on_deepcopy_fallback() -> None:
+    """M2 regression: failed deepcopy must not pollute shared memo with partially cloned containers."""
+    from copy import deepcopy
+    from dataclasses import dataclass
+    from types import MappingProxyType
+    from typing import Any, NamedTuple
+
+    from planner.adapters.memory.uow import _clone_snapshot
+
+    class _CustomBox:
+        def __init__(self, items: dict[str, Any], shared: list[int], tail: list[str]) -> None:
+            self.items = items
+            self.shared = shared
+            self.tail = tail
+            self.self_ref: _CustomBox | None = None
+
+    class _BoxTuple(NamedTuple):
+        items: dict[str, Any]
+        tail: list[str]
+
+    @dataclass
+    class _CustomDeepcopyRecord:
+        items: dict[str, Any]
+        tail: list[str]
+
+        def __deepcopy__(self, memo: dict[int, Any]) -> _CustomDeepcopyRecord:
+            return _CustomDeepcopyRecord(
+                items=deepcopy(self.items, memo),
+                tail=deepcopy(self.tail, memo),
+            )
+
+    shared_list = [10, 20]
+    box = _CustomBox(
+        items={
+            "shared": shared_list,
+            "first": [1, 2, 3],
+            "proxy": MappingProxyType({"nested": [7, 8], "flag": True}),
+            "last": [4, 5, 6],
+        },
+        shared=shared_list,
+        tail=["after-proxy"],
+    )
+    box.self_ref = box
+
+    nt = _BoxTuple(
+        items={
+            "before": [1, 2],
+            "proxy": MappingProxyType({"k": "v"}),
+            "after": [3, 4],
+        },
+        tail=["nt-tail"],
+    )
+
+    dc = _CustomDeepcopyRecord(
+        items={
+            "before": {"a": 1},
+            "proxy": MappingProxyType({"x": [9]}),
+            "after": {"b": 2},
+        },
+        tail=["dc-tail"],
+    )
+
+    snapshot = _clone_snapshot({"box": box, "nt": nt, "dc": dc})
+    cloned_box = snapshot["box"]
+    cloned_nt = snapshot["nt"]
+    cloned_dc = snapshot["dc"]
+
+    # Every key before AND after MappingProxyType is preserved (no partial-container data loss)
+    assert list(cloned_box.items.keys()) == ["shared", "first", "proxy", "last"]
+    assert cloned_box.items["first"] == [1, 2, 3]
+    assert isinstance(cloned_box.items["proxy"], MappingProxyType)
+    assert dict(cloned_box.items["proxy"]) == {"nested": [7, 8], "flag": True}
+    assert cloned_box.items["last"] == [4, 5, 6]
+    assert cloned_box.tail == ["after-proxy"]
+    # Shared identity and cycles remain intact, while mutations are isolated from the original
+    assert cloned_box.items["shared"] is cloned_box.shared
+    assert cloned_box.shared is not shared_list
+    assert cloned_box.self_ref is cloned_box
+    box.items["first"].append(999)
+    box.items["last"].append(888)
+    shared_list.append(30)
+    assert cloned_box.items["first"] == [1, 2, 3]
+    assert cloned_box.items["last"] == [4, 5, 6]
+    assert cloned_box.shared == [10, 20]
+
+    # NamedTuple fallback preserves all dict entries before and after MappingProxyType
+    assert list(cloned_nt.items.keys()) == ["before", "proxy", "after"]
+    assert cloned_nt.items["before"] == [1, 2]
+    assert isinstance(cloned_nt.items["proxy"], MappingProxyType)
+    assert dict(cloned_nt.items["proxy"]) == {"k": "v"}
+    assert cloned_nt.items["after"] == [3, 4]
+    assert cloned_nt.tail == ["nt-tail"]
+    nt.items["after"].append(5)
+    assert cloned_nt.items["after"] == [3, 4]
+
+    # Dataclass with failing custom __deepcopy__ falls back with clean memo and zero data loss
+    assert list(cloned_dc.items.keys()) == ["before", "proxy", "after"]
+    assert cloned_dc.items["before"] == {"a": 1}
+    assert isinstance(cloned_dc.items["proxy"], MappingProxyType)
+    assert dict(cloned_dc.items["proxy"]) == {"x": [9]}
+    assert cloned_dc.items["after"] == {"b": 2}
+    assert cloned_dc.tail == ["dc-tail"]
+    dc.items["after"]["b"] = 99
+    assert cloned_dc.items["after"] == {"b": 2}

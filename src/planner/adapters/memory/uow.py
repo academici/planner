@@ -12,13 +12,16 @@ never holds two.
 """
 
 import threading
+from collections import OrderedDict, defaultdict, deque
 from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import fields, is_dataclass
-from datetime import datetime
-from types import MappingProxyType, TracebackType
-from typing import Any, Literal, Self, cast
+from datetime import UTC, date, datetime, time, timedelta
+from enum import Enum
+from types import BuiltinFunctionType, FunctionType, MappingProxyType, TracebackType
+from typing import Any, Final, Literal, Self, cast
+from uuid import UUID
 
 from planner.adapters.memory.core.state import NIL_UUID, MemoryBackendState, OutboxRecord
 from planner.application_bus.registry import OUTBOX_EXTERNAL_PREFIXES, SSE_DESTINATION
@@ -108,6 +111,39 @@ class _Enqueuer:
         self._enqueue(event_id, destination, available_at)
 
 
+_ATOMIC_TYPES: Final[frozenset[type[Any]]] = frozenset(
+    {
+        type(None),
+        bool,
+        int,
+        float,
+        complex,
+        str,
+        bytes,
+        range,
+        slice,
+        FunctionType,
+        BuiltinFunctionType,
+        UUID,
+        date,
+        timedelta,
+    }
+)
+
+
+def _is_atomic_immutable(value: Any) -> bool:
+    val_type: type[Any] = cast("type[Any]", type(value))
+    if val_type in _ATOMIC_TYPES or isinstance(value, (type, Enum)):
+        return True
+    if val_type is datetime:
+        tz = cast("datetime", value).tzinfo
+        return tz is None or tz is UTC
+    if val_type is time:
+        tz = cast("time", value).tzinfo
+        return tz is None or tz is UTC
+    return False
+
+
 def _keep_alive(value: Any, memo: dict[int, Any]) -> None:
     keepalive = memo.get(id(memo))
     if isinstance(keepalive, list):
@@ -116,11 +152,59 @@ def _keep_alive(value: Any, memo: dict[int, Any]) -> None:
         memo[id(memo)] = [value]
 
 
+def _try_with_isolated_memo(
+    copier: Callable[[Any, dict[int, Any]], Any],
+    value: Any,
+    memo: dict[int, Any],
+) -> tuple[bool, Any, TypeError | None]:
+    keepalive_key = id(memo)
+    trial_memo: dict[int, Any] = {k: v for k, v in memo.items() if k != keepalive_key}
+    trial_keepalive_key = id(trial_memo)
+    try:
+        copied = copier(value, trial_memo)
+    except TypeError as exc:
+        return False, None, exc
+    trial_keepalive = trial_memo.pop(trial_keepalive_key, None)
+    for k, v in trial_memo.items():
+        if k not in memo:
+            memo[k] = v
+    if isinstance(trial_keepalive, list):
+        for item in cast("list[Any]", trial_keepalive):
+            _keep_alive(item, memo)
+    return True, copied, None
+
+
+def _allocate_object(value: Any, cls: type[Any], memo: dict[int, Any]) -> Any:
+    if isinstance(value, OrderedDict):
+        return OrderedDict.__new__(cls)
+    if isinstance(value, defaultdict):
+        src_dd = cast("defaultdict[Any, Any]", value)
+        clone_dd: Any = defaultdict.__new__(cls)
+        clone_dd.default_factory = _clone_value(src_dd.default_factory, memo)
+        return clone_dd
+    if isinstance(value, dict):
+        return dict.__new__(cls)
+    if isinstance(value, list):
+        return list.__new__(cls)
+    if isinstance(value, set):
+        return set.__new__(cls)
+    return object.__new__(cls)
+
+
 def _clone_object_attrs(value: Any, memo: dict[int, Any]) -> Any:
-    cls: type[Any] = cast("type[Any]", type(value))
-    clone: Any = object.__new__(cls)
-    memo[id(value)] = clone
-    _keep_alive(value, memo)
+    raw: Any = value
+    cls: type[Any] = cast("type[Any]", type(raw))
+    clone: Any = _allocate_object(raw, cls, memo)
+    memo[id(raw)] = clone
+    _keep_alive(raw, memo)
+    if isinstance(raw, dict):
+        for key, item in cast("dict[Any, Any]", raw).items():
+            clone[_clone_value(key, memo)] = _clone_value(item, memo)
+    elif isinstance(raw, list):
+        clone.extend(_clone_value(item, memo) for item in cast("list[Any]", raw))
+    elif isinstance(raw, set):
+        for item in cast("set[Any]", raw):
+            clone.add(_clone_value(item, memo))
     if hasattr(value, "__dict__"):
         src_dict = cast("dict[str, Any]", object.__getattribute__(value, "__dict__"))
         dst_dict = cast("dict[str, Any]", object.__getattribute__(clone, "__dict__"))
@@ -139,6 +223,33 @@ def _clone_object_attrs(value: Any, memo: dict[int, Any]) -> Any:
             if hasattr(value, slot):
                 object.__setattr__(clone, slot, _clone_value(getattr(value, slot), memo))
     return clone
+
+
+def _clone_collections_container(value: Any, val_type: type[Any], memo: dict[int, Any]) -> tuple[bool, Any]:
+    obj_id = id(value)
+    if val_type is OrderedDict:
+        copied_od: OrderedDict[Any, Any] = OrderedDict()
+        memo[obj_id] = copied_od
+        _keep_alive(value, memo)
+        for key, item in cast("OrderedDict[Any, Any]", value).items():
+            copied_od[_clone_value(key, memo)] = _clone_value(item, memo)
+        return True, copied_od
+    if val_type is defaultdict:
+        src_dd = cast("defaultdict[Any, Any]", value)
+        copied_dd: defaultdict[Any, Any] = defaultdict(_clone_value(src_dd.default_factory, memo))
+        memo[obj_id] = copied_dd
+        _keep_alive(value, memo)
+        for key, item in src_dd.items():
+            copied_dd[_clone_value(key, memo)] = _clone_value(item, memo)
+        return True, copied_dd
+    if val_type is deque:
+        src_dq = cast("deque[Any]", value)
+        copied_dq: deque[Any] = deque(maxlen=src_dq.maxlen)
+        memo[obj_id] = copied_dq
+        _keep_alive(value, memo)
+        copied_dq.extend(_clone_value(item, memo) for item in src_dq)
+        return True, copied_dq
+    return False, None
 
 
 def _clone_container(value: Any, memo: dict[int, Any]) -> tuple[bool, Any]:
@@ -182,10 +293,12 @@ def _clone_container(value: Any, memo: dict[int, Any]) -> tuple[bool, Any]:
         memo[obj_id] = copied_fset
         _keep_alive(value, memo)
         return True, copied_fset
-    return False, None
+    return _clone_collections_container(value, val_type, memo)
 
 
 def _clone_value[T](value: T, memo: dict[int, Any]) -> T:
+    if _is_atomic_immutable(value):
+        return value
     obj_id = id(value)
     if obj_id in memo:
         return cast("T", memo[obj_id])
@@ -196,23 +309,27 @@ def _clone_value[T](value: T, memo: dict[int, Any]) -> T:
     if is_dataclass(value) and not isinstance(value, type):
         custom = getattr(val_type, "__deepcopy__", None)
         if custom is not None:
-            try:
-                return cast("T", custom(value, memo))
-            except TypeError:
-                return cast("T", _clone_object_attrs(value, memo))
+            ok, copied, _ = _try_with_isolated_memo(custom, value, memo)
+            if ok:
+                if copied is not value and obj_id not in memo:
+                    memo[obj_id] = copied
+                    _keep_alive(value, memo)
+                return cast("T", copied)
         return cast("T", _clone_object_attrs(value, memo))
-    try:
-        return deepcopy(value, memo)
-    except TypeError:
-        raw_obj: Any = value
-        if isinstance(value, tuple) and hasattr(val_type, "_fields"):
-            copied_nt = val_type(*(_clone_value(item, memo) for item in cast("tuple[Any, ...]", raw_obj)))
-            memo[obj_id] = copied_nt
-            _keep_alive(raw_obj, memo)
-            return cast("T", copied_nt)
-        if hasattr(raw_obj, "__dict__") or any("__slots__" in base.__dict__ for base in val_type.__mro__):
-            return cast("T", _clone_object_attrs(raw_obj, memo))
-        raise
+    ok, copied, err = _try_with_isolated_memo(deepcopy, value, memo)
+    if ok:
+        return cast("T", copied)
+    raw_obj: Any = value
+    if isinstance(value, tuple) and hasattr(val_type, "_fields"):
+        copied_nt = val_type(*(_clone_value(item, memo) for item in cast("tuple[Any, ...]", raw_obj)))
+        memo[obj_id] = copied_nt
+        _keep_alive(raw_obj, memo)
+        return cast("T", copied_nt)
+    if hasattr(raw_obj, "__dict__") or any("__slots__" in base.__dict__ for base in val_type.__mro__):
+        return cast("T", _clone_object_attrs(raw_obj, memo))
+    if err is not None:
+        raise err
+    raise TypeError(f"cannot clone object of type {val_type!r}")
 
 
 def _clone_snapshot[T](value: T) -> T:
