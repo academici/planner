@@ -672,6 +672,7 @@ def _execute_checks_step(
 
     if any_failed:
         state, outcome_kind = "failed", "checks_failed"
+        check_results = [item for item in check_results if item.get("outcome") != "manual_pending"]
     elif any_manual:
         state, outcome_kind = "succeeded", "manual_pending"
     else:
