@@ -70,6 +70,7 @@ _MAX_RATE_LIMIT_BUCKETS = 4096
 PUBLIC_AUTH_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("GET", "/api/v1/auth/csrf"),
+        ("GET", "/api/v1/auth/session"),
         ("POST", "/api/v1/auth/login"),
         ("POST", "/api/v1/auth/pairing/exchange"),
     }

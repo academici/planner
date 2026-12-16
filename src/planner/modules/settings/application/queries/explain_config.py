@@ -11,7 +11,7 @@ The report is the generated ``ExplainReport`` (a JSON-mode TypedDict of ``urn:pl
 """
 
 from dataclasses import dataclass
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 
 from planner.application_bus.context import QueryContext
 from planner.application_bus.registry import QuerySpec
@@ -40,6 +40,7 @@ class ExplainConfigResult:
     report: ExplainReport
 
     SCHEMA_URN: ClassVar[str] = "urn:planner:config:explain:v1"
+    _FIELDS: ClassVar[tuple[Any, ...]] = cast("tuple[Any, ...]", ExplainReport._FIELDS)  # type: ignore[attr-defined]
 
     def to_json(self) -> JsonObject:
         return cast("JsonObject", explain_report_to_json(self.report))

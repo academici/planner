@@ -29,10 +29,11 @@ from planner.application_bus.ports import IdempotencyReceipt, IdempotencyStore
 from planner.bootstrap.composition import App
 from planner.entrypoints.api._asgi import AsgiRoute, JSONResponse, Request, Response, run_in_threadpool
 from planner.entrypoints.api.auth import request_auth_basis, require_worker_token
+from planner.entrypoints.api.live_attempts import get_attempt_live_broker
 from planner.entrypoints.api.request_context import request_meta
 from planner.entrypoints.api.versioning import check_worker_version
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import Conflict, Forbidden, PreconditionFailed, ValidationFailed
+from planner.kernel.errors import Conflict, Forbidden, NotFound, PreconditionFailed, ValidationFailed
 from planner.kernel.ids import (
     AttemptId,
     ContextManifestId,
@@ -45,7 +46,7 @@ from planner.kernel.ids import (
     WorkerId,
     WorkspaceId,
 )
-from planner.kernel.json_types import JsonObject
+from planner.kernel.json_types import JsonObject, JsonValue
 from planner.kernel.ports_uow import RequestMeta, Surface, UnitOfWork
 from planner.kernel.scopes import ScopeKind, ScopeRef
 from planner.modules.access.public import (
@@ -99,12 +100,14 @@ from planner.modules.execution.public import (
     advance_task,
     begin_stage,
     claim_assignment,
+    complete_run_if_terminal,
     finalize_stage_context,
     heartbeat_assignment,
     record_stage_result,
     schedule_ready_tasks,
     thaw_json,
 )
+from planner.modules.planning.ports import RevisionRepository
 from planner.modules.workspace import public as workspace
 from planner.platform.config.store import ConfigStore, ScopeTree
 
@@ -353,9 +356,9 @@ def _decision_to_instruction(
             "params": dict(cast("Mapping[str, Any]", params)) if isinstance(params, Mapping) else {},
             "input_digest": task.task_digest,
         }
-    if decision.action in {"wait", "await_decision", "block"}:
+    if decision.action in {"wait", "wait_for", "await_decision", "block"}:
         return {
-            "kind": "wait",
+            "kind": "release",
             "release_reason": decision.blocking_code or decision.action,
         }
     return {
@@ -823,6 +826,50 @@ def _resolve_agent_role(stage_type: str, stage_def: Mapping[str, Any] | None) ->
     return "executor"
 
 
+def _resolve_run_checks_metadata(
+    uow: UnitOfWork,
+    *,
+    run: Run,
+    task: RunTask,
+) -> list[dict[str, Any]]:
+    """Return check specifications from the plan revision matching ``task.checks``."""
+    if not task.checks or run.revision_id is None:
+        return []
+    try:
+        rev_doc = uow.repo(RevisionRepository).get_document(run.revision_id)
+    except NotFound:
+        return [{"check_key": key, "kind": "command"} for key in task.checks]
+    raw_checks = rev_doc.get("checks")
+    by_full_key: dict[str, dict[str, Any]] = {}
+    if isinstance(raw_checks, list):
+        for entry in raw_checks:
+            if not isinstance(entry, Mapping):
+                continue
+            key = str(entry.get("key", "")).strip()
+            owner = str(entry.get("owner", "")).strip()
+            if not key:
+                continue
+            full_key = f"{owner}:{key}" if owner else key
+            info: dict[str, Any] = {
+                "check_key": full_key,
+                "key": key,
+                "owner": owner,
+                "kind": str(entry.get("kind", "command")),
+                "title": entry.get("title"),
+                "definition": entry.get("definition"),
+            }
+            by_full_key[full_key] = info
+            by_full_key.setdefault(key, info)
+    resolved: list[dict[str, Any]] = []
+    for chk_key in task.checks:
+        matched = by_full_key.get(chk_key)
+        if matched is not None:
+            resolved.append({**matched, "check_key": chk_key})
+        else:
+            resolved.append({"check_key": chk_key, "kind": "command"})
+    return resolved
+
+
 def _build_task_contract_text(bundle: ExecutionBundle, task: RunTask) -> str:
     spec_doc = thaw_json(bundle.spec_document)
     raw_tasks: object = (
@@ -1212,22 +1259,37 @@ async def _start_stage(app: App, request: Request) -> Response:
                 "round_no": stage.round_no,
                 "state": stage.state.value,
                 "fencing_token": stage.fencing_token,
+                **(
+                    {
+                        "checks": cast(
+                            "JsonValue",
+                            _resolve_run_checks_metadata(uow, run=run, task=task),
+                        )
+                    }
+                    if resolved_stage_type == "run_checks"
+                    else {}
+                ),
+                **(
+                    {
+                        "step": _prepare_agent_stage_step(
+                            app,
+                            uow,
+                            basis=basis,
+                            run=run,
+                            bundle=bundle,
+                            task=task,
+                            assignment=assignment,
+                            lease=lease,
+                            stage=stage,
+                            stage_def=stage_def,
+                            runtime_secret=runtime_secret,
+                            now=now,
+                        )
+                    }
+                    if runtime_secret is not None
+                    else {}
+                ),
             }
-            if runtime_secret is not None:
-                result["step"] = _prepare_agent_stage_step(
-                    app,
-                    uow,
-                    basis=basis,
-                    run=run,
-                    bundle=bundle,
-                    task=task,
-                    assignment=assignment,
-                    lease=lease,
-                    stage=stage,
-                    stage_def=stage_def,
-                    runtime_secret=runtime_secret,
-                    now=now,
-                )
             _idempotency_store(
                 uow,
                 workspace_id=assignment.workspace_id,
@@ -1913,6 +1975,13 @@ async def _stage_result(app: App, request: Request) -> Response:
                 ids=app.ids,
                 now=now,
             )
+            complete_run_if_terminal(
+                uow,
+                run_id=assignment.run_id,
+                actor_id=basis.actor.principal_id,
+                ids=app.ids,
+                now=now,
+            )
             bundle = uow.repo(ExecutionBundleRepository).get(assignment.run_id)
             next_instruction = _decision_to_instruction(decision, bundle.workflow_definition, advanced_task)
             result: JsonObject = {
@@ -1935,6 +2004,8 @@ async def _stage_result(app: App, request: Request) -> Response:
                 now=now,
             )
             uow.commit()
+            if decision.action in {"accept", "done", "fail", "rework", "new_attempt"}:
+                get_attempt_live_broker(app).mark_ended(assignment.attempt_id)
             return dict(result), False
 
     payload, replayed = await run_in_threadpool(_run)
@@ -2030,26 +2101,35 @@ async def _release_assignment(app: App, request: Request) -> Response:
             assign_repo.save(released, expected_version=assignment.row_version)
             revoke_assignment_tokens(uow, assignment_id=assignment.id, by=basis.actor.principal_id, now=now)
 
+            is_waiting = task.status in {TaskStatus.AWAITING_DECISION, TaskStatus.MANUAL_PENDING}
             attempt = attempt_repo.get(assignment.attempt_id)
-            if attempt.state is AttemptState.RUNNING:
+            if attempt.state is AttemptState.RUNNING and not is_waiting:
                 attempt_repo.save(replace(attempt, state=AttemptState.CANCELLED, finished_at=now))
 
             next_task_status = task.status
             next_epoch = task.fencing_epoch
             if task.status not in TERMINAL_TASK_STATUSES:
-                next_task_status = TaskStatus.READY
                 next_epoch = task.fencing_epoch + 1
-                updated_task = replace(
-                    task,
-                    status=next_task_status,
-                    current_attempt_id=None,
-                    output_digest=(
-                        task.output_digest if task.carried_forward_from_task_id is not None else None
-                    ),
-                    fencing_epoch=next_epoch,
-                    last_activity_at=now,
-                    row_version=task.row_version + 1,
-                )
+                if is_waiting:
+                    updated_task = replace(
+                        task,
+                        fencing_epoch=next_epoch,
+                        last_activity_at=now,
+                        row_version=task.row_version + 1,
+                    )
+                else:
+                    next_task_status = TaskStatus.READY
+                    updated_task = replace(
+                        task,
+                        status=next_task_status,
+                        current_attempt_id=None,
+                        output_digest=(
+                            task.output_digest if task.carried_forward_from_task_id is not None else None
+                        ),
+                        fencing_epoch=next_epoch,
+                        last_activity_at=now,
+                        row_version=task.row_version + 1,
+                    )
                 task_repo.save(updated_task, expected_version=task.row_version)
 
             result = {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 from planner.entrypoints.mcp.registry import ToolSpec
@@ -17,6 +18,17 @@ from planner.modules.knowledge.domain.memory_scope import MemoryScope, MemorySco
 from planner.modules.knowledge.ports import MemoryRepository
 
 __all__ = ["TOOLS"]
+
+
+_WRITER_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
+
+
+def _writer_slug(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9_]+", "_", raw.lower()).strip("_")
+    if slug and not slug[0].isalpha():
+        slug = f"w_{slug}"
+    slug = slug[:32]
+    return slug if _WRITER_RE.fullmatch(slug) else "stage_mcp"
 
 
 def _record_note(session: McpSession, arguments: JsonObject) -> JsonValue:
@@ -40,7 +52,7 @@ def _record_note(session: McpSession, arguments: JsonObject) -> JsonValue:
         created_at=now,
         expires_at=now + timedelta(hours=24),
         created_by=session.actor.principal_id,
-        writer=session.actor.display_name,
+        writer=_writer_slug(session.actor.display_name),
         source="mcp",
     )
     meta = RequestMeta("mcp-record-note", Surface.MCP, None, now)

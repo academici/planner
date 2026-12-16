@@ -47,6 +47,7 @@ from planner.modules.execution.public import (
 
 from ._asgi import AsgiRoute, JSONResponse, Request, Response, run_in_threadpool
 from .auth import request_auth_basis
+from .live_attempts import get_attempt_live_broker
 from .request_context import request_meta
 
 __all__ = [
@@ -416,7 +417,29 @@ def _dispatch_stage_mcp_sync(
         app=app,
     )
     server = McpServer(session, receipts=receipts)
-    return handle_jsonrpc(server, _strip_transport_meta(message))
+    response = handle_jsonrpc(server, _strip_transport_meta(message))
+    if (
+        isinstance(message, Mapping)
+        and message.get("method") == "tools/call"
+        and response is not None
+        and "error" not in response
+    ):
+        params = message.get("params")
+        if isinstance(params, Mapping) and params.get("name") == "planner_record_note":
+            args = params.get("arguments")
+            note = args.get("note") if isinstance(args, Mapping) else None
+            if isinstance(note, str) and note.strip():
+                get_attempt_live_broker(app).publish_event(
+                    access_ctx.attempt_id,
+                    "text_delta",
+                    {
+                        "type": "text_delta",
+                        "channel": "assistant",
+                        "text": note.strip(),
+                        "at": meta.received_at.isoformat(),
+                    },
+                )
+    return response
 
 
 def build_stage_mcp_routes(app: App) -> tuple[AsgiRoute, ...]:

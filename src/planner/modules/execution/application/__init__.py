@@ -14,6 +14,7 @@ from .dispatch import (
 from .governance import (
     answer_decision_request,
     carry_forward_task_result,
+    complete_run_if_terminal,
     consume_budget,
     open_decision_request,
     record_review_verdict,
@@ -39,6 +40,7 @@ __all__ = [
     "cancel_run",
     "carry_forward_task_result",
     "claim_assignment",
+    "complete_run_if_terminal",
     "consume_budget",
     "detect_stalls",
     "enforce_timeouts",

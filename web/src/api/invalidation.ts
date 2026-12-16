@@ -197,16 +197,29 @@ export function invalidateEvent(
     case "DraftOpened":
     case "DraftSaved":
     case "DraftRebased":
-    case "DraftAbandoned":
+    case "DraftAbandoned": {
       // The plan key also covers its open-drafts list. The project list contains draft counts.
       if (plan) invalidate(scoped.plan(plan), planList);
       if (!draft) break;
       invalidateDraftReads(draft);
-      // The publish dialog must require an explicit refresh and renewed confirmation.
+      const eventVersion = (name === "DraftSaved" || name === "DraftRebased")
+        && typeof payload.edit_version === "number"
+        ? payload.edit_version
+        : undefined;
+      // The publish dialog must require an explicit refresh and renewed confirmation,
+      // but a delayed SSE echo for a version at or below an already-open preview must not mark it stale.
       void queryClient.invalidateQueries({
-        queryKey: scoped.draft(draft), predicate: (query) => isPreview(query, draftRoot), refetchType: "none",
+        queryKey: scoped.draft(draft),
+        predicate: (query) => {
+          if (!isPreview(query, draftRoot)) return false;
+          if (eventVersion === undefined) return true;
+          const previewVersion = query.queryKey[draftRoot.length + 5];
+          return typeof previewVersion !== "number" || eventVersion > previewVersion;
+        },
+        refetchType: "none",
       });
       break;
+    }
     case "RunCreated":
     case "RunStarted":
     case "RunPaused":

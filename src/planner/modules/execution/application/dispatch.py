@@ -26,6 +26,7 @@ from planner.modules.execution.application.runs import (
     has_adhoc_plan_conflict,
 )
 from planner.modules.execution.domain.events import (
+    DecisionRequested,
     StageResultRecorded,
     StageStarted,
     TaskAdvanced,
@@ -69,6 +70,7 @@ from planner.modules.execution.ports import (
     RunRepository,
     RunTaskRepository,
 )
+from planner.modules.planning.public import get_revision_specification
 
 __all__ = [
     "advance_task",
@@ -82,11 +84,24 @@ __all__ = [
 
 _CHECK_UUID_NS: Final = UUID("4e86a93f-9d60-4f88-9f97-4f8b92e15b4c")
 
+
+def _manual_check_request_uuid(task_id: TaskId, decision: AdvanceDecision) -> UUID:
+    """Resolve the UUID identifier of a blocking manual check for DecisionRequested events."""
+    for ref in decision.cause_refs:
+        if ref.kind == "check":
+            try:
+                return UUID(ref.id)
+            except ValueError:
+                pass
+    return uuid5(_CHECK_UUID_NS, f"{task_id}:{decision.stage_id or 'manual'}")
+
+
 _ACTION_TO_STATUS: Mapping[str, TaskStatus] = {
     "run_stage": TaskStatus.EXECUTING,
     "accept": TaskStatus.ACCEPTED,
     "rework": TaskStatus.REWORK_REQUIRED,
     "new_attempt": TaskStatus.READY,
+    "wait_for": TaskStatus.AWAITING_DECISION,
     "escalate": TaskStatus.AWAITING_DECISION,
     "fail": TaskStatus.FAILED,
     "integrate": TaskStatus.INTEGRATING,
@@ -732,7 +747,7 @@ def _validate_explicit_outcome_kind(
             f"outcome_kind {explicit!r} is incompatible with timed_out stage state",
             details={"field": "outcome_kind", "state": state.value},
         )
-    if state is StageState.FAILED and explicit in {"success", "accepted", "verdict_green"}:
+    if state is StageState.FAILED and explicit in {"success", "accepted", "verdict_green", "manual_pending"}:
         raise ValidationFailed(
             ErrorCode.SCHEMA_INVALID,
             f"outcome_kind {explicit!r} cannot be used with failed stage state",
@@ -814,12 +829,105 @@ def _is_valid_output_stage_result(
     return False
 
 
+def _frozen_manual_check_keys(uow: UnitOfWork, task: RunTask) -> frozenset[str]:
+    """Return task-bound check keys defined as ``kind='manual'`` in the frozen revision specification."""
+    if task.revision_id is None or not task.checks:
+        return frozenset()
+    spec = get_revision_specification(uow, task.revision_id)
+    task_check_set = set(task.checks)
+    manual_keys: set[str] = set()
+    for chk in spec.checks:
+        if chk.kind.value != "manual":
+            continue
+        full_key = f"{chk.owner}:{chk.key}" if chk.owner else chk.key
+        if full_key in task_check_set:
+            manual_keys.add(full_key)
+        elif chk.owner == task.display_key and chk.key in task_check_set:
+            manual_keys.add(chk.key)
+    return frozenset(manual_keys)
+
+
+def _parse_stage_check_items(
+    uow: UnitOfWork,
+    *,
+    stage: AttemptStage,
+    task: RunTask,
+    state: StageState,
+    explicit_checks: Sequence[Any],
+    now: datetime,
+    ids: IdGenerator | None,
+) -> tuple[list[CheckExecution], dict[str, str], frozenset[str] | None]:
+    validated: list[CheckExecution] = []
+    by_key: dict[str, str] = {}
+    manual_keys: frozenset[str] | None = None
+    for idx, raw in enumerate(explicit_checks):
+        if not isinstance(raw, Mapping):
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, f"checks[{idx}] must be an object")
+        item = cast("Mapping[str, Any]", raw)
+        check_key = str(item.get("check_key", "")).strip()
+        outcome = str(item.get("outcome", "")).strip()
+        if not check_key or outcome not in {"passed", "failed", "error", "manual_pending"}:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                f"checks[{idx}] requires non-empty check_key and valid outcome",
+            )
+        status = str(item.get("status", "")).strip()
+        if state is not StageState.SUCCEEDED and (outcome == "manual_pending" or status == "manual_pending"):
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                f"check {check_key!r} cannot report 'manual_pending' on {state.value} stage state",
+                details={"field": "checks", "check_key": check_key, "state": state.value},
+            )
+        if manual_keys is None:
+            manual_keys = _frozen_manual_check_keys(uow, task)
+        if outcome == "manual_pending":
+            if check_key not in manual_keys:
+                raise ValidationFailed(
+                    ErrorCode.SCHEMA_INVALID,
+                    (
+                        f"check {check_key!r} is not a manual check defined for task "
+                        f"{task.display_key} in the frozen specification"
+                    ),
+                    details={"field": "checks", "check_key": check_key},
+                )
+            by_key[check_key] = "manual_pending"
+            continue
+        if check_key in manual_keys:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                (
+                    f"manual check {check_key!r} cannot be resolved by worker with outcome {outcome!r}; "
+                    "only 'manual_pending' is permitted"
+                ),
+                details={"field": "checks", "check_key": check_key, "outcome": outcome},
+            )
+        raw_spec_id = item.get("check_spec_id")
+        spec_id = None if raw_spec_id is None else EntityId(UUID(str(raw_spec_id)))
+        rec_id = ids.new_id() if ids is not None else uuid5(_CHECK_UUID_NS, f"{stage.id}:{idx}:{check_key}")
+        validated.append(
+            CheckExecution(
+                id=rec_id,
+                workspace_id=task.workspace_id,
+                run_id=task.run_id,
+                task_id=task.id,
+                revision_id=task.revision_id,
+                check_spec_id=spec_id,
+                check_key=check_key,
+                outcome=outcome,
+                recorded_at=now,
+            )
+        )
+        by_key[check_key] = outcome
+    return validated, by_key, manual_keys
+
+
 def _record_stage_checks(
     uow: UnitOfWork,
     *,
     stage: AttemptStage,
     task: RunTask,
     state: StageState,
+    resolved_outcome: str,
     result_payload: Mapping[str, Any] | None,
     now: datetime,
     ids: IdGenerator | None,
@@ -840,40 +948,49 @@ def _record_stage_checks(
 
     validated: list[CheckExecution] = []
     by_key: dict[str, str] = {}
+    manual_keys: frozenset[str] | None = None
     if explicit_checks is not None:
-        for idx, raw in enumerate(cast("Sequence[Any]", explicit_checks)):
-            if not isinstance(raw, Mapping):
-                raise ValidationFailed(ErrorCode.SCHEMA_INVALID, f"checks[{idx}] must be an object")
-            item = cast("Mapping[str, Any]", raw)
-            check_key = str(item.get("check_key", "")).strip()
-            outcome = str(item.get("outcome", "")).strip()
-            if not check_key or outcome not in {"passed", "failed", "error"}:
-                raise ValidationFailed(
-                    ErrorCode.SCHEMA_INVALID,
-                    f"checks[{idx}] requires non-empty check_key and valid outcome",
-                )
-            raw_spec_id = item.get("check_spec_id")
-            spec_id = None if raw_spec_id is None else EntityId(UUID(str(raw_spec_id)))
-            rec_id = (
-                ids.new_id() if ids is not None else uuid5(_CHECK_UUID_NS, f"{stage.id}:{idx}:{check_key}")
+        validated, by_key, manual_keys = _parse_stage_check_items(
+            uow,
+            stage=stage,
+            task=task,
+            state=state,
+            explicit_checks=cast("Sequence[Any]", explicit_checks),
+            now=now,
+            ids=ids,
+        )
+
+    if resolved_outcome == "manual_pending":
+        if state is not StageState.SUCCEEDED:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                f"outcome_kind 'manual_pending' cannot be used with {state.value} stage state",
+                details={"field": "outcome_kind", "state": state.value},
             )
-            validated.append(
-                CheckExecution(
-                    id=rec_id,
-                    workspace_id=task.workspace_id,
-                    run_id=task.run_id,
-                    task_id=task.id,
-                    revision_id=task.revision_id,
-                    check_spec_id=spec_id,
-                    check_key=check_key,
-                    outcome=outcome,
-                    recorded_at=now,
-                )
+        if manual_keys is None:
+            manual_keys = _frozen_manual_check_keys(uow, task)
+        if not any(ck in manual_keys and outcome == "manual_pending" for ck, outcome in by_key.items()):
+            raise PreconditionFailed(
+                ErrorCode.NOT_ACCEPTABLE,
+                (
+                    "run_checks cannot report manual_pending without a pending manual check "
+                    "from the frozen specification"
+                ),
+                details={"task_key": task.display_key},
             )
-            by_key[check_key] = outcome
 
     if state is StageState.SUCCEEDED and task.checks:
-        missing_or_failed = [req_key for req_key in task.checks if by_key.get(req_key) != "passed"]
+        missing_or_failed = [
+            req_key
+            for req_key in task.checks
+            if by_key.get(req_key) != "passed"
+            and not (
+                resolved_outcome == "manual_pending"
+                and by_key.get(req_key) == "manual_pending"
+                and manual_keys is not None
+                and req_key in manual_keys
+            )
+        ]
         if missing_or_failed:
             raise PreconditionFailed(
                 ErrorCode.NOT_ACCEPTABLE,
@@ -1052,6 +1169,7 @@ def record_stage_result(  # noqa: PLR0913 - explicit stage result submission fie
         stage=current_stage,
         task=task,
         state=state,
+        resolved_outcome=resolved_outcome,
         result_payload=result_payload,
         now=now,
         ids=ids,
@@ -1119,6 +1237,53 @@ def record_stage_result(  # noqa: PLR0913 - explicit stage result submission fie
     return finished_stage
 
 
+def _append_pending_manual_checks_wire(
+    uow: UnitOfWork,
+    *,
+    task: RunTask,
+    stages: Sequence[AttemptStage],
+    checks_wire: list[dict[str, Any]],
+    recorded_keys: set[str],
+) -> None:
+    manual_keys: frozenset[str] | None = None
+    for st in stages:
+        if st.stage_type != "run_checks" or st.outcome_kind != "manual_pending" or st.result_payload is None:
+            continue
+        raw_checks = st.result_payload.get("checks")
+        if not isinstance(raw_checks, Sequence) or isinstance(raw_checks, (str, bytes)):
+            continue
+        if manual_keys is None:
+            manual_keys = _frozen_manual_check_keys(uow, task)
+        for raw_item in cast("Sequence[object]", raw_checks):
+            if not isinstance(raw_item, Mapping):
+                continue
+            item = cast("Mapping[str, Any]", raw_item)
+            chk_key = str(item.get("check_key", "")).strip()
+            if (
+                chk_key
+                and chk_key in manual_keys
+                and item.get("outcome") == "manual_pending"
+                and chk_key not in recorded_keys
+            ):
+                raw_exec_id = item.get("check_execution_id")
+                exec_uuid = (
+                    str(raw_exec_id)
+                    if raw_exec_id is not None
+                    else str(uuid5(_CHECK_UUID_NS, f"{task.id}:{chk_key}"))
+                )
+                checks_wire.append(
+                    {
+                        "id": exec_uuid,
+                        "check_key": chk_key,
+                        "kind": "manual",
+                        "required": chk_key in task.checks,
+                        "state": "manual_pending",
+                        "error_code": None,
+                    }
+                )
+                recorded_keys.add(chk_key)
+
+
 def _build_orch_task_state(
     uow: UnitOfWork,
     *,
@@ -1135,6 +1300,9 @@ def _build_orch_task_state(
             details={"forbidden_keys": cast("list[JsonValue]", forbidden_overrides)},
         )
 
+    open_reqs = [
+        req for req in uow.repo(InboxRepository).list_open_for_run(task.run_id) if req.task_id == task.id
+    ]
     attempt_repo = uow.repo(AttemptRepository)
     attempt: Attempt | None = None
     attempt_wire: dict[str, Any] | None = None
@@ -1153,6 +1321,8 @@ def _build_orch_task_state(
                 thawed = thaw_json(stage.result_payload)
                 if isinstance(thawed, dict):
                     outcome_map = cast("dict[str, Any]", thawed)
+            if outcome_map.get("awaiting_answer") is True and not open_reqs and attempt.output_digest is None:
+                continue
             history_wire.append(
                 {
                     "record": {
@@ -1174,6 +1344,7 @@ def _build_orch_task_state(
             )
 
     check_records = uow.repo(CheckExecutionRepository).list_for_task(task.id)
+    latest_checks: dict[str, CheckExecution] = {chk.check_key: chk for chk in check_records}
     checks_wire = [
         {
             "id": str(chk.id),
@@ -1183,8 +1354,17 @@ def _build_orch_task_state(
             "state": chk.outcome,
             "error_code": None if chk.outcome == "passed" else "CHECK_FAILED",
         }
-        for chk in check_records
+        for chk in latest_checks.values()
     ]
+    recorded_keys = set(latest_checks)
+    if attempt is not None:
+        _append_pending_manual_checks_wire(
+            uow,
+            task=task,
+            stages=stages,
+            checks_wire=checks_wire,
+            recorded_keys=recorded_keys,
+        )
 
     review_records = uow.repo(ReviewRepository).list_for_task(task.id)
     attempt_reviews = (
@@ -1230,9 +1410,6 @@ def _build_orch_task_state(
             "outside_write_scope": [],
         }
 
-    open_reqs = [
-        req for req in uow.repo(InboxRepository).list_open_for_run(task.run_id) if req.task_id == task.id
-    ]
     open_requests_wire: list[dict[str, Any]] = [
         {
             "id": str(req.id),
@@ -1368,6 +1545,12 @@ def advance_task(
     active_assign = assign_repo.active_for_task(task_id)
     if decision.action == "run_stage":
         next_status = TaskStatus.EXECUTING if active_assign is not None else TaskStatus.READY
+    elif decision.action == "wait_for":
+        next_status = (
+            TaskStatus.MANUAL_PENDING
+            if decision.blocking_code == "WAITING_MANUAL_CHECK"
+            else TaskStatus.AWAITING_DECISION
+        )
     else:
         next_status = _ACTION_TO_STATUS.get(decision.action, task.status)
 
@@ -1429,4 +1612,13 @@ def advance_task(
             advance_rule=decision.advance_rule,
         )
     )
+    if next_status is TaskStatus.MANUAL_PENDING and task.status is not TaskStatus.MANUAL_PENDING:
+        uow.record(
+            DecisionRequested(
+                run_id=run_id,
+                workspace_id=run.workspace_id,
+                task_id=task_id,
+                request_id=_manual_check_request_uuid(task_id, decision),
+            )
+        )
     return decision, record, updated_task

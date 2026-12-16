@@ -8,7 +8,7 @@ from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from typing import Any, cast
 
-from planner.application_bus.client import EmbeddedClient
+from planner.application_bus.client import EmbeddedClient, QueryMeta
 from planner.bootstrap.composition import App
 from planner.bootstrap.lifecycle import parse_bind
 from planner.kernel.error_codes import ErrorCode
@@ -41,8 +41,10 @@ from .request_context import RequestContext, request_meta
 from .routes import (
     BLOB_BODY_POLICIES,
     CORE_ROUTES,
+    WEB_BODY_POLICIES,
     build_blob_routes,
     build_project_hook_routes,
+    build_web_routes,
     build_worker_routes,
 )
 from .routing import HostMetadataFactory, Route, RouteTable, build_route_table
@@ -88,6 +90,16 @@ async def call_bus_with_meta(
 ) -> tuple[object, bool]:
     client = _request_client(request, host_metadata)
     return await run_in_threadpool(client.dispatch_with_meta, dto)
+
+
+async def call_bus_query(
+    request: Request,
+    dto: object,
+    *,
+    host_metadata: HostMetadataFactory | None = None,
+) -> tuple[object, QueryMeta]:
+    client = _request_client(request, host_metadata)
+    return await run_in_threadpool(client.ask_with_meta, dto)
 
 
 def _decode_json_body(raw: bytes, *, allow_empty: bool) -> Mapping[str, Any]:
@@ -148,7 +160,9 @@ def _make_route_handler(route: Route, schemas: SchemaRegistry) -> Callable[[Requ
             if replayed:
                 headers["Idempotency-Replayed"] = "true"
         else:
-            result = await call_bus(request, dto, command=False, host_metadata=route.host_metadata)
+            result, qmeta = await call_bus_query(request, dto, host_metadata=route.host_metadata)
+            if qmeta.events_cursor is not None:
+                headers["Planner-Events-Cursor"] = str(qmeta.events_cursor)
         payload = cast("Mapping[str, Any]", cast("Any", result).to_json())
         etag = _etag_value(payload, route.etag_from)
         if etag is not None:
@@ -249,7 +263,7 @@ def create_app(  # noqa: PLR0913 -- explicit composition root inputs
         )
         for r in table.describe()
     )
-    all_policies = (*body_policies, *BLOB_BODY_POLICIES, *table_policies)
+    all_policies = (*body_policies, *BLOB_BODY_POLICIES, *WEB_BODY_POLICIES, *table_policies)
 
     mounted: list[AsgiRoute] = [
         AsgiRoute("/health/live", health.live, methods=("GET",), name="health_live"),
@@ -266,6 +280,7 @@ def create_app(  # noqa: PLR0913 -- explicit composition root inputs
         *build_stage_mcp_routes(app),
         *build_worker_routes(app),
         *build_project_hook_routes(app),
+        *build_web_routes(app),
         *table_routes,
         *routes,
     ]
@@ -300,6 +315,7 @@ def create_app(  # noqa: PLR0913 -- explicit composition root inputs
     asgi_app.state.health = health
     asgi_app.state.events = events
     asgi_app.state.settings = values
+    asgi_app.state.web_auth = effective_web_auth
     return asgi_app
 
 

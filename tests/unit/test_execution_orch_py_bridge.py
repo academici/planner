@@ -246,6 +246,7 @@ class _MemoryPlanningState:
     def __init__(self) -> None:
         self.plans: dict[PlanId, Plan] = {}
         self.revisions: dict[RevisionId, RevisionMeta] = {}
+        self.documents: dict[RevisionId, Any] = {}
         self.members_by_id: dict[tuple[RevisionId, EntityId], MemberRef] = {}
         self.members_by_key: dict[tuple[RevisionId, str], MemberRef] = {}
 
@@ -287,9 +288,21 @@ class _TestRevisionRepository:
             )
         return found
 
-    def register_revision(self, meta: RevisionMeta, members: tuple[MemberRef, ...]) -> None:
+    def get_document(self, revision_id: RevisionId) -> Any:
+        found = self._tables.documents.get(revision_id)
+        if found is None:
+            raise NotFound(
+                ErrorCode.NOT_FOUND, "revision document not found", details={"revision_id": str(revision_id)}
+            )
+        return found
+
+    def register_revision(
+        self, meta: RevisionMeta, members: tuple[MemberRef, ...], *, document: Any = None
+    ) -> None:
         self._state.core.require_writable()
         self._tables.revisions[meta.id] = meta
+        if document is not None:
+            self._tables.documents[meta.id] = document
         for member in members:
             self._tables.members_by_id[(meta.id, member.entity_id)] = member
             self._tables.members_by_key[(meta.id, member.display_key)] = member
@@ -354,7 +367,9 @@ def _seed_plan_revision(
                     position=len(members),
                 )
             )
-    rev_repo.register_revision(meta, tuple(members))
+    from planner.modules.planning.domain.specification import to_document
+
+    rev_repo.register_revision(meta, tuple(members), document=to_document(spec))
 
 
 class _TestBackend:

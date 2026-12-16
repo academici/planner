@@ -37,7 +37,9 @@ from planner.modules.execution.domain.governance import (
     verify_review_tree_freshness,
 )
 from planner.modules.execution.domain.models import (
+    TERMINAL_TASK_STATUSES,
     CheckExecution,
+    Run,
     RunKind,
     RunStatus,
     RunTask,
@@ -60,6 +62,7 @@ from planner.modules.execution.ports import (
 __all__ = [
     "answer_decision_request",
     "carry_forward_task_result",
+    "complete_run_if_terminal",
     "consume_budget",
     "open_decision_request",
     "record_review_verdict",
@@ -550,8 +553,8 @@ def open_decision_request(
     criterion_id: str | None = None,
 ) -> DecisionRequest:
     """Create an open inbox decision request and move the owning task to ``AWAITING_DECISION``."""
-    if not prompt.strip() or not options:
-        raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "decision request requires prompt and options")
+    if not prompt.strip():
+        raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "decision request requires a non-empty prompt")
     normalized_criterion: str | None = None
     if criterion_id is not None:
         normalized_criterion = criterion_id.strip()
@@ -621,10 +624,16 @@ def answer_decision_request(
             ErrorCode.INVALID_TRANSITION,
             f"decision request {request_id} is already {req.status.value}",
         )
-    if chosen_option not in req.options:
+    if req.options and chosen_option not in req.options:
         raise ValidationFailed(
             ErrorCode.SCHEMA_INVALID,
             f"chosen_option {chosen_option!r} is not among {list(req.options)}",
+            details={"field": "chosen_option"},
+        )
+    if not chosen_option.strip():
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            "chosen_option must be non-empty",
             details={"field": "chosen_option"},
         )
     task_repo = uow.repo(RunTaskRepository)
@@ -668,3 +677,43 @@ def answer_decision_request(
         )
     )
     return updated_req, answer
+
+
+def complete_run_if_terminal(
+    uow: UnitOfWork,
+    *,
+    run_id: RunId,
+    actor_id: PrincipalId,
+    ids: IdGenerator,
+    now: datetime,
+) -> Run:
+    """Finalize ``RunStatus`` when all tasks in an active planned run reach a terminal status."""
+    run_repo = uow.repo(RunRepository)
+    run = run_repo.get(run_id)
+    if run.kind is not RunKind.PLAN or run.status in {
+        RunStatus.COMPLETED,
+        RunStatus.FAILED,
+        RunStatus.CANCELLED,
+    }:
+        return run
+    tasks = uow.repo(RunTaskRepository).list_for_run(run_id)
+    if not tasks or any(t.status not in TERMINAL_TASK_STATUSES for t in tasks):
+        return run
+    if any(t.status in {TaskStatus.FAILED, TaskStatus.CANCELLED} for t in tasks):
+        updated = replace(run, status=RunStatus.FAILED, updated_at=now, row_version=run.row_version + 1)
+        run_repo.save(updated, expected_version=run.row_version)
+        return updated
+    evaluation, _record = run_plan_acceptance(
+        uow,
+        run_id=run_id,
+        decided_by=actor_id,
+        ids=ids,
+        now=now,
+    )
+    if not evaluation.accepted:
+        raise PreconditionFailed(
+            ErrorCode.NOT_ACCEPTABLE,
+            "plan acceptance criteria not met",
+            details={"reasons": list(evaluation.reasons)},
+        )
+    return run_repo.get(run_id)

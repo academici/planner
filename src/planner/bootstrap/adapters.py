@@ -321,7 +321,7 @@ class _MemoryRevisionRepository(_PlanningTables):
 
     def add(self, record: RevisionRecord) -> None:
         tables = self._writable()
-        tables.revisions[record.meta.id] = deepcopy(record)
+        tables.revisions[record.meta.id] = replace(record, document=deepcopy(record.document))
         idents = tables.identities.setdefault(record.meta.plan_id, {})
         for entity_id, entity_kind in record.new_identities:
             idents[entity_id] = entity_kind

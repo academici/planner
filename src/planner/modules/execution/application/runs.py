@@ -536,6 +536,7 @@ def start_planned_run(  # noqa: PLR0913 - explicit planned run inputs
     workflow_definition: Mapping[str, Any] | None = None,
     max_units: int = 2,
     deadline_at: datetime | None = None,
+    run_id: RunId | None = None,
 ) -> tuple[Run, ExecutionBundle, tuple[RunTask, ...]]:
     """Start a planned run strictly from a compiled ``ExecutionSpec(mode='plan_compiled')``."""
     validate_execution_spec(spec)
@@ -550,9 +551,9 @@ def start_planned_run(  # noqa: PLR0913 - explicit planned run inputs
             "compiled ExecutionSpec origin.ref_id does not match revision_id",
             details={"origin_ref_id": spec.origin.ref_id, "revision_id": str(revision_id)},
         )
-    run_id = RunId(ids.new_id())
+    resolved_run_id = run_id if run_id is not None else RunId(ids.new_id())
     run = Run(
-        id=run_id,
+        id=resolved_run_id,
         workspace_id=workspace_id,
         project_id=project_id,
         scope_id=scope_id,
@@ -593,7 +594,7 @@ def start_planned_run(  # noqa: PLR0913 - explicit planned run inputs
         )
     )
     bundle = ExecutionBundle.from_spec(
-        run_id=run_id,
+        run_id=resolved_run_id,
         spec=spec,
         workflow_definition=wf,
         config_snapshot=config_snapshot,
