@@ -202,13 +202,37 @@ def _ensure_real_orch_native() -> Path:
     return site
 
 
+def _is_clean_orch_manylinux_wheel(wheel_path: Path) -> bool:
+    if "manylinux_" not in wheel_path.name or "x86_64" not in wheel_path.name:
+        return False
+    with zipfile.ZipFile(wheel_path, "r") as zf:
+        return not any(vrb._is_bytecode_member(name) for name in zf.namelist())
+
+
+def _is_clean_orch_site(site_dir: Path) -> bool:
+    dist_infos = sorted(site_dir.glob("academici_orch-*.dist-info"))
+    if len(dist_infos) != 1:
+        return False
+    dist_info = dist_infos[0]
+    wheel_meta_path = dist_info / "WHEEL"
+    record_path = dist_info / "RECORD"
+    if not (wheel_meta_path.is_file() and record_path.is_file()):
+        return False
+    wheel_msg = EmailParser().parsestr(wheel_meta_path.read_text(encoding="utf-8"))
+    tags = [str(item).strip() for item in wheel_msg.get_all("Tag", []) if str(item).strip()]
+    if len(tags) != 1 or "manylinux_" not in tags[0] or "x86_64" not in tags[0]:
+        return False
+    record_rows = list(csv.reader(record_path.read_text(encoding="utf-8").splitlines()))
+    return bool(record_rows) and not any(row and vrb._is_bytecode_member(row[0]) for row in record_rows)
+
+
 def _stage_real_orch_abi3_wheel(out_dir: Path, site_dir: Path) -> Path:
     """Stage the original maturin-built ``academici-orch`` cp312-abi3 wheel with intact metadata & RECORD.
 
-    Uses ``ORCH_WHEEL_PATH`` or an existing ``academici_orch-*.whl`` when present; otherwise reconstructs
-    strictly from the maturin-built unpacked wheel archive in uv's cache, verifying every file digest
-    recorded in its original ``RECORD`` and preserving original ``METADATA``, ``WHEEL`` tags, and SBOMs
-    verbatim without rewriting platform tags or licenses.
+    Uses ``ORCH_WHEEL_PATH`` or an existing clean ``academici_orch-*.whl`` when present; otherwise
+    reconstructs strictly from a clean maturin-built unpacked wheel archive in uv's cache, verifying
+    every file digest recorded in its original ``RECORD`` and preserving original ``METADATA``,
+    ``WHEEL`` tags, and SBOMs verbatim without rewriting platform tags or licenses.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     if explicit := os.environ.get("ORCH_WHEEL_PATH"):
@@ -221,14 +245,28 @@ def _stage_real_orch_abi3_wheel(out_dir: Path, site_dir: Path) -> Path:
     orch_repo = _discover_sibling_repo("orch", "PLANNER_ORCH_REPO")
     for pattern in (orch_repo / "target" / "wheels", orch_repo / "dist"):
         if pattern.is_dir():
-            existing = sorted(pattern.glob("academici_orch-*.whl"))
+            existing = [
+                whl
+                for whl in sorted(pattern.glob("academici_orch-*.whl"))
+                if _is_clean_orch_manylinux_wheel(whl)
+            ]
             if existing:
                 dest = out_dir / existing[-1].name
                 shutil.copy2(existing[-1], dest)
                 return dest
 
-    dist_infos = sorted(site_dir.glob("academici_orch-*.dist-info"))
-    assert len(dist_infos) == 1, f"expected 1 academici_orch dist-info in {site_dir}, got {dist_infos}"
+    candidate_sites: list[Path] = [site_dir]
+    cache = _uv_cache_dir()
+    if cache is not None:
+        archive_root = cache / "archive-v0"
+        if archive_root.is_dir():
+            for dist_info in sorted(archive_root.glob("*/academici_orch-*.dist-info"), reverse=True):
+                if dist_info.parent not in candidate_sites:
+                    candidate_sites.append(dist_info.parent)
+    chosen_site = next((cand for cand in candidate_sites if _is_clean_orch_site(cand)), site_dir)
+
+    dist_infos = sorted(chosen_site.glob("academici_orch-*.dist-info"))
+    assert len(dist_infos) == 1, f"expected 1 academici_orch dist-info in {chosen_site}, got {dist_infos}"
     dist_info = dist_infos[0]
     metadata_path = dist_info / "METADATA"
     wheel_meta_path = dist_info / "WHEEL"
@@ -255,7 +293,7 @@ def _stage_real_orch_abi3_wheel(out_dir: Path, site_dir: Path) -> Path:
             rel_path = row[0]
             expected_hash = row[1] if len(row) > 1 else ""
             expected_size = row[2] if len(row) > 2 else ""
-            src_file = site_dir / rel_path
+            src_file = chosen_site / rel_path
             assert src_file.is_file(), f"RECORD member missing: {src_file}"
             raw_bytes = src_file.read_bytes()
             if expected_hash:
@@ -1402,6 +1440,193 @@ def test_negative_tampered_sha256_pypi_confusion_and_incompatible_worker_protoco
             path_env="",
             python_path=[],
             bundle=OrchArtifactBundle(version="0.1.0", cli_binary=good_bin, wheel_source=bad_whl),
+        )
+
+
+def test_wheel_bytecode_rejection_and_installed_member_integrity(tmp_path: Path) -> None:
+    """Reject wheels shipping .pyc/__pycache__ and detect mismatched or missing shipped members."""
+    # 1. Wheel shipping a .pyc inside __pycache__ must be rejected cleanly by release verifier & CLI.
+    dirty_dir = tmp_path / "dirty-pyc-wheel"
+    dirty_whl = _write_synthetic_wheel(
+        dirty_dir,
+        filename="academici_skills-0.1.0-py3-none-any.whl",
+        meta_name="academici-skills",
+        license_expr="MIT",
+        pkg_name="skills",
+    )
+    with zipfile.ZipFile(dirty_whl, "a") as zf:
+        zf.writestr("skills/__pycache__/__init__.cpython-312.pyc", b"\x00\x00\x00\x00fake-pyc")
+    (dirty_dir / "SHA256SUMS").write_text(vrb.generate_sha256sums(dirty_dir), encoding="utf-8")
+
+    with pytest.raises(vrb.ArtifactMetadataError, match="bytecode/cache"):
+        vrb.verify_release_directory(dirty_dir)
+    with pytest.raises(vrb.ArtifactMetadataError, match="bytecode/cache"):
+        vrb.verify_offline_wheel_install(
+            dirty_dir,
+            distributions=("academici-skills==0.1.0",),
+            target_venv=tmp_path / "venv-dirty-pyc",
+            no_deps=True,
+        )
+    cli_dirty = subprocess.run(
+        [
+            sys.executable,
+            str(_REPO_ROOT / "scripts" / "verify_release_bundle.py"),
+            "--release-dir",
+            str(dirty_dir),
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_dirty.returncode == 1
+    assert json.loads(cli_dirty.stdout)["code"] == "ARTIFACT_METADATA_INVALID"
+
+    # 2. Wheel shipping a top-level .pyc outside __pycache__ is also rejected cleanly.
+    loose_pyc_dir = tmp_path / "loose-pyc-wheel"
+    loose_whl = _write_synthetic_wheel(
+        loose_pyc_dir,
+        filename="academici_skills-0.1.0-py3-none-any.whl",
+        meta_name="academici-skills",
+        license_expr="MIT",
+        pkg_name="skills",
+    )
+    with zipfile.ZipFile(loose_whl, "a") as zf:
+        zf.writestr("skills/stale.pyc", b"stale-bytecode")
+    (loose_pyc_dir / "SHA256SUMS").write_text(vrb.generate_sha256sums(loose_pyc_dir), encoding="utf-8")
+    with pytest.raises(vrb.ArtifactMetadataError, match="bytecode/cache"):
+        vrb.verify_release_directory(loose_pyc_dir)
+
+    # 3. Clean wheel passes even when installer/runtime generates __pycache__/*.pyc on disk (not in RECORD),
+    #    while mismatched or missing shipped members in the installed venv fail cleanly.
+    clean_dir = tmp_path / "clean-wheel-release"
+    clean_whl = _write_synthetic_wheel(
+        clean_dir,
+        filename="academici_skills-0.1.0-py3-none-any.whl",
+        meta_name="academici-skills",
+        license_expr="MIT",
+        pkg_name="skills",
+    )
+    (clean_dir / "SHA256SUMS").write_text(vrb.generate_sha256sums(clean_dir), encoding="utf-8")
+    venv_dir = tmp_path / "venv-clean-integrity"
+    ok_report = vrb.verify_offline_wheel_install(
+        clean_dir,
+        distributions=("academici-skills==0.1.0",),
+        target_venv=venv_dir,
+        expected_imports=("skills",),
+        no_deps=True,
+    )
+    assert ok_report.verified_imports == ("skills",)
+
+    venv_py = venv_dir / "bin" / "python"
+    wheel_info = vrb.inspect_wheel_metadata(clean_whl)
+    staged = {(wheel_info.distribution, wheel_info.version): (wheel_info, clean_whl)}
+    probe_env = {"HOME": str(tmp_path), "PATH": vrb.build_rustless_path()}
+
+    # Locate installed skills/__init__.py inside the venv and ensure installer/import bytecode exists on disk.
+    installed_init = next(venv_dir.glob("lib/python*/site-packages/skills/__init__.py"))
+    generated_pyc_dir = installed_init.parent / "__pycache__"
+    generated_pyc_dir.mkdir(exist_ok=True)
+    generated_pyc = generated_pyc_dir / "__init__.cpython-312.pyc"
+    generated_pyc.write_bytes(b"installer-generated-pyc")
+    record_file = next(venv_dir.glob("lib/python*/site-packages/academici_skills-0.1.0.dist-info/RECORD"))
+    record_file.write_text(
+        record_file.read_text(encoding="utf-8").rstrip("\n")
+        + "\nskills/__pycache__/__init__.cpython-312.pyc,,\n",
+        encoding="utf-8",
+    )
+    # Installer-generated .pyc not present in the wheel's RECORD is excluded -> verification still passes.
+    vrb._verify_installed_internal_distributions(
+        venv_py,
+        staged_wheels=staged,
+        cwd=str(tmp_path),
+        env=probe_env,
+    )
+
+    # Mismatched shipped member -> fails cleanly with Sha256VerificationError.
+    original_init_bytes = installed_init.read_bytes()
+    installed_init.write_text('__version__ = "tampered"\n', encoding="utf-8")
+    with pytest.raises(vrb.Sha256VerificationError, match=r"skills/__init__\.py"):
+        vrb._verify_installed_internal_distributions(
+            venv_py,
+            staged_wheels=staged,
+            cwd=str(tmp_path),
+            env=probe_env,
+        )
+
+    # Missing shipped member -> fails cleanly with Sha256VerificationError.
+    installed_init.unlink()
+    with pytest.raises(vrb.Sha256VerificationError, match=r"skills/__init__\.py"):
+        vrb._verify_installed_internal_distributions(
+            venv_py,
+            staged_wheels=staged,
+            cwd=str(tmp_path),
+            env=probe_env,
+        )
+
+    # Restore original file, then pass a wheel with .pyc directly to _verify_installed_internal_distributions
+    # to prove defense-in-depth rejects wheel-supplied .pyc even without inspect_wheel_metadata.
+    installed_init.write_bytes(original_init_bytes)
+    dirty_staged = {(wheel_info.distribution, wheel_info.version): (wheel_info, dirty_whl)}
+    with pytest.raises(vrb.ArtifactMetadataError, match="bytecode/cache"):
+        vrb._verify_installed_internal_distributions(
+            venv_py,
+            staged_wheels=dirty_staged,
+            cwd=str(tmp_path),
+            env=probe_env,
+        )
+
+
+def test_wheel_payload_file_named_record_integrity(tmp_path: Path) -> None:
+    """M3: Exempt only ``<dist_info_dir>/RECORD``; verify package payload files named ``RECORD``."""
+    release_dir = tmp_path / "payload-record-release"
+    whl_path = _write_synthetic_wheel(
+        release_dir,
+        filename="academici_skills-0.1.0-py3-none-any.whl",
+        meta_name="academici-skills",
+        license_expr="MIT",
+        pkg_name="skills",
+    )
+    with zipfile.ZipFile(whl_path, "a") as zf:
+        zf.writestr("skills/RECORD", "canonical-payload-record-v1\n")
+    (release_dir / "SHA256SUMS").write_text(vrb.generate_sha256sums(release_dir), encoding="utf-8")
+
+    venv_dir = tmp_path / "venv-payload-record"
+    report = vrb.verify_offline_wheel_install(
+        release_dir,
+        distributions=("academici-skills==0.1.0",),
+        target_venv=venv_dir,
+        expected_imports=("skills",),
+        no_deps=True,
+    )
+    assert report.verified_imports == ("skills",)
+
+    installed_payload_record = next(venv_dir.glob("lib/python*/site-packages/skills/RECORD"))
+    assert installed_payload_record.read_text(encoding="utf-8") == "canonical-payload-record-v1\n"
+
+    venv_py = venv_dir / "bin" / "python"
+    wheel_info = vrb.inspect_wheel_metadata(whl_path)
+    staged = {(wheel_info.distribution, wheel_info.version): (wheel_info, whl_path)}
+    probe_env = {"HOME": str(tmp_path), "PATH": vrb.build_rustless_path()}
+
+    # Altered package payload file named 'RECORD' must fail with Sha256VerificationError.
+    installed_payload_record.write_text("tampered-payload-record\n", encoding="utf-8")
+    with pytest.raises(vrb.Sha256VerificationError, match=r"skills/RECORD"):
+        vrb._verify_installed_internal_distributions(
+            venv_py,
+            staged_wheels=staged,
+            cwd=str(tmp_path),
+            env=probe_env,
+        )
+
+    # Missing package payload file named 'RECORD' must also fail with Sha256VerificationError.
+    installed_payload_record.unlink()
+    with pytest.raises(vrb.Sha256VerificationError, match=r"skills/RECORD"):
+        vrb._verify_installed_internal_distributions(
+            venv_py,
+            staged_wheels=staged,
+            cwd=str(tmp_path),
+            env=probe_env,
         )
 
 

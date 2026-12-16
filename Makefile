@@ -14,10 +14,10 @@ WEB_TEST_WORKERS ?= 2
 export PLANNER_DATABASE_URL      ?= postgresql://planner:planner_dev@127.0.0.1:54329/planner_dev
 export PLANNER_TEST_DATABASE_URL ?= postgresql://planner:planner_dev@127.0.0.1:54329/planner_test
 
-.PHONY: help sync fmt fmt-check lint typecheck test gen gen-check schema-check check web-check web-dev web-build db-up db-down db-reset db-psql
+.PHONY: help sync fmt fmt-check lint typecheck test test-pg gen gen-check schema-check check web-check web-dev web-build e2e-web db-up db-down db-reset db-psql
 
 help:  ## list currently defined targets
-	@awk -F':.*## ' '/^[a-z-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk -F':.*## ' '/^[a-z0-9-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 sync:  ## install the locked environment
 	$(UV) sync --frozen
@@ -47,6 +47,12 @@ schema-check:  ## validate schemas, OpenAPI 3.1, error catalog, and codegen fres
 test:  ## run unit and integration tests
 	$(PYTEST) -q
 
+test-pg:  ## verify PostgreSQL 16 migrations/schema drift and run PG tests with PLANNER_REQUIRE_PG=1
+	@test -n "$${PLANNER_TEST_DATABASE_URL:-}" && test -n "$${PLANNER_TEST_DATABASE_URL//[[:space:]]/}" || { echo "ERROR: PLANNER_TEST_DATABASE_URL must be non-empty" >&2; exit 1; }
+	@test "$${PLANNER_TEST_DATABASE_URL}" != "$${PLANNER_DATABASE_URL:-}" || { echo "ERROR: PLANNER_TEST_DATABASE_URL must not equal PLANNER_DATABASE_URL" >&2; exit 1; }
+	$(PY) tools/verify_pg_migrations.py
+	PLANNER_REQUIRE_PG=1 $(PYTEST) -q -n 0 -m pg
+
 check: fmt-check lint typecheck schema-check test  ## run formatting, lint, typecheck, schema-check, and tests
 
 web-check:  ## install, check, and build the web app and verify bundle budgets
@@ -57,6 +63,9 @@ web-dev:  ## run the web development server
 
 web-build:  ## install locked dependencies and build web/dist
 	cd web && npm ci --no-audit --no-fund && npm run build
+
+e2e-web:  ## run Playwright web E2E tests
+	cd web && npx playwright test
 
 db-up:  ## start dev PostgreSQL and wait for its healthcheck
 	$(COMPOSE) up -d --wait

@@ -3,7 +3,7 @@
 # pyright: reportPrivateUsage=false, reportMissingTypeArgument=false
 # pyright: reportInvalidTypeForm=false, reportAttributeAccessIssue=false
 # pyright: reportUnknownVariableType=false, reportUnknownArgumentType=false
-# pyright: reportUnknownParameterType=false, reportUnknownMemberType=false, reportOperatorIssue=false
+# pyright: reportUnknownParameterType=false, reportUnknownMemberType=false, reportOperatorIssue=false, reportUnusedImport=false
 from __future__ import annotations
 
 from collections.abc import Mapping

@@ -145,8 +145,10 @@ def dialect_free(schema: Mapping[str, Any], registry: Any) -> tuple[_Document, A
     retrieved)."""
     if _REF is None or isinstance(registry, Mapping):
         docs: dict[str, Any] = {}
-        for uri in registry:
-            contents = registry[uri].contents if hasattr(registry[uri], "contents") else registry[uri]
+        reg_items = cast("Mapping[Any, Any]", registry) if isinstance(registry, Mapping) else registry
+        for uri in reg_items:
+            entry: Any = reg_items[uri]
+            contents: Any = entry.contents if hasattr(entry, "contents") else entry
             if isinstance(contents, dict):
                 contents = without_dialect(cast("_Document", contents))
             docs[str(uri)] = contents
@@ -205,7 +207,7 @@ _Validator: Any = (
     if _JS is not None
     else None
 )
-_SPECIFICATIONS: Any = cast("Any", vars(_JS[2])["SPECIFICATIONS"]) if _JS is not None else None
+_SPECIFICATIONS: Any = vars(_JS[2])["SPECIFICATIONS"] if _JS is not None else None
 _combined_last: tuple[Any, Any] | None = None
 
 
@@ -376,20 +378,21 @@ def _issue(error: Any, message: str) -> SchemaIssue:
 def _own_issues(error: Any, redact: _Redact) -> Iterator[SchemaIssue]:
     """The issues of one error: one per rejected property for ``additionalProperties``, else one."""
     code = cast("str | None", error.validator)
+    err_instance: object = error.instance
     if code == "additionalProperties" and isinstance(error.instance, dict):
         names = _unexpected_properties(error)
         if names:
             for name in names:
                 yield _issue(error, name)
             return
-    yield _issue(error, _shorten_instance(redact(error.message), cast("object", error.instance), redact))
+    yield _issue(error, _shorten_instance(redact(error.message), err_instance, redact))
 
 
 def _issues_of(error: Any, redact: _Redact) -> Iterator[SchemaIssue]:
     """The error itself; for ``oneOf``/``anyOf`` additionally the branch error ``best_match`` selects."""
     yield from _own_issues(error, redact)
     if cast("str | None", error.validator) in _BRANCHING and error.context and _JS is not None:
-        branch = cast("Any", _JS[1].best_match([error]))
+        branch: Any = _JS[1].best_match([error])
         if branch is not None and branch is not error:
             yield from _own_issues(branch, redact)
 
@@ -437,7 +440,10 @@ def secret_property_names(schema: Mapping[str, Any], registry: Any) -> frozenset
         if _REF is not None and not isinstance(registry, Mapping):
             root = registry.resolver_with_root(_REF[2].DRAFT202012.create_resource(document))
         else:
-            root = OfflineResolver(registry if isinstance(registry, Mapping) else {}, document)
+            reg_map: Mapping[str, Any] = (
+                cast("Mapping[str, Any]", registry) if isinstance(registry, Mapping) else {}
+            )
+            root = OfflineResolver(reg_map, document)
         for _, node, resolver in subschemas(document, (), root):
             properties = node.get("properties")
             if isinstance(properties, dict):
@@ -450,7 +456,11 @@ def secret_property_names(schema: Mapping[str, Any], registry: Any) -> frozenset
                 if uri.startswith("urn:planner:") and uri not in seen:
                     seen.add(uri)
                     try:
-                        target = registry[uri] if isinstance(registry, Mapping) else registry[uri].contents
+                        target: Any = (
+                            cast("Mapping[str, Any]", registry)[uri]
+                            if isinstance(registry, Mapping)
+                            else registry[uri].contents
+                        )
                     except KeyError:
                         continue
                     if isinstance(target, dict):
@@ -526,14 +536,17 @@ class SchemaValidator:
         try:
             instance = text_safe(instance)
             if self._validator is not None:
-                errors = cast("list[Any]", list(self._validator.iter_errors(instance)))
+                errors: list[Any] = list(self._validator.iter_errors(instance))
                 if self._secret_names:
                     secrets.extend(_values_named(instance, self._secret_names))
                 redact = _redactor(secrets)
                 for error in errors:
                     found.extend(_issues_of(error, redact))
             else:
-                docs = self._registry if isinstance(self._registry, Mapping) else {}
+                registry: Any = self._registry
+                docs: Mapping[str, Any] = (
+                    cast("Mapping[str, Any]", registry) if isinstance(registry, Mapping) else {}
+                )
                 resolver = OfflineResolver(docs, self._schema)
                 found.extend(
                     offline_iter_errors(self._schema, instance, resolver, secret_hook=secrets.append)

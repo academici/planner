@@ -1057,13 +1057,12 @@ def test_agent_type_validation_blocks_capabilities_compound_secrets_truthy_bypas
         assert bypass_val_err.value.code is ErrorCode.EXTENSION_WIDENS_PERMISSIONS
 
     # 6: Nested policy_profile / isolation_profile overrides inside permission_layer or context
-    for idx, (layer, ctx) in enumerate(
-        (
-            ({"policy_profile": "trusted-full-access"}, {"inherit_user_global": False}),
-            ({"nested": {"policy_profile": "unconfined"}}, {"inherit_user_global": False}),
-            ({}, {"inherit_user_global": False, "isolation_profile": "privileged"}),
-        )
-    ):
+    nested_cases: tuple[tuple[JsonObject, JsonObject], ...] = (
+        ({"policy_profile": "trusted-full-access"}, {"inherit_user_global": False}),
+        ({"nested": {"policy_profile": "unconfined"}}, {"inherit_user_global": False}),
+        ({}, {"inherit_user_global": False, "isolation_profile": "privileged"}),
+    )
+    for idx, (layer, ctx) in enumerate(nested_cases):
         with pytest.raises(ValidationFailed) as nested_err:
             plan_public.create_agent_type_entry(
                 uow,

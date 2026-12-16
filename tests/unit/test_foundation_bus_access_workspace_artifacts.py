@@ -9,7 +9,7 @@ import importlib.util
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, override
 from uuid import UUID, uuid4
 
 import pytest
@@ -459,12 +459,15 @@ def test_application_bus_uow_idempotency_and_outbox(tmp_path: Path) -> None:
         workspace_id: WorkspaceId
         item_label: str
 
+        @override
         def scope_workspace_id(self) -> WorkspaceId:
             return self.workspace_id
 
+        @override
         def stream_id(self) -> UUID:
             return self.workspace_id
 
+        @override
         def payload(self) -> JsonObject:
             return {"workspace_id": str(self.workspace_id), "payload": self.item_label}
 

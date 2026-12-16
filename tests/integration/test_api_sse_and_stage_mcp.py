@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from planner.bootstrap import App, build_memory_app
@@ -2704,7 +2704,7 @@ def test_r2_m5_m6_m7_n1_openapi_codegen_events_and_405_problem() -> None:
     assert mna.json()["status"] == 405
 
     # M5: Every operationId in OpenAPI is globally unique and both draft routes appear in PLANNER_API_ROUTES
-    openapi_doc = build_openapi_document()
+    openapi_doc: dict[str, Any] = cast("dict[str, Any]", build_openapi_document())
     op_ids: list[str] = []
     for path_item in openapi_doc["paths"].values():
         for method, op in path_item.items():

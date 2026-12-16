@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 from uuid import UUID, uuid4
 
 import pytest
@@ -212,6 +212,7 @@ def _live_asgi_http_server(app: App) -> Generator[str]:
     asgi_holder: list[Any] = []
 
     class _Handler(BaseHTTPRequestHandler):
+        @override
         def log_message(self, format: str, *args: Any) -> None:
             del format, args
 
@@ -890,7 +891,10 @@ def test_r2_m1_cli_only_default_install_activates_wheel_and_doctor_ok(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R2 M1: `planner orch install` in cli_only mode without --site-dir activates isolated wheel."""
+    from planner import orch_compat as orch_compat_mod
+
     monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(orch_compat_mod, "_probe_environment_wheel", lambda *_args, **_kwargs: None)
     artifacts_dir = tmp_path / "artifacts"
     compat_whl_src = _make_fake_orch_wheel(artifacts_dir / "academici_orch-0.1.0-py3-none-any.whl", "0.1.0")
 

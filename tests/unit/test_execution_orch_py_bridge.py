@@ -3362,11 +3362,12 @@ def test_regression_b4_late_round_replay_non_terminal_state_and_exact_expiry_bou
         assert s2.mode == "retry"
 
         # Replaying s1 via stage_execution_id, ambiguous round_no=1, OR unbound MUST fail and leave s2 RUNNING
-        for replay_kwargs in (
+        replay_cases: tuple[dict[str, Any], ...] = (
             {"stage_execution_id": s1.id, "round_no": 1},
             {"round_no": 1},
             {},
-        ):
+        )
+        for replay_kwargs in replay_cases:
             with pytest.raises(Conflict) as replay_exc:
                 record_stage_result(
                     uow,

@@ -72,7 +72,7 @@ from planner.platform.config.bootstrap import WebAuthConfig
 from planner.sdk import CreateProject, CreateWorkspace, ListProjects, WhoAmI
 from planner.sdk import connect as sdk_connect
 
-pytestmark = [pytest.mark.e2e]
+pytestmark = [pytest.mark.e2e, pytest.mark.pg]
 
 _PEPPER = b"test-e2e-abc-resilience-32bytes!"
 
@@ -167,7 +167,7 @@ def _require_pg_dsn_if_requested() -> str | None:
         return None
     dsn = os.environ.get("PLANNER_TEST_DATABASE_URL") or os.environ.get("PLANNER_DATABASE_URL")
     assert dsn, "PLANNER_REQUIRE_PG=1 requires PLANNER_TEST_DATABASE_URL or PLANNER_DATABASE_URL"
-    import psycopg  # type: ignore[import-not-found]
+    import psycopg
 
     with psycopg.connect(dsn, connect_timeout=5) as conn, conn.cursor() as cur:
         cur.execute("SHOW server_version_num")

@@ -38,9 +38,14 @@ planner = "planner.entrypoints.cli.main:console_main"
 [dependency-groups]
 dev = [
   "pytest>=8.3",
+  "pytest-xdist>=3.6",
   "ruff>=0.7",
   "pyright>=1.1.385",
 ]
+
+[tool.uv.sources]
+academici-ai-core = { path = "../ai-core", editable = true }
+academici-orch = { path = "../orch/crates/orch-py" }
 
 [tool.hatch.build]
 exclude = ["**/tests", "**/__pycache__", "**/*.pyc"]

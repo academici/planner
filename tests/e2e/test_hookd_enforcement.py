@@ -69,7 +69,7 @@ from planner.modules.workspace.domain.slug import Slug
 from planner.modules.workspace.domain.workspace import Workspace, WorkspaceState
 from planner.modules.workspace.ports import ProjectRepository, WorkspaceRepository
 
-pytestmark = [pytest.mark.e2e]
+pytestmark = [pytest.mark.e2e, pytest.mark.pg]
 
 _PEPPER = b"test-e2e-hookd-pepper-32bytes!!!"
 
@@ -504,7 +504,7 @@ def _open_e2e_app(clock: _FixedClock, entropy: _StaticEntropy) -> App:
     if os.environ.get("PLANNER_REQUIRE_PG") == "1":
         dsn = os.environ.get("PLANNER_TEST_DATABASE_URL") or os.environ.get("PLANNER_DATABASE_URL")
         assert dsn, "PLANNER_REQUIRE_PG=1 requires PLANNER_TEST_DATABASE_URL or PLANNER_DATABASE_URL"
-        import psycopg  # type: ignore[import-not-found]
+        import psycopg
 
         with psycopg.connect(dsn, connect_timeout=5) as conn, conn.cursor() as cur:
             cur.execute("SHOW server_version_num")

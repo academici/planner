@@ -220,8 +220,9 @@ def _metaschema_violation(text: str) -> tuple[str, str, str] | None:
         _JS[0].Draft202012Validator.check_schema(cast("_Document", text_safe(_parse(text))))
     except Exception as exc:
         if isinstance(exc, _JS[1].SchemaError):
-            code = cast("str | None", exc.validator)
-            return json_pointer(exc.absolute_path), code or "schema", exc.message
+            schema_err: Any = exc
+            code = cast("str | None", schema_err.validator)
+            return json_pointer(schema_err.absolute_path), code or "schema", str(schema_err.message)
         raise
     return None
 
@@ -284,7 +285,8 @@ def _target_defect(target: object, trusted: set[int], verdicts: dict[int, str | 
                 verdicts[key] = None
             except Exception as exc:
                 if isinstance(exc, _JS[1].SchemaError):
-                    verdicts[key] = f"it points to an invalid schema: {exc.message}"
+                    schema_err: Any = exc
+                    verdicts[key] = f"it points to an invalid schema: {schema_err.message}"
                 else:
                     raise
     return verdicts[key]

@@ -14,6 +14,7 @@ Verifies:
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import io
 import json
@@ -29,7 +30,7 @@ import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from email.parser import Parser as EmailParser
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final, Literal, cast
 
 PRODUCT_DISTRIBUTIONS: Final[Mapping[str, str]] = {
@@ -461,6 +462,21 @@ def _check_wheel_license(
         )
 
 
+def _is_bytecode_member(filename: str) -> bool:
+    """Return ``True`` if ``filename`` is a ``.pyc``/``.pyo`` file or resides under ``__pycache__``."""
+    parts = PurePosixPath(filename).parts
+    return "__pycache__" in parts or filename.endswith((".pyc", ".pyo"))
+
+
+def _parse_wheel_record_paths(record_text: str) -> frozenset[str]:
+    """Parse member paths declared in a wheel's ``.dist-info/RECORD``."""
+    paths: set[str] = set()
+    for row in csv.reader(record_text.splitlines()):
+        if row and row[0].strip():
+            paths.add(row[0].strip())
+    return frozenset(paths)
+
+
 def _read_wheel_metadata_files(wheel_path: Path) -> tuple[str, str]:
     metadata_text: str | None = None
     wheel_text: str | None = None
@@ -481,18 +497,32 @@ def _read_wheel_metadata_files(wheel_path: Path) -> tuple[str, str]:
                     raise ArtifactMetadataError(
                         f"wheel {wheel_path.name!r} contains unsafe path {info.filename!r}"
                     )
-                if info.filename.endswith(".dist-info/METADATA"):
+                if _is_bytecode_member(info.filename):
+                    raise ArtifactMetadataError(
+                        f"wheel {wheel_path.name!r} ships disallowed bytecode/cache member {info.filename!r}"
+                    )
+                parts = PurePosixPath(info.filename).parts
+                is_top_dist_info = len(parts) == 2 and parts[0].endswith(".dist-info")
+                if is_top_dist_info and parts[1] == "METADATA":
                     if metadata_text is not None:
                         raise ArtifactMetadataError(
                             f"wheel {wheel_path.name!r} contains duplicate .dist-info/METADATA"
                         )
                     metadata_text = archive.read(info).decode("utf-8")
-                elif info.filename.endswith(".dist-info/WHEEL"):
+                elif is_top_dist_info and parts[1] == "WHEEL":
                     if wheel_text is not None:
                         raise ArtifactMetadataError(
                             f"wheel {wheel_path.name!r} contains duplicate .dist-info/WHEEL"
                         )
                     wheel_text = archive.read(info).decode("utf-8")
+                elif is_top_dist_info and parts[1] == "RECORD":
+                    record_text = archive.read(info).decode("utf-8")
+                    for rec_path in sorted(_parse_wheel_record_paths(record_text)):
+                        if _is_bytecode_member(rec_path):
+                            raise ArtifactMetadataError(
+                                f"wheel {wheel_path.name!r} RECORD lists disallowed bytecode/cache "
+                                f"member {rec_path!r}"
+                            )
     except (zipfile.BadZipFile, UnicodeDecodeError, OSError) as exc:
         raise ArtifactMetadataError(f"unreadable wheel archive {wheel_path.name!r}: {exc}") from exc
     if metadata_text is None or wheel_text is None:
@@ -975,14 +1005,18 @@ def _verify_installed_internal_distributions(
         "for dist in m.distributions():\n"
         "    raw_name = dist.metadata.get('Name') or ''\n"
         "    norm = re.sub(r'[-_.]+', '-', raw_name.strip()).lower()\n"
+        "    dist_path = getattr(dist, '_path', None)\n"
+        "    dist_info_dir = Path(dist_path).name if dist_path is not None else None\n"
         "    files = {}\n"
         "    for f in dist.files or ():\n"
         "        rel = f.as_posix()\n"
-        "        if rel.endswith('/RECORD') or '/__pycache__/' in rel or rel.endswith('.pyc'):\n"
+        "        if dist_info_dir is not None:\n"
+        "            if rel == f'{dist_info_dir}/RECORD':\n"
+        "                continue\n"
+        "        elif len(f.parts) == 2 and f.parts[0].endswith('.dist-info') and f.parts[1] == 'RECORD':\n"
         "            continue\n"
         "        p = Path(dist.locate_file(f))\n"
-        "        if p.is_file():\n"
-        "            files[rel] = hashlib.sha256(p.read_bytes()).hexdigest()\n"
+        "        files[rel] = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None\n"
         "    out.append({'name': norm, 'version': dist.version, 'files': files})\n"
         "print(json.dumps(out))\n"
     )
@@ -1012,15 +1046,48 @@ def _verify_installed_internal_distributions(
                 f"installed internal distribution {dist_name}=={dist_version} is not listed in SHA256SUMS"
             )
         wheel_info, wheel_path = matched
-        installed_files = cast("dict[str, str]", item["files"])
+        installed_files = cast("dict[str, str | None]", item["files"])
         with zipfile.ZipFile(wheel_path, "r") as zf:
+            dist_info_dirs = {
+                PurePosixPath(m.filename).parts[0]
+                for m in zf.infolist()
+                if len(PurePosixPath(m.filename).parts) == 2
+                and PurePosixPath(m.filename).parts[0].endswith(".dist-info")
+                and PurePosixPath(m.filename).parts[1] in {"METADATA", "WHEEL"}
+            }
+            if len(dist_info_dirs) != 1:
+                raise ArtifactMetadataError(
+                    f"wheel {wheel_info.filename!r} must contain exactly one top-level .dist-info directory"
+                )
+            dist_record_path = f"{next(iter(dist_info_dirs))}/RECORD"
             expected_hashes: dict[str, str] = {}
+            wheel_record_paths: set[str] = set()
             for member in zf.infolist():
-                if member.is_dir() or member.filename.endswith("/RECORD"):
+                if _is_bytecode_member(member.filename):
+                    raise ArtifactMetadataError(
+                        f"wheel {wheel_info.filename!r} ships disallowed bytecode/cache member "
+                        f"{member.filename!r}"
+                    )
+                if member.is_dir():
+                    continue
+                if member.filename == dist_record_path:
+                    wheel_record_paths.update(_parse_wheel_record_paths(zf.read(member).decode("utf-8")))
                     continue
                 expected_hashes[member.filename] = hashlib.sha256(zf.read(member)).hexdigest()
+        for rec_path in sorted(wheel_record_paths):
+            if _is_bytecode_member(rec_path):
+                raise ArtifactMetadataError(
+                    f"wheel {wheel_info.filename!r} RECORD lists disallowed bytecode/cache member "
+                    f"{rec_path!r}"
+                )
+        # Exclude only installer-generated __pycache__/*.pyc on disk that were NOT in the wheel's RECORD.
+        effective_installed = {
+            rel_path: digest
+            for rel_path, digest in installed_files.items()
+            if not (_is_bytecode_member(rel_path) and rel_path not in wheel_record_paths)
+        }
         for rel_path, expected_hash in expected_hashes.items():
-            actual_hash = installed_files.get(rel_path)
+            actual_hash = effective_installed.get(rel_path)
             if actual_hash != expected_hash:
                 raise Sha256VerificationError(
                     f"installed file {rel_path!r} for {wheel_info.filename!r} does not match "

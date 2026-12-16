@@ -63,8 +63,12 @@ class OfflineResolver:
         self._base_uri = base_uri
 
     def in_subresource(self, resource: Any) -> OfflineResolver:
-        contents = getattr(resource, "contents", resource)
-        base = contents.get("$id", self._base_uri) if isinstance(contents, Mapping) else self._base_uri
+        contents: Any = getattr(resource, "contents", resource)
+        base: Any = (
+            cast("Mapping[str, Any]", contents).get("$id", self._base_uri)
+            if isinstance(contents, Mapping)
+            else self._base_uri
+        )
         return OfflineResolver(self._documents, contents, str(base))
 
     def dynamic_scope(self) -> list[tuple[str, Any]]:
@@ -118,7 +122,7 @@ def offline_check_schema(schema: object) -> None:
             if t not in allowed:
                 raise ValueError(f"unknown schema type {t!r}")
         elif isinstance(t, list):
-            if not t or not all(isinstance(x, str) and x in allowed for x in t):
+            if not t or not all(isinstance(x, str) and x in allowed for x in cast("list[object]", t)):
                 raise ValueError("invalid schema type list")
         else:
             raise ValueError("type must be string or array")
@@ -203,7 +207,7 @@ def _check_container_constraints(
                         json_pointer(path), json_pointer((*sp, "required")), "required", f"{req!r} required"
                     )
         props = schema.get("properties")
-        prop_map = cast("Mapping[str, Any]", props) if isinstance(props, Mapping) else {}
+        prop_map: Mapping[str, Any] = cast("Mapping[str, Any]", props) if isinstance(props, Mapping) else {}
         for k, v in obj.items():
             if k in prop_map:
                 yield from offline_iter_errors(
@@ -220,10 +224,11 @@ def _check_container_constraints(
                         k,
                     )
         elif isinstance(addl, Mapping):
+            addl_schema = cast("Mapping[str, Any]", addl)
             for k, v in obj.items():
                 if k not in prop_map:
                     yield from offline_iter_errors(
-                        addl, v, resolver, (*path, k), (*sp, "additionalProperties"), secret_hook
+                        addl_schema, v, resolver, (*path, k), (*sp, "additionalProperties"), secret_hook
                     )
     if isinstance(instance, list) and "items" in schema:
         item_schema = schema["items"]

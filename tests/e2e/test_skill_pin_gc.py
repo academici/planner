@@ -105,7 +105,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from scripts import verify_release_bundle as vrb  # noqa: E402
 
-pytestmark = [pytest.mark.e2e]
+pytestmark = [pytest.mark.e2e, pytest.mark.pg]
 
 _PEPPER = b"test-e2e-skill-pin-gc-pepper32b!"
 
@@ -242,7 +242,7 @@ def _open_e2e_app(
     if os.environ.get("PLANNER_REQUIRE_PG") == "1":
         dsn = os.environ.get("PLANNER_TEST_DATABASE_URL") or os.environ.get("PLANNER_DATABASE_URL")
         assert dsn, "PLANNER_REQUIRE_PG=1 requires PLANNER_TEST_DATABASE_URL or PLANNER_DATABASE_URL"
-        import psycopg  # type: ignore[import-not-found]
+        import psycopg
 
         with psycopg.connect(dsn, connect_timeout=5) as conn, conn.cursor() as cur:
             cur.execute("SHOW server_version_num")
