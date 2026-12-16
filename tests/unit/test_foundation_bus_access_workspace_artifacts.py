@@ -1266,3 +1266,87 @@ def test_bootstrap_accepts_planner_env_vars_and_profiles(tmp_path: Path) -> None
     assert selected_cfg.instance_id == staging_id
     assert selected_cfg.api_endpoint == "https://staging.example.com/api/v1"
     assert selected_cfg.api_credential == "planner-live-token"
+
+
+def test_memory_uow_clones_mappingproxy_after_pin_resource_and_savepoint() -> None:
+    """Blocker #3 regression: UoW snapshot cloning must safely copy MappingProxyType after pin_resource()."""
+    from types import MappingProxyType
+
+    from planner.bootstrap import build_memory_app
+    from planner.modules.extensions.public import (
+        ResourceKind,
+        SemVer,
+        list_pinned_resources,
+        pin_resource,
+    )
+
+    now = datetime(2026, 12, 16, 12, 0, 0, tzinfo=UTC)
+    app = build_memory_app()
+    ws_id = WorkspaceId(app.ids.new_id())
+    proj_id = ProjectId(app.ids.new_id())
+    actor_id = PrincipalId(app.ids.new_id())
+    digest_v1 = "sha256:" + ("1" * 64)
+    digest_v2 = "sha256:" + ("2" * 64)
+    digest_tmp = "sha256:" + ("3" * 64)
+
+    with app.uow_factory(RequestMeta("pin-v1", Surface.TEST, None, now), readonly=False) as uow:
+        scopes = uow.repo(ScopeRegistry)
+        scopes.create(
+            ScopeId(ws_id), ScopeKind.WORKSPACE, parent=ScopeId(app.instance_id), workspace_id=ws_id
+        )
+        scopes.create(ScopeId(proj_id), ScopeKind.PROJECT, parent=ScopeId(ws_id), workspace_id=ws_id)
+        pinned_v1 = pin_resource(
+            uow,
+            scope_id=ScopeId(proj_id),
+            kind=ResourceKind.SKILL,
+            key="review-methodology",
+            version=SemVer.parse("1.0.0"),
+            digest=digest_v1,
+            manifest={"key": "review-methodology", "nested": {"tags": ["v1"]}},
+            pinned_by=actor_id,
+            pinned_at=now,
+        )
+        assert isinstance(pinned_v1.manifest, MappingProxyType)
+        uow.commit()
+
+    # Opening a new writable UoW (and a savepoint inside it) must clone MappingProxyType without TypeError
+    def _pin_and_abort(uow: UnitOfWork) -> None:
+        with uow.savepoint():
+            pin_resource(
+                uow,
+                scope_id=ScopeId(proj_id),
+                kind=ResourceKind.SKILL,
+                key="review-methodology",
+                version=SemVer.parse("9.9.9"),
+                digest=digest_tmp,
+                manifest={"key": "review-methodology", "version": "9.9.9"},
+                pinned_by=actor_id,
+                pinned_at=now,
+            )
+            raise RuntimeError("rollback savepoint")
+
+    with app.uow_factory(RequestMeta("pin-v2", Surface.TEST, None, now), readonly=False) as uow:
+        with pytest.raises(RuntimeError, match="rollback savepoint"):
+            _pin_and_abort(uow)
+
+        # Rolled-back savepoint entry is gone, while v1 remains intact
+        after_sp = list_pinned_resources(uow, scope_id=ScopeId(proj_id))
+        assert [str(item.version) for item in after_sp] == ["1.0.0"]
+
+        pin_resource(
+            uow,
+            scope_id=ScopeId(proj_id),
+            kind=ResourceKind.SKILL,
+            key="review-methodology",
+            version=SemVer.parse("2.0.0"),
+            digest=digest_v2,
+            manifest={"key": "review-methodology", "nested": {"tags": ["v2"]}},
+            pinned_by=actor_id,
+            pinned_at=now,
+        )
+        uow.commit()
+
+    with app.uow_factory(RequestMeta("verify-pins", Surface.TEST, None, now), readonly=True) as uow:
+        final_pins = list_pinned_resources(uow, scope_id=ScopeId(proj_id))
+        assert sorted(str(item.version) for item in final_pins) == ["1.0.0", "2.0.0"]
+        assert all(isinstance(item.manifest, MappingProxyType) for item in final_pins)

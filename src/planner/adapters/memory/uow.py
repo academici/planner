@@ -12,12 +12,12 @@ never holds two.
 """
 
 import threading
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import fields, is_dataclass
 from datetime import datetime
-from types import TracebackType
+from types import MappingProxyType, TracebackType
 from typing import Any, Literal, Self, cast
 
 from planner.adapters.memory.core.state import NIL_UUID, MemoryBackendState, OutboxRecord
@@ -108,6 +108,118 @@ class _Enqueuer:
         self._enqueue(event_id, destination, available_at)
 
 
+def _keep_alive(value: Any, memo: dict[int, Any]) -> None:
+    keepalive = memo.get(id(memo))
+    if isinstance(keepalive, list):
+        cast("list[Any]", keepalive).append(value)
+    else:
+        memo[id(memo)] = [value]
+
+
+def _clone_object_attrs(value: Any, memo: dict[int, Any]) -> Any:
+    cls: type[Any] = cast("type[Any]", type(value))
+    clone: Any = object.__new__(cls)
+    memo[id(value)] = clone
+    _keep_alive(value, memo)
+    if hasattr(value, "__dict__"):
+        src_dict = cast("dict[str, Any]", object.__getattribute__(value, "__dict__"))
+        dst_dict = cast("dict[str, Any]", object.__getattribute__(clone, "__dict__"))
+        for key, attr_val in src_dict.items():
+            dst_dict[key] = _clone_value(attr_val, memo)
+    seen_slots: set[str] = set()
+    for base in cls.__mro__:
+        raw_slots: object = base.__dict__.get("__slots__", ())
+        slot_names: tuple[str, ...] = (
+            (raw_slots,) if isinstance(raw_slots, str) else tuple(cast("Iterable[str]", raw_slots))
+        )
+        for slot in slot_names:
+            if slot in {"__dict__", "__weakref__"} or slot in seen_slots:
+                continue
+            seen_slots.add(slot)
+            if hasattr(value, slot):
+                object.__setattr__(clone, slot, _clone_value(getattr(value, slot), memo))
+    return clone
+
+
+def _clone_container(value: Any, memo: dict[int, Any]) -> tuple[bool, Any]:
+    obj_id = id(value)
+    if isinstance(value, MappingProxyType):
+        copied_map: dict[Any, Any] = {}
+        wrapped: MappingProxyType[Any, Any] = MappingProxyType(copied_map)
+        memo[obj_id] = wrapped
+        _keep_alive(value, memo)
+        for key, item in cast("MappingProxyType[Any, Any]", value).items():
+            copied_map[_clone_value(key, memo)] = _clone_value(item, memo)
+        return True, wrapped
+    val_type: type[Any] = cast("type[Any]", type(value))
+    if val_type is dict:
+        copied_dict: dict[Any, Any] = {}
+        memo[obj_id] = copied_dict
+        _keep_alive(value, memo)
+        for key, item in cast("dict[Any, Any]", value).items():
+            copied_dict[_clone_value(key, memo)] = _clone_value(item, memo)
+        return True, copied_dict
+    if val_type is list:
+        copied_list: list[Any] = []
+        memo[obj_id] = copied_list
+        _keep_alive(value, memo)
+        copied_list.extend(_clone_value(item, memo) for item in cast("list[Any]", value))
+        return True, copied_list
+    if val_type is tuple:
+        copied_tuple = tuple(_clone_value(item, memo) for item in cast("tuple[Any, ...]", value))
+        memo[obj_id] = copied_tuple
+        _keep_alive(value, memo)
+        return True, copied_tuple
+    if val_type is set:
+        copied_set: set[Any] = set()
+        memo[obj_id] = copied_set
+        _keep_alive(value, memo)
+        for item in cast("set[Any]", value):
+            copied_set.add(_clone_value(item, memo))
+        return True, copied_set
+    if val_type is frozenset:
+        copied_fset = frozenset(_clone_value(item, memo) for item in cast("frozenset[Any]", value))
+        memo[obj_id] = copied_fset
+        _keep_alive(value, memo)
+        return True, copied_fset
+    return False, None
+
+
+def _clone_value[T](value: T, memo: dict[int, Any]) -> T:
+    obj_id = id(value)
+    if obj_id in memo:
+        return cast("T", memo[obj_id])
+    handled, cloned = _clone_container(value, memo)
+    if handled:
+        return cast("T", cloned)
+    val_type: type[Any] = type(value)
+    if is_dataclass(value) and not isinstance(value, type):
+        custom = getattr(val_type, "__deepcopy__", None)
+        if custom is not None:
+            try:
+                return cast("T", custom(value, memo))
+            except TypeError:
+                return cast("T", _clone_object_attrs(value, memo))
+        return cast("T", _clone_object_attrs(value, memo))
+    try:
+        return deepcopy(value, memo)
+    except TypeError:
+        raw_obj: Any = value
+        if isinstance(value, tuple) and hasattr(val_type, "_fields"):
+            copied_nt = val_type(*(_clone_value(item, memo) for item in cast("tuple[Any, ...]", raw_obj)))
+            memo[obj_id] = copied_nt
+            _keep_alive(raw_obj, memo)
+            return cast("T", copied_nt)
+        if hasattr(raw_obj, "__dict__") or any("__slots__" in base.__dict__ for base in val_type.__mro__):
+            return cast("T", _clone_object_attrs(raw_obj, memo))
+        raise
+
+
+def _clone_snapshot[T](value: T) -> T:
+    """Deep-copy UoW state snapshots while safely cloning ``types.MappingProxyType`` values."""
+    return _clone_value(value, {})
+
+
 def _restore_state(target: Any, saved: Any) -> Any:
     """Restore mutable state in place so already issued repositories observe rollback."""
     params: Any = getattr(cast("Any", type(target)), "__dataclass_params__", None)
@@ -175,7 +287,7 @@ class InMemoryUnitOfWork:
             backend.lock.release()  # undo this re-acquisition; the outer unit of work keeps its own
             raise RuntimeError("only one unit of work may be open at a time (adapters §2.2)")
         try:
-            working = deepcopy(backend.committed)
+            working = _clone_snapshot(backend.committed)
             working.core.readonly = self._readonly
             self._working = working
             backend.active += 1
@@ -227,7 +339,7 @@ class InMemoryUnitOfWork:
     @contextmanager
     def savepoint(self) -> Generator[None, None, None]:
         working = self._require_open()
-        snapshot = deepcopy(working)
+        snapshot = _clone_snapshot(working)
         events, explicit = len(self._events), len(self._explicit)
         try:
             yield
@@ -368,7 +480,7 @@ class InMemoryUnitOfWork:
         """
         try:
             event.validate_registration(self._schemas)
-            snapshot = deepcopy(event.payload())
+            snapshot = _clone_snapshot(event.payload())
             self._schemas.require_valid(event.event_type, snapshot)
         except (ValueError, TypeError, PlannerError) as exc:
             raise InternalError(
