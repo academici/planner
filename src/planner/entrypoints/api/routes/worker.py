@@ -23,6 +23,8 @@ from typing import Any, cast
 from uuid import UUID
 from zlib import crc32
 
+from ai_core.canonical import CanonicalError  # pyright: ignore[reportMissingTypeStubs]
+
 from planner.application_bus.client import EmbeddedClient
 from planner.application_bus.context import AuthBasis
 from planner.application_bus.ports import IdempotencyReceipt, IdempotencyStore
@@ -270,7 +272,10 @@ def _check_worker_uow_access(
 
 
 def _worker_request_digest(operation: str, payload: Mapping[str, Any]) -> str:
-    return canonical_json_digest({"operation": operation, "dto": dict(payload)})
+    try:
+        return canonical_json_digest({"operation": operation, "dto": dict(payload)})
+    except CanonicalError as exc:
+        raise ValidationFailed(ErrorCode.SCHEMA_INVALID, str(exc)) from None
 
 
 def _idempotency_lookup(

@@ -3767,3 +3767,20 @@ def test_worker_claim_version_gate_settings_and_idempotency(monkeypatch: Any) ->
     )
     assert at_worker_min.status == 200
     assert at_worker_min.json()["task_id"] == str(pending_task_id)
+
+
+def test_worker_request_digest_translates_canonical_error_to_422_schema_invalid() -> None:
+    """Float and >i64 worker payloads map CanonicalError to ValidationFailed(SCHEMA_INVALID) -> HTTP 422."""
+    import pytest
+
+    from planner.entrypoints.api.routes.worker import _worker_request_digest
+    from planner.kernel.error_codes import ErrorCode
+    from planner.kernel.errors import ValidationFailed
+
+    for bad_payload in (
+        {"outcome": {"score": 0.5}},
+        {"outcome": {"n": 9223372036854775808}},
+    ):
+        with pytest.raises(ValidationFailed) as exc_info:
+            _worker_request_digest("execution.record_stage_result", bad_payload)
+        assert exc_info.value.code is ErrorCode.SCHEMA_INVALID

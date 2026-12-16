@@ -10,6 +10,10 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final, cast
 
+from ai_core.canonical import (  # pyright: ignore[reportMissingTypeStubs]
+    canonical_json_digest as _ai_core_canonical_json_digest,
+)
+
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import ValidationFailed
 from planner.kernel.ids import (
@@ -85,8 +89,8 @@ class BlockType(StrEnum):
 
 
 def canonical_json_digest(payload: object) -> str:
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    """Delegate canonical JSON v1 digest to ``ai_core.canonical.canonical_json_digest`` (ADR 0027)."""
+    return _ai_core_canonical_json_digest(payload)
 
 
 def sha256_text(text: str) -> str:
