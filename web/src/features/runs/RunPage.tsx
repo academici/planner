@@ -332,6 +332,10 @@ function RunDetail({ runId }: { runId: string }) {
         <KeyValue label="Версия ресурса workflow" value={origin.workflow.resource_version_id} id={origin.workflow.resource_version_id} />
         <KeyValue label="Дайджест workflow" value={field(origin.workflow.digest)} />
       </>}
+      {run.selection?.acceptance_scope === "selection" &&
+        <KeyValue label="Объём приёмки" value="Только выбранные задачи. Приёмка всей ревизии остаётся открытой." />}
+      {run.selection?.acceptance_scope === "revision" &&
+        <KeyValue label="Объём приёмки" value="Вся ревизия" />}
       <KeyValue label="Группировка ревью" value={run.review_grouping} />
       <KeyValue label="Начало" value={field(run.started_at, "—")} />
       <KeyValue label="Завершение" value={field(run.finished_at, "—")} />

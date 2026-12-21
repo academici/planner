@@ -14,6 +14,7 @@ from planner.kernel.id_generator import IdGenerator
 from planner.kernel.ids import PrincipalId, RunId, TaskId
 from planner.kernel.json_types import JsonValue
 from planner.kernel.ports_uow import UnitOfWork
+from planner.modules.execution.application.dispatch import stale_check_ids_for_task
 from planner.modules.execution.domain.events import (
     DecisionAnswered,
     DecisionRequested,
@@ -58,6 +59,7 @@ from planner.modules.execution.ports import (
     RunRepository,
     RunTaskRepository,
 )
+from planner.modules.planning.public import get_revision_specification
 
 __all__ = [
     "answer_decision_request",
@@ -77,6 +79,7 @@ def _resolve_task_check_proofs(
 ) -> tuple[CheckExecution, ...]:
     """Return check executions recorded on ``task`` (or its verified carry-forward ancestor)."""
     check_repo = uow.repo(CheckExecutionRepository)
+    attempt_repo = uow.repo(AttemptRepository)
     task_repo = uow.repo(RunTaskRepository)
     visited: set[TaskId] = set()
     current = task
@@ -85,7 +88,10 @@ def _resolve_task_check_proofs(
         visited.add(current.id)
         rows = check_repo.list_for_task(current.id)
         if rows:
-            collected.extend(rows)
+            stale_ids = stale_check_ids_for_task(attempt_repo, current, rows)
+            fresh = [chk for chk in rows if chk.id not in stale_ids]
+            if fresh:
+                collected[0:0] = fresh
         if current.carried_forward_from_task_id is None:
             break
         current = task_repo.get(current.carried_forward_from_task_id)
@@ -105,34 +111,60 @@ def _resolve_task_reviews(
         visited.add(current.id)
         rows = review_repo.list_for_task(current.id)
         if rows:
-            collected.extend(rows)
+            collected[0:0] = rows
         if current.carried_forward_from_task_id is None:
             break
         current = task_repo.get(current.carried_forward_from_task_id)
     return tuple(collected)
 
 
-def _collect_gate_satisfied_criteria(uow: UnitOfWork, tasks: Sequence[RunTask]) -> set[str]:
+def _collect_gate_satisfied_criteria(
+    uow: UnitOfWork, tasks: Sequence[RunTask], spec_document: Mapping[str, Any]
+) -> set[str]:
+    """Gate statements only attest to that gate's criteria. Manual criteria need a decision."""
+    obligations = {
+        doc["task_key"]: {
+            str(c["target"]): str(c["kind"])
+            for c in doc.get("completion_conditions", ())
+            if c.get("required") and str(c.get("condition_id", "")).startswith("criterion:")
+        }
+        for doc in spec_document["tasks"]
+    }
     attempt_repo = uow.repo(AttemptRepository)
     found: set[str] = set()
     for task in tasks:
         if task.status is not TaskStatus.ACCEPTED or task.current_attempt_id is None:
+            continue
+        owned = obligations.get(task.display_key, {})
+        if task.kind.value in {"item", "unit"}:
+            # There is no separate gate stage here. Acceptance also validates every check
+            # and the most recent review against this attempt and candidate.
+            for key, kind in owned.items():
+                if (kind == "checks_passed" and task.checks) or (
+                    kind == "review_approved" and task.review_mode == "required"
+                ):
+                    found.add(key)
             continue
         for stage in attempt_repo.list_stages(task.current_attempt_id):
             if (
                 stage.state is not StageState.SUCCEEDED
                 or stage.outcome_kind != "accepted"
                 or stage.result_payload is None
-                or stage.result_payload.get("accepted") is False
+                or stage.result_payload.get("accepted") is not True
             ):
                 continue
             if stage.stage_type not in {"acceptance_gate", "phase_gate", "plan_acceptance"}:
                 continue
             raw_criteria = stage.result_payload.get("satisfied_criteria")
+            basis = stage.result_payload.get("basis")
+            if isinstance(basis, Mapping):
+                raw_criteria = cast("Mapping[str, Any]", basis).get("satisfied_criteria", raw_criteria)
             if isinstance(raw_criteria, Sequence) and not isinstance(raw_criteria, (str, bytes)):
                 for crit in cast("Sequence[Any]", raw_criteria):
                     val = str(crit).strip()
-                    if val:
+                    if owned.get(val) == "checks_passed" or (
+                        owned.get(val) == "review_approved" and task.review_mode == "required"
+                    ):
                         found.add(val)
     return found
 
@@ -168,6 +200,104 @@ def _collect_decision_satisfied_criteria(
         answer = inbox.get_answer_for_request(request_id)
         if answer is not None and answer.chosen_option.strip().lower() in approved_options:
             verified.add(crit)
+    return verified
+
+
+def _normalize_criterion_check_ref(ref: str, owner: str) -> tuple[str, ...]:
+    cleaned = ref.strip()
+    if not cleaned:
+        return ()
+    if ":" in cleaned:
+        return (cleaned,)
+    candidates = [f"{owner}:{cleaned}"]
+    if "/" in owner:
+        candidates.append(f"{owner.split('/', 1)[0]}:{cleaned}")
+    return tuple(candidates)
+
+
+def _owner_matches_task(owner: str, task: RunTask) -> bool:
+    return (
+        task.display_key == owner
+        or task.display_key == f"{owner}#gate"
+        or task.display_key.startswith(f"{owner}/")
+    )
+
+
+def _collect_manual_check_satisfied_criteria(
+    uow: UnitOfWork,
+    *,
+    run: Run,
+    tasks: Sequence[RunTask],
+    checks_by_task: Mapping[TaskId, Sequence[CheckExecution]],
+) -> set[str]:
+    """Satisfy manual criteria strictly from fresh passed manual check proofs bound to the revision."""
+    if run.revision_id is None:
+        return set()
+    try:
+        spec = get_revision_specification(uow, run.revision_id)
+    except NotFound:
+        return set()
+
+    spec_checks_by_id = {chk.id: chk for chk in spec.checks}
+    spec_checks_by_full_key = {f"{chk.owner}:{chk.key}": chk for chk in spec.checks}
+    latest_by_check_id: dict[UUID, tuple[CheckExecution, RunTask]] = {}
+    for task in tasks:
+        if task.status is not TaskStatus.ACCEPTED:
+            continue
+        for chk in checks_by_task.get(task.id, ()):
+            if chk.workspace_id != run.workspace_id:
+                continue
+            if chk.check_spec_id is not None:
+                spec_chk = spec_checks_by_id.get(chk.check_spec_id)
+                if spec_chk is None:
+                    continue
+                full_key = f"{spec_chk.owner}:{spec_chk.key}"
+                if chk.check_key not in {full_key, spec_chk.key}:
+                    continue
+            else:
+                spec_chk = spec_checks_by_full_key.get(chk.check_key)
+                if spec_chk is None or spec_chk.kind.value == "manual":
+                    continue
+            if not _owner_matches_task(spec_chk.owner, task):
+                continue
+            if task.carried_forward_from_task_id is None and (
+                chk.revision_id != run.revision_id or chk.run_id != run.id
+            ):
+                continue
+            prev = latest_by_check_id.get(spec_chk.id)
+            if prev is None or (chk.recorded_at, str(chk.id)) >= (prev[0].recorded_at, str(prev[0].id)):
+                latest_by_check_id[spec_chk.id] = (chk, task)
+
+    verified: set[str] = set()
+    for crit in spec.criteria:
+        if crit.verification_mode.value != "manual" or not crit.checks:
+            continue
+        has_manual_check = False
+        all_passed = True
+        for raw_ref in crit.checks:
+            matched_spec = next(
+                (
+                    spec_checks_by_full_key[cand]
+                    for cand in _normalize_criterion_check_ref(raw_ref, crit.owner)
+                    if cand in spec_checks_by_full_key
+                ),
+                None,
+            )
+            if matched_spec is None:
+                all_passed = False
+                break
+            if matched_spec.kind.value == "manual":
+                has_manual_check = True
+            entry = latest_by_check_id.get(matched_spec.id)
+            if entry is None:
+                all_passed = False
+                break
+            proof, owner_task = entry
+            if proof.outcome != "passed" or not _owner_matches_task(crit.owner, owner_task):
+                all_passed = False
+                break
+        if has_manual_check and all_passed:
+            verified.add(crit.key)
     return verified
 
 
@@ -257,14 +387,20 @@ def run_plan_acceptance(  # noqa: PLR0913 - explicit plan acceptance parameters
     tasks = uow.repo(RunTaskRepository).list_for_run(run_id)
     reviews_by_task = {t.id: _resolve_task_reviews(uow, t) for t in tasks}
     checks_by_task = {t.id: _resolve_task_check_proofs(uow, t) for t in tasks}
-    gate_criteria = _collect_gate_satisfied_criteria(uow, tasks)
+    gate_criteria = _collect_gate_satisfied_criteria(uow, tasks, bundle.spec_document)
     decision_criteria = _collect_decision_satisfied_criteria(
         uow,
         run_id=run_id,
         workspace_id=run.workspace_id,
         criterion_decision_ids=criterion_decision_ids,
     )
-    all_satisfied = tuple(sorted(gate_criteria | decision_criteria))
+    manual_check_criteria = _collect_manual_check_satisfied_criteria(
+        uow,
+        run=run,
+        tasks=tasks,
+        checks_by_task=checks_by_task,
+    )
+    all_satisfied = tuple(sorted(gate_criteria | decision_criteria | manual_check_criteria))
 
     evaluation = evaluate_plan_acceptance(
         tasks=tasks,
@@ -286,7 +422,9 @@ def run_plan_acceptance(  # noqa: PLR0913 - explicit plan acceptance parameters
         decided_by=decided_by,
         decided_at=now,
     )
-    uow.repo(PlanAcceptanceRepository).add(record)
+    full_revision = bundle.config_snapshot.get("planner.acceptance_scope") != "selection"
+    if full_revision or not evaluation.accepted:
+        uow.repo(PlanAcceptanceRepository).add(record)
     if not evaluation.accepted:
         raise PreconditionFailed(
             ErrorCode.NOT_ACCEPTABLE,
@@ -297,7 +435,8 @@ def run_plan_acceptance(  # noqa: PLR0913 - explicit plan acceptance parameters
         replace(run, status=RunStatus.COMPLETED, updated_at=now, row_version=run.row_version + 1),
         expected_version=run.row_version,
     )
-    uow.record(PlanAccepted(run_id=run_id, workspace_id=run.workspace_id, accepted=True))
+    if full_revision:
+        uow.record(PlanAccepted(run_id=run_id, workspace_id=run.workspace_id, accepted=True))
     return evaluation, record
 
 

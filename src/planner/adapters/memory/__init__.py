@@ -660,6 +660,9 @@ class MemoryRunRepository(_ExecutionTables):
             raise Conflict(ErrorCode.VERSION_CONFLICT, "run version conflict")
         tables.runs[run.id] = run
 
+    def lock_dispatch(self, project_id: ProjectId) -> None:
+        """The in-memory unit of work already holds the backend lock."""
+
     def list_active_for_project(self, project_id: ProjectId) -> tuple[Run, ...]:
         active = {RunStatus.CREATED, RunStatus.READY, RunStatus.RUNNING, RunStatus.PAUSED, RunStatus.WAITING}
         rows = [

@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, is_dataclass, replace
-from datetime import datetime
-from threading import Lock
+from datetime import timedelta
 from typing import Any, Literal, cast
 from uuid import UUID, uuid5
-from weakref import WeakKeyDictionary
 
 from planner.application_bus.client import EmbeddedClient, QueryMeta
 from planner.application_bus.context import AuthBasis
@@ -30,7 +27,7 @@ from planner.entrypoints.api.auth import (
     authenticate_session_cookie,
     request_auth_basis,
 )
-from planner.entrypoints.api.etag import encode_etag, parse_if_match, parse_if_none_match
+from planner.entrypoints.api.etag import check_version, encode_etag, parse_if_match, parse_if_none_match
 from planner.entrypoints.api.live_attempts import get_attempt_live_broker
 from planner.entrypoints.api.middleware import BodyPolicy
 from planner.entrypoints.api.request_context import request_meta
@@ -76,14 +73,17 @@ from planner.modules.artifacts.generated.queries import (
     ListFiles,
     ListFileVersions,
 )
+from planner.modules.execution.application.dispatch import stale_check_ids_for_task
 from planner.modules.execution.public import (
     TERMINAL_TASK_STATUSES,
     AssignmentRepository,
     AttemptRepository,
+    AttemptStage,
     AttemptState,
     BudgetRepository,
     CheckExecution,
     CheckExecutionRepository,
+    DecisionRecord,
     DecisionRecordRepository,
     DecisionRequest,
     ExecutionBundleRepository,
@@ -94,11 +94,15 @@ from planner.modules.execution.public import (
     RunStatus,
     RunTask,
     RunTaskRepository,
+    StageState,
     TaskStatus,
     advance_task,
     answer_decision_request,
+    cancel_run,
     canonical_digest,
     complete_run_if_terminal,
+    pause_run,
+    resume_run,
     schedule_ready_tasks,
     start_planned_run,
 )
@@ -109,6 +113,7 @@ from planner.modules.extensions.public import (
     builtin_resources_root,
     load_builtin_resources,
 )
+from planner.modules.planning.domain.calibration import calibration_findings, resolve_calibration, review_caps
 from planner.modules.planning.domain.check_spec import CheckKind, CheckSpec, ManualDefinition
 from planner.modules.planning.domain.compile_graph import compile_execution_graph
 from planner.modules.planning.domain.execution_spec_compiler import (
@@ -118,6 +123,7 @@ from planner.modules.planning.domain.execution_spec_compiler import (
     validate_execution_spec,
 )
 from planner.modules.planning.domain.phase import DesignState
+from planner.modules.planning.domain.review_requirement import RequiredReview
 from planner.modules.planning.domain.specification import from_document
 from planner.modules.planning.generated.commands import (
     AbandonDraft,
@@ -184,7 +190,6 @@ _TERMINAL_RUN_STATUS_WIRE: Mapping[RunStatus, str] = {
     RunStatus.COMPLETED: "succeeded",
 }
 _ATTEMPT_LIVE_RECHECK_SECONDS = 5.0
-_MAX_READINESS_REPORTS = 512
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,51 +227,8 @@ class _ExecutionInputs:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class _ReadinessReportRecord:
-    report_id: UUID
-    plan_id: PlanId
-    revision_id: RevisionId
-    revision_digest: str
-    status: Literal["ready", "ready_with_advisories", "not_ready"]
-    inputs_digest: str
-    start_request_digest: str
-    selected_task_keys: tuple[str, ...]
-    created_at: datetime
-
-
-class _ReadinessReportStore:
-    """Thread-safe bounded store binding readiness reports to validated execution inputs."""
-
-    def __init__(self, *, max_entries: int = _MAX_READINESS_REPORTS) -> None:
-        self._lock = Lock()
-        self._max = max_entries
-        self._reports: OrderedDict[UUID, _ReadinessReportRecord] = OrderedDict()
-
-    def put(self, record: _ReadinessReportRecord) -> None:
-        with self._lock:
-            self._reports[record.report_id] = record
-            self._reports.move_to_end(record.report_id)
-            while len(self._reports) > self._max:
-                self._reports.popitem(last=False)
-
-    def get(self, report_id: UUID) -> _ReadinessReportRecord | None:
-        with self._lock:
-            return self._reports.get(report_id)
-
-
-_READINESS_STORES_LOCK = Lock()
-_READINESS_STORES: WeakKeyDictionary[object, _ReadinessReportStore] = WeakKeyDictionary()
-
-
-def _get_readiness_store(app: App) -> _ReadinessReportStore:
-    key = getattr(app, "bus", app)
-    with _READINESS_STORES_LOCK:
-        store = _READINESS_STORES.get(key)
-        if store is None:
-            store = _ReadinessReportStore()
-            _READINESS_STORES[key] = store
-        return store
+_READINESS_OPERATION = "execution.revision_readiness"
+_READINESS_TTL = timedelta(minutes=30)
 
 
 def _parse_string_list(raw: object, field: str) -> tuple[str, ...]:
@@ -579,6 +541,9 @@ WEB_BODY_POLICIES: tuple[BodyPolicy, ...] = (
     BodyPolicy("POST", "/api/v1/plans/{plan_id}/restore", allow_empty_body=False),
     BodyPolicy("POST", "/api/v1/plans/{plan_id}/revisions/{revision_id}/readiness", allow_empty_body=True),
     BodyPolicy("POST", "/api/v1/plans/{plan_id}/runs", allow_empty_body=False),
+    BodyPolicy("POST", "/api/v1/runs/{run_id}/pause", allow_empty_body=True),
+    BodyPolicy("POST", "/api/v1/runs/{run_id}/resume", allow_empty_body=True),
+    BodyPolicy("POST", "/api/v1/runs/{run_id}/cancel", allow_empty_body=True),
     BodyPolicy("POST", "/api/v1/decision-requests/{request_id}/answer", allow_empty_body=False),
     BodyPolicy("POST", "/api/v1/check-executions/{check_execution_id}/verdict", allow_empty_body=False),
 )
@@ -793,14 +758,23 @@ def _run_to_view(
         except NotFound:
             revision_no = None
     try:
-        bundle_digest = uow.repo(ExecutionBundleRepository).get(run.id).spec_digest
+        bundle = uow.repo(ExecutionBundleRepository).get(run.id)
+        bundle_digest = bundle.spec_digest
+        acceptance_scope = bundle.config_snapshot.get("planner.acceptance_scope")
     except NotFound:
+        acceptance_scope = None
         bundle_digest = ""
     finished_at: str | None = (
         run.updated_at.isoformat() if run.status.value in {"completed", "failed", "cancelled"} else None
     )
     return {
         "run_id": str(run.id),
+        "project_id": str(run.project_id),
+        "revision_id": str(run.revision_id) if run.revision_id else None,
+        "acceptance_scope": acceptance_scope,
+        "selection": {"acceptance_scope": acceptance_scope, "task_keys": [task.display_key for task in tasks]}
+        if acceptance_scope
+        else None,
         "kind": run.kind.value,
         "plan_id": None if run.plan_id is None else str(run.plan_id),
         "plan_alias": plan_alias,
@@ -825,20 +799,203 @@ def _manual_check_id(task_id: TaskId, check_key: str) -> UUID:
     return uuid5(_MANUAL_CHECK_NS, f"{task_id}:{check_key}")
 
 
-def _task_blocking_reason(task: RunTask, open_requests: Sequence[DecisionRequest]) -> dict[str, Any] | None:
-    if task.status is TaskStatus.AWAITING_DECISION:
+def _latest_failed_stage(stages: Sequence[AttemptStage]) -> AttemptStage | None:
+    for st in reversed(stages):
+        if st.state in {StageState.FAILED, StageState.TIMED_OUT, StageState.CANCELLED}:
+            return st
+    return None
+
+
+def _blocking_reason_for_awaiting(
+    task: RunTask,
+    task_open_requests: Sequence[DecisionRequest],
+    stages: Sequence[AttemptStage],
+    decisions: Sequence[DecisionRecord],
+    checks: Sequence[CheckExecution],
+) -> dict[str, Any]:
+    if task_open_requests:
         return {
             "code": "WAITING_ANSWER",
             "message": "Ожидается ответ на запрос во входящих.",
             "resolver_role": "owner",
-            "open_request_ids": [str(r.id) for r in open_requests if r.task_id == task.id],
+            "open_request_ids": [str(r.id) for r in task_open_requests],
         }
+    latest_dec = decisions[-1] if decisions else None
+    current_stages = (
+        [s for s in stages if s.attempt_id == task.current_attempt_id]
+        if task.current_attempt_id is not None
+        else list(stages)
+    )
+    failed_stage = _latest_failed_stage(current_stages)
+    failed_checks = [c.check_key for c in checks if c.outcome in {"failed", "error"}]
+
+    if latest_dec is not None and latest_dec.action == "create_followups":
+        target = task.display_key.removesuffix("#gate")
+        detail = f" ({', '.join(failed_checks)})" if failed_checks else ""
+        payload: dict[str, Any] = {
+            "code": "FOLLOWUP_REQUIRED",
+            "message": (
+                f"Проверка{detail} не пройдена на {task.display_key}. "
+                f"Требуется доработка (адресат: owner / {target})."
+            ),
+            "resolver_role": "owner",
+            "action": "create_followups",
+            "target": target,
+            "reason_codes": list(latest_dec.reason_codes),
+        }
+        if failed_stage is not None:
+            payload["stage_id"] = failed_stage.stage_id
+            payload["stage_type"] = failed_stage.stage_type
+        if failed_checks:
+            payload["check_keys"] = failed_checks
+        return payload
+
+    reason_codes = list(latest_dec.reason_codes) if latest_dec is not None else []
+    error_code = (
+        failed_stage.error_code
+        if failed_stage is not None and failed_stage.error_code
+        else (reason_codes[0] if reason_codes else (latest_dec.blocking_code if latest_dec else None))
+    )
+    code = error_code or "ACTION_REQUIRED"
+    if failed_stage is not None:
+        err_text = failed_stage.error_code or failed_stage.outcome_kind or failed_stage.state.value
+        message = f"Стадия {failed_stage.stage_id} завершилась с ошибкой ({err_text}). Требуется действие владельца."
+    elif latest_dec is not None and latest_dec.blocking_code:
+        detail = ", ".join(reason_codes) if reason_codes else latest_dec.blocking_code
+        message = f"Задача остановлена ({detail}). Требуется действие владельца."
+    else:
+        message = "Задача остановлена и требует действия владельца."
+    escalated: dict[str, Any] = {
+        "code": code,
+        "message": message,
+        "resolver_role": "owner",
+        "action": "owner_intervention",
+    }
+    if reason_codes:
+        escalated["reason_codes"] = reason_codes
+    if failed_stage is not None:
+        escalated["stage_id"] = failed_stage.stage_id
+        escalated["stage_type"] = failed_stage.stage_type
+        escalated["error_code"] = failed_stage.error_code or failed_stage.outcome_kind or failed_stage.state.value
+    elif error_code is not None:
+        escalated["error_code"] = error_code
+    if failed_checks:
+        escalated["check_keys"] = failed_checks
+    return escalated
+
+
+def _task_blocking_reason(
+    task: RunTask,
+    open_requests: Sequence[DecisionRequest],
+    *,
+    stages: Sequence[AttemptStage] = (),
+    decisions: Sequence[DecisionRecord] = (),
+    checks: Sequence[CheckExecution] = (),
+) -> dict[str, Any] | None:
+    if task.status is TaskStatus.BLOCKED and task.current_attempt_id is not None:
+        current_stages = [s for s in stages if s.attempt_id == task.current_attempt_id]
+        failed_stage = _latest_failed_stage(current_stages)
+        if task.required_host_id is not None or failed_stage is not None:
+            recovery: dict[str, Any] = {
+                "code": "RECOVERY_REQUIRED",
+                "message": "Проверьте рабочую копию и последнюю попытку. Автоповтор остановлен.",
+                "resolver_role": "owner",
+                "action": "inspect_and_recover",
+            }
+            if failed_stage is not None:
+                err_text = failed_stage.error_code or failed_stage.outcome_kind or failed_stage.state.value
+                recovery["stage_id"] = failed_stage.stage_id
+                recovery["stage_type"] = failed_stage.stage_type
+                recovery["error_code"] = err_text
+                recovery["message"] = (
+                    f"Стадия {failed_stage.stage_id} завершилась с ошибкой ({err_text}). "
+                    "Проверьте рабочую копию и последнюю попытку. Автоповтор остановлен."
+                )
+            return recovery
+    if task.status is TaskStatus.AWAITING_DECISION:
+        task_open = [r for r in open_requests if r.task_id == task.id]
+        return _blocking_reason_for_awaiting(task, task_open, stages, decisions, checks)
     if task.status is TaskStatus.MANUAL_PENDING:
+        current_stages = (
+            [s for s in stages if s.attempt_id == task.current_attempt_id]
+            if task.current_attempt_id is not None
+            else list(stages)
+        )
+        latest_checks_stage = next((s for s in reversed(current_stages) if s.stage_type == "run_checks"), None)
+        if latest_checks_stage is not None and latest_checks_stage.state in {
+            StageState.FAILED,
+            StageState.TIMED_OUT,
+            StageState.CANCELLED,
+        }:
+            err_text = (
+                latest_checks_stage.error_code
+                or latest_checks_stage.outcome_kind
+                or latest_checks_stage.state.value
+            )
+            return {
+                "code": err_text,
+                "message": (
+                    f"Стадия {latest_checks_stage.stage_id} завершилась с ошибкой ({err_text}). "
+                    "Требуется действие владельца."
+                ),
+                "resolver_role": "owner",
+                "action": "owner_intervention",
+                "stage_id": latest_checks_stage.stage_id,
+                "stage_type": latest_checks_stage.stage_type,
+                "error_code": err_text,
+            }
         return {
             "code": "WAITING_MANUAL_CHECK",
             "message": "Ожидается результат ручной проверки.",
             "resolver_role": "owner",
         }
+    if task.status is TaskStatus.REWORK_REQUIRED:
+        failed_checks = [c.check_key for c in checks if c.outcome in {"failed", "error"}]
+        latest_dec = decisions[-1] if decisions else None
+        if failed_checks or (latest_dec is not None and latest_dec.action == "rework"):
+            detail = f" ({', '.join(failed_checks)})" if failed_checks else ""
+            rework: dict[str, Any] = {
+                "code": "REWORK_REQUIRED",
+                "message": f"Требуется доработка задачи {task.display_key}{detail}.",
+                "resolver_role": "executor",
+                "action": "rework",
+                "target": task.display_key,
+            }
+            if failed_checks:
+                rework["check_keys"] = failed_checks
+            if latest_dec is not None and latest_dec.reason_codes:
+                rework["reason_codes"] = list(latest_dec.reason_codes)
+            return rework
+    if task.status is TaskStatus.FAILED:
+        latest_dec = decisions[-1] if decisions else None
+        current_stages = (
+            [s for s in stages if s.attempt_id == task.current_attempt_id]
+            if task.current_attempt_id is not None
+            else list(stages)
+        )
+        failed_stage = _latest_failed_stage(current_stages)
+        failed_checks = [c.check_key for c in checks if c.outcome in {"failed", "error"}]
+        if failed_checks or failed_stage is not None or latest_dec is not None:
+            reason_codes = list(latest_dec.reason_codes) if latest_dec is not None else []
+            err_code = (
+                failed_stage.error_code
+                if failed_stage is not None and failed_stage.error_code
+                else (reason_codes[0] if reason_codes else "TASK_FAILED")
+            )
+            failed_payload: dict[str, Any] = {
+                "code": err_code,
+                "message": f"Задача {task.display_key} завершилась отказом ({err_code}).",
+                "resolver_role": "owner",
+                "action": "review_failure",
+            }
+            if failed_stage is not None:
+                failed_payload["stage_id"] = failed_stage.stage_id
+                failed_payload["stage_type"] = failed_stage.stage_type
+            if failed_checks:
+                failed_payload["check_keys"] = failed_checks
+            if reason_codes:
+                failed_payload["reason_codes"] = reason_codes
+            return failed_payload
     return None
 
 
@@ -847,8 +1004,16 @@ def _task_to_view(
     task: RunTask,
     *,
     open_requests: Sequence[DecisionRequest] = (),
+    prerequisites: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    stages = uow.repo(AttemptRepository).list_stages_for_task(task.id)
+    if prerequisites is None:
+        prerequisites = [
+            str(e.prerequisite_task_id)
+            for e in uow.repo(RunTaskRepository).edges_for_run(task.run_id)
+            if e.dependent_task_id == task.id
+        ]
+    attempt_repo = uow.repo(AttemptRepository)
+    stages = attempt_repo.list_stages_for_task(task.id)
     attempt_ids: list[UUID] = []
     seen_attempts: set[UUID] = set()
     if task.current_attempt_id is not None:
@@ -858,7 +1023,6 @@ def _task_to_view(
         if st.attempt_id not in seen_attempts:
             seen_attempts.add(st.attempt_id)
             attempt_ids.append(st.attempt_id)
-    attempt_repo = uow.repo(AttemptRepository)
     attempts_summary: list[dict[str, Any]] = []
     for aid in attempt_ids:
         try:
@@ -876,13 +1040,26 @@ def _task_to_view(
             pass
     attempts_summary.sort(key=lambda a: int(a["attempt_no"]))
     decisions = uow.repo(DecisionRecordRepository).list_for_task(task.id)
-    rework_rounds = sum(1 for d in decisions if d.action == "rework")
+    raw_checks = uow.repo(CheckExecutionRepository).list_for_task(task.id)
+    if task.current_attempt_id is not None:
+        stale_ids = stale_check_ids_for_task(attempt_repo, task, raw_checks)
+        latest_checks = tuple({c.check_key: c for c in raw_checks if c.id not in stale_ids}.values())
+    else:
+        latest_checks = tuple({c.check_key: c for c in raw_checks}.values())
     return {
         "task_id": str(task.id),
         "display_key": task.display_key,
         "kind": task.kind.value,
         "status": task.status.value,
-        "blocking_reason": _task_blocking_reason(task, open_requests),
+        "blocking_reason": _task_blocking_reason(
+            task,
+            open_requests,
+            stages=stages,
+            decisions=decisions,
+            checks=latest_checks,
+        ),
+        "output_digest": task.output_digest,
+        "required_host_id": str(task.required_host_id) if task.required_host_id else None,
         "review_mode": task.review_mode,
         "review_profile": task.review_profile,
         "work_policy": None,
@@ -890,10 +1067,10 @@ def _task_to_view(
         "accepted_output_id": str(task.current_attempt_id)
         if task.status is TaskStatus.ACCEPTED and task.current_attempt_id is not None
         else None,
-        "check_fix_rounds": rework_rounds,
-        "review_rounds": 0,
+        "check_fix_rounds": task.check_fix_rounds,
+        "review_rounds": task.review_rounds,
         "row_version": task.row_version,
-        "depends_on": [],
+        "depends_on": list(prerequisites),
     }
 
 
@@ -960,6 +1137,7 @@ def _find_pending_manual_check(
                 t for t in task_repo.list_for_run(active_run.id) if t.status is TaskStatus.MANUAL_PENDING
             )
 
+    attempt_repo = uow.repo(AttemptRepository)
     check_repo = uow.repo(CheckExecutionRepository)
     for t in candidate_tasks:
         if t.status is not TaskStatus.MANUAL_PENDING:
@@ -967,7 +1145,9 @@ def _find_pending_manual_check(
         manual_specs = _frozen_manual_check_specs(uow, t)
         if not manual_specs:
             continue
-        recorded_keys = {c.check_key for c in check_repo.list_for_task(t.id)}
+        task_checks = check_repo.list_for_task(t.id)
+        stale_ids = stale_check_ids_for_task(attempt_repo, t, task_checks)
+        recorded_keys = {c.check_key for c in task_checks if c.id not in stale_ids}
         candidate_keys, payload_by_key = _extract_task_pending_manual_checks(
             uow,
             task=t,
@@ -1024,15 +1204,31 @@ def _extract_task_pending_manual_checks(
     recorded_keys: set[str],
     manual_specs: Mapping[str, CheckSpec],
 ) -> tuple[list[str], dict[str, Mapping[str, Any]]]:
-    stages = (
-        uow.repo(AttemptRepository).list_stages(task.current_attempt_id)
-        if task.current_attempt_id is not None
-        else uow.repo(AttemptRepository).list_stages_for_task(task.id)
+    if task.current_attempt_id is None:
+        return [], {}
+    stages = uow.repo(AttemptRepository).list_stages(task.current_attempt_id)
+    latest_output_seq = max(
+        (
+            st.seq
+            for st in stages
+            if st.stage_type == "agent_step"
+            and st.state is StageState.SUCCEEDED
+            and st.outcome_kind == "success"
+        ),
+        default=0,
     )
+    latest_checks_by_stage: dict[str, AttemptStage] = {}
+    for st in stages:
+        if st.stage_type == "run_checks" and (latest_output_seq == 0 or st.seq > latest_output_seq):
+            latest_checks_by_stage[st.stage_id] = st
     candidate_keys: list[str] = []
     payload_by_key: dict[str, Mapping[str, Any]] = {}
-    for st in stages:
-        if st.stage_type != "run_checks" or st.outcome_kind != "manual_pending" or st.result_payload is None:
+    for st in latest_checks_by_stage.values():
+        if (
+            st.state is not StageState.SUCCEEDED
+            or st.outcome_kind != "manual_pending"
+            or st.result_payload is None
+        ):
             continue
         raw_checks = st.result_payload.get("checks")
         if not isinstance(raw_checks, Sequence) or isinstance(raw_checks, (str, bytes)):
@@ -1045,7 +1241,12 @@ def _extract_task_pending_manual_checks(
                 continue
             ck = str(item.get("check_key", "")).strip()
             if ck and ck in manual_specs and ck not in recorded_keys:
-                payload_by_key[ck] = item
+                raw_id = item.get("check_execution_id")
+                try:
+                    resolved_id = UUID(str(raw_id)) if raw_id is not None else uuid5(st.id, ck)
+                except ValueError:
+                    resolved_id = uuid5(st.id, ck)
+                payload_by_key[ck] = {**item, "check_execution_id": str(resolved_id)}
                 if ck not in candidate_keys:
                     candidate_keys.append(ck)
     return candidate_keys, payload_by_key
@@ -1060,9 +1261,13 @@ def _pending_manual_checks_for_run(
 ) -> list[dict[str, Any]]:
     del rev_checks
     items: list[dict[str, Any]] = []
-    recorded_by_task = {
-        t.id: {c.check_key for c in uow.repo(CheckExecutionRepository).list_for_task(t.id)} for t in tasks
-    }
+    attempt_repo = uow.repo(AttemptRepository)
+    check_repo = uow.repo(CheckExecutionRepository)
+    recorded_by_task: dict[TaskId, set[str]] = {}
+    for t in tasks:
+        task_checks = check_repo.list_for_task(t.id)
+        stale_ids = stale_check_ids_for_task(attempt_repo, t, task_checks)
+        recorded_by_task[t.id] = {c.check_key for c in task_checks if c.id not in stale_ids}
     for task in tasks:
         if task.status is not TaskStatus.MANUAL_PENDING:
             continue
@@ -1240,17 +1445,8 @@ def _list_decision_requests_for_scope(
     return results
 
 
-def _read_config_entries_map(
-    app: App,
-    uow: UnitOfWork,
-    *,
-    scope_id: ScopeId,
-) -> dict[str, Any]:
-    effective = app.config.effective(
-        uow.repo(ConfigStore),
-        uow.repo(ScopeTree),
-        ScopeRef(ScopeKind.PROJECT, scope_id),
-    )
+def _read_config_entries_map(app: App, uow: UnitOfWork, *, scope: ScopeRef) -> dict[str, Any]:
+    effective = app.config.effective(uow.repo(ConfigStore), uow.repo(ScopeTree), scope)
     out: dict[str, Any] = {}
     for sec in app.settings.sections():
         for key in sec.keys:
@@ -2161,11 +2357,10 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
         body = await _json_body(request, allow_empty=True)
         inputs = _parse_execution_inputs(body)
         _client, basis, meta = _bound_client(request)
-        readiness_store = _get_readiness_store(app)
 
         def _check() -> dict[str, Any]:
             now = app.clock.now()
-            with app.uow_factory(meta, readonly=True) as uow:
+            with app.uow_factory(meta, readonly=False) as uow:
                 plan = uow.repo(PlanRepository).get(plan_id)
                 _require_scope_permission(uow, basis, ScopeId(plan.project_id), "plan.read")
                 rev_repo = uow.repo(RevisionRepository)
@@ -2227,10 +2422,14 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                     for failure in validation_report.rule_failures
                 )
 
+                calibration = resolve_calibration(spec_model, inputs.overrides)
                 selected_keys: tuple[str, ...] = ()
+                all_keys: tuple[str, ...] = ()
                 try:
                     graph = compile_execution_graph(spec_model, rev_meta.id)
-                    compiled = compile_revision_to_execution_spec(spec_model, rev_meta)
+                    compiled = compile_revision_to_execution_spec(
+                        spec_model, rev_meta, calibration=calibration
+                    )
                 except PlannerError as exc:
                     findings_json.append(
                         {
@@ -2244,6 +2443,7 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                         }
                     )
                 else:
+                    all_keys = tuple(t.task_key for t in compiled.tasks)
                     task_phase_by_key = {node.task_key: node.phase_key for node in graph.tasks}
                     valid_phases = frozenset(p.key for p in spec_model.phases)
                     selected_keys, sel_findings = _resolve_selected_tasks(
@@ -2253,6 +2453,7 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                         inputs=inputs,
                     )
                     findings_json.extend(sel_findings)
+                    findings_json.extend(calibration_findings(graph, selected_keys, calibration, spec_model))
                     selected_phases = {task_phase_by_key[k] for k in selected_keys if k in task_phase_by_key}
                     skeleton_phases = {
                         p.key for p in spec_model.phases if p.design_state is DesignState.SKELETON
@@ -2298,21 +2499,23 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                 inputs_digest = canonical_digest(digest_basis)
                 start_request_digest = inputs_digest
                 report_id = app.ids.new_id()
-                readiness_store.put(
-                    _ReadinessReportRecord(
-                        report_id=report_id,
-                        plan_id=plan.id,
-                        revision_id=revision_id,
-                        revision_digest=rev_meta.content_digest,
-                        status=status,
-                        inputs_digest=inputs_digest,
-                        start_request_digest=start_request_digest,
-                        selected_task_keys=selected_keys,
+                # Shared, principal-bound receipt. A different API process can start this revision.
+                uow.repo(IdempotencyStore).put(
+                    IdempotencyReceipt(
+                        workspace_id=plan.workspace_id,
+                        principal_id=basis.actor.principal_id,
+                        operation=_READINESS_OPERATION,
+                        key=str(report_id),
+                        request_digest=inputs_digest,
+                        result={"status": status, "selected_task_keys": list(selected_keys)},
                         created_at=now,
+                        expires_at=now + _READINESS_TTL,
                     )
                 )
+                uow.commit()
                 return {
                     "report_id": str(report_id),
+                    "expires_at": (now + _READINESS_TTL).isoformat(),
                     "status": status,
                     "findings": findings_json,
                     "estimate": {
@@ -2321,7 +2524,10 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                     },
                     "inputs_digest": inputs_digest,
                     "start_request_digest": start_request_digest,
+                    "selected_task_keys": list(selected_keys),
+                    "acceptance_scope": "revision" if all_keys and all_keys == selected_keys else "selection",
                     "work_policies": {},
+                    "calibration": calibration.snapshot(),
                 }
 
         return JSONResponse(await run_in_threadpool(_check), status_code=200)
@@ -2340,15 +2546,21 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
         readiness_report_id = _uuid(raw_report_id, "readiness_report_id")
         inputs = _parse_execution_inputs(body)
         _client, basis, meta = _bound_client(request)
-        req_digest = str(canonical_digest({"plan_id": str(plan_id), **body}))
-        readiness_store = _get_readiness_store(app)
+        # A fresh preview of the same request has a different receipt but the same intent.
+        req_digest = str(
+            canonical_digest(
+                {
+                    "plan_id": str(plan_id),
+                    "request": {k: v for k, v in body.items() if k != "readiness_report_id"},
+                }
+            )
+        )
 
         def _start() -> tuple[dict[str, Any], bool]:
             now = app.clock.now()
             with app.uow_factory(meta, readonly=False) as uow:
                 plan = uow.repo(PlanRepository).get(plan_id)
                 _require_scope_permission(uow, basis, ScopeId(plan.project_id), "run.start")
-                cfg = _read_config_entries_map(app, uow, scope_id=ScopeId(plan.project_id))
                 replayed = _extract_idempotency_receipt(
                     uow,
                     workspace_id=plan.workspace_id,
@@ -2369,21 +2581,16 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                         details={"revision_id": str(revision_id)},
                     )
 
-                report = readiness_store.get(readiness_report_id)
+                report = uow.repo(IdempotencyStore).get(
+                    plan.workspace_id,
+                    basis.actor.principal_id,
+                    _READINESS_OPERATION,
+                    str(readiness_report_id),
+                )
                 if report is None:
                     raise PreconditionFailed(
                         ErrorCode.READINESS_REQUIRED,
                         "Readiness report not found; re-run readiness check",
-                        details={"readiness_report_id": str(readiness_report_id)},
-                    )
-                if (
-                    report.plan_id != plan.id
-                    or report.revision_id != revision_id
-                    or report.revision_digest != rev_meta.content_digest
-                ):
-                    raise PreconditionFailed(
-                        ErrorCode.READINESS_REQUIRED,
-                        "Readiness report does not match the requested plan revision",
                         details={"readiness_report_id": str(readiness_report_id)},
                     )
                 expected_start_digest = canonical_digest(
@@ -2393,13 +2600,13 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                         revision_digest=rev_meta.content_digest,
                     )
                 )
-                if report.start_request_digest != expected_start_digest:
+                if report.request_digest != expected_start_digest:
                     raise PreconditionFailed(
                         ErrorCode.READINESS_REQUIRED,
                         "Start run inputs do not match the validated readiness report",
                         details={"readiness_report_id": str(readiness_report_id)},
                     )
-                if report.status == "not_ready":
+                if report.result["status"] not in ("ready", "ready_with_advisories"):
                     raise PreconditionFailed(
                         ErrorCode.PLAN_NOT_READY,
                         "Cannot start run: readiness report status is not_ready",
@@ -2409,9 +2616,25 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                 raw_doc = rev_repo.get_document(revision_id)
                 spec_model, _findings = from_document(cast("Any", specification_doc_from_json(raw_doc)))
                 graph = compile_execution_graph(spec_model, rev_meta.id)
-                compiled = compile_revision_to_execution_spec(spec_model, rev_meta)
-                selected_set = frozenset(report.selected_task_keys)
+                calibration = resolve_calibration(spec_model, inputs.overrides)
+                compiled = compile_revision_to_execution_spec(spec_model, rev_meta, calibration=calibration)
+                selected_keys = cast("list[str]", report.result["selected_task_keys"])
+                selected_set = frozenset(selected_keys)
                 filtered_spec = _subset_execution_spec(compiled, selected_set)
+                try:
+                    record = uow.repo(ScopeRegistry).ancestors(ScopeId(plan.id))[-1]
+                    scope = ScopeRef(record.kind, record.id)
+                except NotFound:
+                    scope = ScopeRef(ScopeKind.PROJECT, ScopeId(plan.project_id))
+                cfg = _read_config_entries_map(app, uow, scope=scope)
+                cfg["planner.calibration"] = calibration.snapshot()
+                cfg["planner.review_independence"] = {
+                    item.key: item.review.independence
+                    for item in spec_model.items
+                    if isinstance(item.review, RequiredReview)
+                }
+                cfg["planner.review_caps"] = review_caps(spec_model, graph, selected_set)
+                cfg["planner.policy"] = calibration.policy()
                 entity_bindings = {
                     node.task_key: (node.entity_id, node.entity_kind.value)
                     for node in graph.tasks
@@ -2422,7 +2645,7 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                 uow.repo(ScopeRegistry).create(
                     run_scope_id,
                     ScopeKind.RUN,
-                    parent=ScopeId(plan.project_id),
+                    parent=scope.id,
                     workspace_id=plan.workspace_id,
                 )
                 run, bundle, tasks = start_planned_run(
@@ -2438,6 +2661,10 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                     ids=app.ids,
                     now=now,
                     config_snapshot=cfg,
+                    policy_digest=canonical_digest(
+                        {"policy": cfg["planner.policy"], "caps": cfg["planner.review_caps"]}
+                    ),
+                    max_units=calibration.max_units,
                     entity_bindings=entity_bindings,
                 )
                 ready_ids = schedule_ready_tasks(uow, run_id=run.id, now=now)
@@ -2447,6 +2674,9 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                     "task_count": len(tasks),
                     "ready_task_ids": [str(tid) for tid in ready_ids],
                     "bundle_digest": str(bundle.spec_digest),
+                    "calibration": calibration.snapshot(),
+                    "acceptance_scope": bundle.config_snapshot["planner.acceptance_scope"],
+                    "selected_task_keys": list(selected_keys),
                     "queued": True,
                 }
                 _save_idempotency_receipt(
@@ -2518,6 +2748,58 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
         payload, cursor = await run_in_threadpool(_load)
         return JSONResponse(payload, status_code=200, headers=_cursor_headers_int(cursor))
 
+    async def control_run(request: Request) -> Response:
+        run_id = RunId(_uuid(request.path_params["run_id"], "run_id"))
+        verb = str(request.scope["path"]).rstrip("/").rsplit("/", 1)[-1]
+        _client, basis, meta = _bound_client(request)
+        body = await _json_body(request, allow_empty=True)
+        expected = parse_if_match(request.headers.get("if-match"), required=False)
+        if set(body) - {"reason"} or not isinstance(body.get("reason", ""), str):
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Run controls only accept a reason")
+        operation = f"execution.{verb}_run"
+        digest = str(
+            canonical_digest({"run_id": str(run_id), "action": verb, "body": body, "version": expected})
+        )
+
+        def _control() -> tuple[dict[str, Any], bool]:
+            with app.uow_factory(meta, readonly=False) as uow:
+                run = uow.repo(RunRepository).get(run_id)
+                _require_scope_permission(uow, basis, ScopeId(run.project_id), "run.control")
+                replay = _extract_idempotency_receipt(
+                    uow,
+                    workspace_id=run.workspace_id,
+                    basis=basis,
+                    meta=meta,
+                    operation=operation,
+                    req_digest=digest,
+                )
+                if replay is not None:
+                    return replay, True
+                if expected is not None:
+                    check_version(expected, run.row_version)
+                action = {"pause": pause_run, "resume": resume_run, "cancel": cancel_run}[verb]
+                updated = action(uow, run_id=run_id, now=app.clock.now())
+                result = {
+                    "run_id": str(run_id),
+                    "status": _run_wire_status(updated.status),
+                    "row_version": updated.row_version,
+                }
+                _save_idempotency_receipt(
+                    uow,
+                    app=app,
+                    workspace_id=run.workspace_id,
+                    basis=basis,
+                    meta=meta,
+                    operation=operation,
+                    req_digest=digest,
+                    response_json=result,
+                )
+                uow.commit()
+                return result, False
+
+        result, replayed = await run_in_threadpool(_control)
+        return JSONResponse(result, headers={"Idempotency-Replayed": "true"} if replayed else {})
+
     async def get_run(request: Request) -> Response:
         run_id = RunId(_uuid(request.path_params["run_id"], "run_id"))
         _client, basis, meta = _bound_client(request)
@@ -2544,8 +2826,14 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                 tasks = uow.repo(RunTaskRepository).list_for_run(run_id)
                 edges = uow.repo(RunTaskRepository).edges_for_run(run_id)
                 open_reqs = uow.repo(InboxRepository).list_open_for_run(run_id)
+                deps: dict[TaskId, list[str]] = {}
+                for edge in edges:
+                    deps.setdefault(edge.dependent_task_id, []).append(str(edge.prerequisite_task_id))
                 return {
-                    "tasks": [_task_to_view(uow, t, open_requests=open_reqs) for t in tasks],
+                    "tasks": [
+                        _task_to_view(uow, t, open_requests=open_reqs, prerequisites=deps.get(t.id, ()))
+                        for t in tasks
+                    ],
                     "edges": [
                         {
                             "dependent_task_id": str(e.dependent_task_id),
@@ -2933,6 +3221,15 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
         verdict = str(body.get("verdict", "")).strip().lower()
         if verdict not in {"pass", "fail"}:
             raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "verdict must be 'pass' or 'fail'")
+        expected_revision = body.get("expected_revision")
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 1):
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "expected_revision must be a positive integer",
+                details={"field": "expected_revision"},
+            )
+        raw_revision_id = body.get("revision_id")
+        expected_revision_id = _uuid(raw_revision_id, "revision_id") if raw_revision_id is not None else None
         outcome = "passed" if verdict == "pass" else "failed"
         _client, basis, meta = _bound_client(request)
         authorizer = RbacAuthorizer(app.clock)
@@ -2966,6 +3263,31 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
                     required_role_name=manual_def.actor_role,
                     check_key=target_check_key,
                 )
+                if target_run.emergency_stopped or target_run.status is not RunStatus.RUNNING:
+                    raise PreconditionFailed(
+                        ErrorCode.RUN_NOT_ACTIVE,
+                        f"Cannot record manual verdict on run with status {target_run.status.value}",
+                        details={"run_id": str(target_run.id), "status": target_run.status.value},
+                    )
+                if expected_revision is not None and target_task.row_version != expected_revision:
+                    raise Conflict(
+                        ErrorCode.VERSION_CONFLICT,
+                        "manual check version conflict",
+                        details={"expected": expected_revision, "actual": target_task.row_version},
+                    )
+                if expected_revision_id is not None and target_task.revision_id != RevisionId(
+                    expected_revision_id
+                ):
+                    raise Conflict(
+                        ErrorCode.VERSION_CONFLICT,
+                        "manual check does not belong to requested revision_id",
+                        details={
+                            "expected_revision_id": str(expected_revision_id),
+                            "actual_revision_id": (
+                                None if target_task.revision_id is None else str(target_task.revision_id)
+                            ),
+                        },
+                    )
                 uow.repo(CheckExecutionRepository).add(
                     CheckExecution(
                         id=check_exec_id,
@@ -3369,6 +3691,9 @@ def build_web_routes(app: App) -> tuple[AsgiRoute, ...]:  # noqa: PLR0915
             methods=("GET",),
             name="web_execution_detail",
         ),
+        AsgiRoute("/api/v1/runs/{run_id}/pause", control_run, methods=("POST",), name="web_pause_run"),
+        AsgiRoute("/api/v1/runs/{run_id}/resume", control_run, methods=("POST",), name="web_resume_run"),
+        AsgiRoute("/api/v1/runs/{run_id}/cancel", control_run, methods=("POST",), name="web_cancel_run"),
         AsgiRoute("/api/v1/runs/{run_id}", get_run, methods=("GET",), name="web_get_run"),
         AsgiRoute("/api/v1/runs/{run_id}/tasks", get_run_tasks, methods=("GET",), name="web_get_run_tasks"),
         AsgiRoute(

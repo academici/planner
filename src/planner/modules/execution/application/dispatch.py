@@ -80,6 +80,7 @@ __all__ = [
     "heartbeat_assignment",
     "record_stage_result",
     "schedule_ready_tasks",
+    "stale_check_ids_for_task",
 ]
 
 _CHECK_UUID_NS: Final = UUID("4e86a93f-9d60-4f88-9f97-4f8b92e15b4c")
@@ -100,6 +101,7 @@ _ACTION_TO_STATUS: Mapping[str, TaskStatus] = {
     "run_stage": TaskStatus.EXECUTING,
     "accept": TaskStatus.ACCEPTED,
     "rework": TaskStatus.REWORK_REQUIRED,
+    "create_followups": TaskStatus.AWAITING_DECISION,
     "new_attempt": TaskStatus.READY,
     "wait_for": TaskStatus.AWAITING_DECISION,
     "escalate": TaskStatus.AWAITING_DECISION,
@@ -189,6 +191,7 @@ def schedule_ready_tasks(
     *,
     run_id: RunId,
     limit: int | None = None,
+    host_id: HostId | None = None,
     now: datetime | None = None,
 ) -> tuple[TaskId, ...]:
     """Select assignable tasks for ``run_id`` exclusively via ``orch_native.select_ready_tasks``."""
@@ -228,6 +231,24 @@ def schedule_ready_tasks(
         "edges": [e.to_wire() for e in edges],
         "in_flight": [t.to_scheduling_wire() for t in in_flight],
     }
+    if host_id is not None:
+        scheduling_input["eligible_ids"] = [str(t.id) for t in tasks if t.required_host_id in (None, host_id)]
+    # A worker awaiting a decision or resuming a sealed candidate retains its write
+    # footprint without consuming a compute slot. Other runs can still use disjoint paths.
+    pending = [
+        t
+        for t in tasks
+        if t.current_attempt_id and t.status not in TERMINAL_TASK_STATUSES and t not in in_flight
+    ]
+    if run.kind is RunKind.PLAN:
+        for other in uow.repo(RunRepository).list_active_for_project(run.project_id):
+            if other.id != run.id:
+                pending.extend(
+                    t
+                    for t in task_repo.list_for_run(other.id)
+                    if t.current_attempt_id and t.status not in TERMINAL_TASK_STATUSES
+                )
+    scheduling_input["pending_scopes"] = [t.to_scheduling_wire() for t in pending]
     chosen_ids = select_ready_tasks(scheduling_input, limit=limit)
     return tuple(TaskId(UUID(raw_id)) for raw_id in chosen_ids)
 
@@ -244,7 +265,9 @@ def claim_assignment(
     lease_ttl_seconds: int = 300,
 ) -> tuple[Assignment, AssignmentLease, Attempt, RunTask]:
     """Issue a fenced worker assignment and monotonic ``fencing_token`` for ``task_id``."""
-    run = uow.repo(RunRepository).get(run_id)
+    runs = uow.repo(RunRepository)
+    runs.lock_dispatch(runs.get(run_id).project_id)
+    run = runs.get(run_id)
     if run.emergency_stopped or run.status is not RunStatus.RUNNING:
         raise PreconditionFailed(
             ErrorCode.RUN_NOT_ACTIVE,
@@ -277,7 +300,7 @@ def claim_assignment(
             details={"assignment_id": str(active.id)},
         )
 
-    selectable = schedule_ready_tasks(uow, run_id=run_id, now=now)
+    selectable = schedule_ready_tasks(uow, run_id=run_id, host_id=host_id, now=now)
     if task_id not in selectable:
         raise PreconditionFailed(
             ErrorCode.INVALID_TRANSITION,
@@ -847,6 +870,99 @@ def _frozen_manual_check_keys(uow: UnitOfWork, task: RunTask) -> frozenset[str]:
     return frozenset(manual_keys)
 
 
+def _stage_mentions_check_key(st: AttemptStage, check_key: str) -> bool:
+    if st.result_payload is None:
+        return False
+    raw_checks = st.result_payload.get("checks")
+    if not isinstance(raw_checks, Sequence) or isinstance(raw_checks, (str, bytes)):
+        return False
+    return any(
+        isinstance(item, Mapping)
+        and str(cast("Mapping[str, Any]", item).get("check_key", "")).strip() == check_key
+        for item in cast("Sequence[object]", raw_checks)
+    )
+
+
+def stale_check_ids_for_task(
+    attempt_repo: AttemptRepository,
+    task: RunTask,
+    check_records: Sequence[CheckExecution],
+) -> set[UUID]:
+    """Return ``CheckExecution`` UUIDs from old attempts, pre-output checks, or changed trees."""
+    if not check_records:
+        return set()
+    all_stages = attempt_repo.list_stages_for_task(task.id)
+    check_stages = [st for st in all_stages if st.stage_type == "run_checks"]
+    if not check_stages:
+        return set()
+    current_stages = (
+        [st for st in all_stages if st.attempt_id == task.current_attempt_id]
+        if task.current_attempt_id is not None
+        else []
+    )
+    attempt_start = min((st.started_at for st in current_stages), default=None)
+    latest_output_stage = max(
+        (
+            st
+            for st in current_stages
+            if st.stage_type == "agent_step"
+            and st.state is StageState.SUCCEEDED
+            and st.outcome_kind == "success"
+        ),
+        key=lambda st: st.seq,
+        default=None,
+    )
+    latest_output_seq = latest_output_stage.seq if latest_output_stage is not None else 0
+    output_cutoff = (
+        (latest_output_stage.finished_at or latest_output_stage.started_at)
+        if latest_output_stage is not None
+        else None
+    )
+
+    fresh_check_stages: list[AttemptStage] = []
+    stale_check_stages: list[tuple[AttemptStage, bool, bool, bool]] = []
+    for st in check_stages:
+        is_old_attempt = task.current_attempt_id is None or st.attempt_id != task.current_attempt_id
+        is_before_latest_output = not is_old_attempt and latest_output_seq > 0 and st.seq < latest_output_seq
+        is_tree_changed = st.outcome_kind == "tree_changed" or (
+            st.result_payload is not None and st.result_payload.get("tree_changed") is True
+        )
+        if is_old_attempt or is_before_latest_output or is_tree_changed:
+            stale_check_stages.append((st, is_old_attempt, is_before_latest_output, is_tree_changed))
+        else:
+            fresh_check_stages.append(st)
+
+    stale_ids: set[UUID] = set()
+    for chk in check_records:
+        if any(chk.id == uuid5(st.id, chk.check_key) for st in fresh_check_stages):
+            continue
+        if any(
+            chk.id == uuid5(st.id, chk.check_key)
+            and (is_old_attempt or is_before_latest_output or chk.outcome == "passed")
+            for st, is_old_attempt, is_before_latest_output, _is_tree_changed in stale_check_stages
+        ):
+            stale_ids.add(chk.id)
+            continue
+        if output_cutoff is not None and chk.recorded_at < output_cutoff:
+            stale_ids.add(chk.id)
+            continue
+        if attempt_start is not None and chk.recorded_at < attempt_start:
+            stale_ids.add(chk.id)
+            continue
+        matching_fresh = [st for st in fresh_check_stages if _stage_mentions_check_key(st, chk.check_key)]
+        if matching_fresh:
+            fresh_cutoff = max(st.finished_at or st.started_at for st in matching_fresh)
+            if chk.recorded_at < fresh_cutoff:
+                stale_ids.add(chk.id)
+        elif any(
+            (is_old_attempt or is_before_latest_output or chk.outcome == "passed")
+            and (_stage_mentions_check_key(st, chk.check_key) or task.current_attempt_id is None)
+            for st, is_old_attempt, is_before_latest_output, _is_tree_changed in stale_check_stages
+        ):
+            stale_ids.add(chk.id)
+    return stale_ids
+
+
 def _parse_stage_check_items(
     uow: UnitOfWork,
     *,
@@ -871,6 +987,31 @@ def _parse_stage_check_items(
                 ErrorCode.SCHEMA_INVALID,
                 f"checks[{idx}] requires non-empty check_key and valid outcome",
             )
+        if check_key not in task.checks or check_key in by_key:
+            raise ValidationFailed(ErrorCode.INVALID_REFERENCE, "Unknown or duplicate check key")
+        expected_exec_id = uuid5(stage.id, check_key)
+        if "check_execution_id" in item:
+            raw_exec_id = item["check_execution_id"]
+            if not isinstance(raw_exec_id, str):
+                raise ValidationFailed(
+                    ErrorCode.SCHEMA_INVALID,
+                    f"checks[{idx}].check_execution_id must be a UUID string",
+                    details={"field": "checks"},
+                )
+            try:
+                supplied_exec_id = UUID(raw_exec_id)
+            except ValueError:
+                raise ValidationFailed(
+                    ErrorCode.SCHEMA_INVALID,
+                    f"checks[{idx}].check_execution_id must be a valid UUID",
+                    details={"field": "checks"},
+                ) from None
+            if supplied_exec_id != expected_exec_id:
+                raise ValidationFailed(
+                    ErrorCode.INVALID_REFERENCE,
+                    f"foreign or stale check_execution_id for check {check_key!r}",
+                    details={"field": "checks", "check_key": check_key},
+                )
         status = str(item.get("status", "")).strip()
         if state is not StageState.SUCCEEDED and (outcome == "manual_pending" or status == "manual_pending"):
             raise ValidationFailed(
@@ -903,7 +1044,7 @@ def _parse_stage_check_items(
             )
         raw_spec_id = item.get("check_spec_id")
         spec_id = None if raw_spec_id is None else EntityId(UUID(str(raw_spec_id)))
-        rec_id = ids.new_id() if ids is not None else uuid5(_CHECK_UUID_NS, f"{stage.id}:{idx}:{check_key}")
+        rec_id = expected_exec_id if "check_execution_id" in item or ids is None else ids.new_id()
         validated.append(
             CheckExecution(
                 id=rec_id,
@@ -979,6 +1120,16 @@ def _record_stage_checks(
                 details={"task_key": task.display_key},
             )
 
+    tree_changed = resolved_outcome == "tree_changed" or (
+        result_payload is not None and result_payload.get("tree_changed") is True
+    )
+    worktree_dirty = result_payload is not None and result_payload.get("worktree_dirty") is True
+    if state is StageState.SUCCEEDED and (tree_changed or worktree_dirty):
+        raise PreconditionFailed(
+            ErrorCode.NOT_ACCEPTABLE,
+            "run_checks cannot succeed on a dirty or changed tree",
+            details={"task_key": task.display_key},
+        )
     if state is StageState.SUCCEEDED and task.checks:
         missing_or_failed = [
             req_key
@@ -1002,6 +1153,8 @@ def _record_stage_checks(
             )
 
     for record in validated:
+        if tree_changed and record.outcome == "passed":
+            continue
         check_repo.add(record)
 
 
@@ -1216,7 +1369,13 @@ def record_stage_result(  # noqa: PLR0913 - explicit stage result submission fie
         task,
         status=TaskStatus.READY if complete_assignment else task.status,
         output_digest=effective_output_digest or task.output_digest,
-        review_rounds=task.review_rounds + (1 if current_stage.stage_type == "agent_review" else 0),
+        review_rounds=task.review_rounds
+        + (
+            1
+            if current_stage.stage_type == "agent_review"
+            and resolved_outcome in {"verdict_green", "verdict_red", "verdict_attention"}
+            else 0
+        ),
         check_fix_rounds=task.check_fix_rounds
         + (1 if current_stage.stage_type == "run_checks" and state is StageState.FAILED else 0),
         last_activity_at=now,
@@ -1245,9 +1404,27 @@ def _append_pending_manual_checks_wire(
     checks_wire: list[dict[str, Any]],
     recorded_keys: set[str],
 ) -> None:
-    manual_keys: frozenset[str] | None = None
+    latest_output_seq = max(
+        (
+            st.seq
+            for st in stages
+            if st.stage_type == "agent_step"
+            and st.state is StageState.SUCCEEDED
+            and st.outcome_kind == "success"
+        ),
+        default=0,
+    )
+    latest_checks_by_stage: dict[str, AttemptStage] = {}
     for st in stages:
-        if st.stage_type != "run_checks" or st.outcome_kind != "manual_pending" or st.result_payload is None:
+        if st.stage_type == "run_checks" and (latest_output_seq == 0 or st.seq > latest_output_seq):
+            latest_checks_by_stage[st.stage_id] = st
+    manual_keys: frozenset[str] | None = None
+    for st in latest_checks_by_stage.values():
+        if (
+            st.state is not StageState.SUCCEEDED
+            or st.outcome_kind != "manual_pending"
+            or st.result_payload is None
+        ):
             continue
         raw_checks = st.result_payload.get("checks")
         if not isinstance(raw_checks, Sequence) or isinstance(raw_checks, (str, bytes)):
@@ -1344,7 +1521,10 @@ def _build_orch_task_state(
             )
 
     check_records = uow.repo(CheckExecutionRepository).list_for_task(task.id)
-    latest_checks: dict[str, CheckExecution] = {chk.check_key: chk for chk in check_records}
+    stale_check_ids = stale_check_ids_for_task(attempt_repo, task, check_records)
+    latest_checks: dict[str, CheckExecution] = {
+        chk.check_key: chk for chk in check_records if chk.id not in stale_check_ids
+    }
     checks_wire = [
         {
             "id": str(chk.id),
@@ -1534,10 +1714,16 @@ def advance_task(
         task=task,
         extra_state=extra_state,
     )
+    policy = dict(policy_overrides)
+    if run.kind is RunKind.PLAN and "planner.policy" in bundle.config_snapshot:
+        policy.update(thaw_json(bundle.config_snapshot["planner.policy"]))
+        cap = bundle.config_snapshot["planner.review_caps"].get(task.display_key)
+        if cap is not None:
+            policy["review_max_rounds"] = min(cap, policy["review_max_rounds"])
     decision = decide_advance(
         state=state,
         workflow=thaw_json(bundle.workflow_definition),
-        policy=dict(policy_overrides),
+        policy=policy,
         now=now.isoformat(),
         expected_state_version=expected_ver,
     )
@@ -1556,11 +1742,19 @@ def advance_task(
 
     next_attempt_id = None if decision.action in {"rework", "new_attempt"} else task.current_attempt_id
     next_output_digest = None if decision.action in {"rework", "new_attempt", "fail"} else task.output_digest
+    next_check_fix_rounds = task.check_fix_rounds + (
+        1 if decision.action == "rework" and decision.advance_rule == "E2" else 0
+    )
+    next_review_rounds = task.review_rounds + (
+        1 if decision.action == "create_followups" and decision.advance_rule == "E2" else 0
+    )
     updated_task = replace(
         task,
         status=next_status,
         current_attempt_id=next_attempt_id,
         output_digest=next_output_digest,
+        check_fix_rounds=next_check_fix_rounds,
+        review_rounds=next_review_rounds,
         last_activity_at=now,
         row_version=task.row_version + 1,
     )
@@ -1583,7 +1777,7 @@ def advance_task(
     uow.repo(DecisionRecordRepository).add(record)
     task_repo.save(updated_task, expected_version=task.row_version)
 
-    if decision.action in {"accept", "done", "fail", "rework", "new_attempt"}:
+    if decision.action in {"accept", "done", "fail", "rework", "new_attempt", "create_followups"}:
         if active_assign is not None:
             assign_repo.save(
                 replace(

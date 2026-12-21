@@ -212,6 +212,13 @@ class PostgresRunRepository:
                     details={"kind": "run", "expected": expected_version},
                 )
 
+    def lock_dispatch(self, project_id: ProjectId) -> None:
+        """Serialize short claim transactions across workers for one project."""
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"planner-dispatch:{project_id}",)
+            )
+
     def list_active_for_project(self, project_id: ProjectId) -> tuple[Run, ...]:
         sql = (
             _RUN_COLS
@@ -398,7 +405,7 @@ class PostgresRunTaskRepository:
         UPDATE planner_execution.run_tasks
            SET status = %s, current_attempt_id = %s, attempt_count = %s,
                check_fix_rounds = %s, review_rounds = %s, fencing_epoch = %s,
-               carried_forward_from_task_id = %s, output_digest = %s,
+               carried_forward_from_task_id = %s, output_digest = %s, required_host_id = %s,
                last_activity_at = %s, row_version = %s
          WHERE id = %s AND row_version = %s
          RETURNING id
@@ -415,6 +422,7 @@ class PostgresRunTaskRepository:
                     task.fencing_epoch,
                     task.carried_forward_from_task_id,
                     task.output_digest,
+                    task.required_host_id,
                     None if task.last_activity_at is None else require_aware(task.last_activity_at),
                     task.row_version,
                     task.id,

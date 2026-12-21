@@ -1,0 +1,5 @@
+preset = "balanced"
+review_rounds = 1
+rework_rounds = 1
+blockers = "local"
+max_units = 2

@@ -1,0 +1,15 @@
+schema = "urn:planner:extensions:skill-manifest:v1"
+key = "research"
+version = "1.0.0"
+kind = "workflow"
+roles = ["advisor", "researcher"]
+risk = "low"
+license = "MIT"
+
+[provenance]
+source = "local"
+
+[invocation]
+user_only = true
+argument_hint = "[decision, project boundaries, input materials or returned reports]"
+display_name = "Research"

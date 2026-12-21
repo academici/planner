@@ -83,6 +83,7 @@ from planner.modules.planning.domain.draft import Draft, DraftId, DraftState
 from planner.modules.planning.domain.material import MaterialRef
 from planner.modules.planning.domain.member import EntityLinks, MemberRef
 from planner.modules.planning.domain.plan import Plan, PlanLifecycle, PlanPurpose
+from planner.modules.planning.domain.reads import format_timestamp
 from planner.modules.planning.domain.revision import RevisionMeta
 from planner.modules.planning.domain.specification import EntityKind
 from planner.modules.planning.ports import (
@@ -349,20 +350,16 @@ class _MemoryPlanningQueries(_PlanningTables):
             current_no = self._tables.revisions[plan.current_revision_id].meta.revision_no
         return {
             "plan_id": str(plan.id),
-            "workspace_id": str(plan.workspace_id),
-            "project_id": str(plan.project_id),
             "alias": plan.alias,
             "purpose": plan.purpose.value,
             "title": plan.title,
-            "lifecycle": plan.lifecycle.value,
+            "lifecycle_state": plan.lifecycle.value,
             "current_revision_id": None
             if plan.current_revision_id is None
             else str(plan.current_revision_id),
             "current_revision_no": current_no,
-            "open_draft_count": open_drafts,
-            "row_version": plan.row_version,
-            "created_at": plan.created_at.isoformat(),
-            "updated_at": plan.updated_at.isoformat(),
+            "open_drafts": open_drafts,
+            "updated_at": format_timestamp(plan.updated_at),
         }
 
     def list_plans(

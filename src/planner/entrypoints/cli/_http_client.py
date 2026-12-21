@@ -508,9 +508,14 @@ class HttpPlannerClient(PlannerClient):
         body: Mapping[str, Any] | None = None,
         retry: bool = False,
         accept: str = "application/json",
+        idempotency_key: str | None = None,
     ) -> tuple[int, object, RawHttpResponse]:
         """Perform a raw JSON HTTP call against the pinned server."""
         headers = self._base_headers(accept=accept)
+        if idempotency_key is not None:
+            if _IDEMPOTENCY_RE.fullmatch(idempotency_key) is None:
+                raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Invalid idempotency key")
+            headers["Idempotency-Key"] = idempotency_key
         raw_body: bytes | None = None
         if body is not None:
             headers["Content-Type"] = "application/json"

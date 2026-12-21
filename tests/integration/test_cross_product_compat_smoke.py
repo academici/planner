@@ -74,7 +74,7 @@ from scripts import verify_release_bundle as vrb  # noqa: E402
 pytestmark = [pytest.mark.integration]
 
 _PEPPER = b"test-compat-smoke-pepper-32byte!"
-_PLANNER_SKILLS = ("grill-me", "to-spec", "to-tickets")
+_PLANNER_SKILLS = ("grill-me", "research", "to-spec", "to-tickets")
 _ORCH_SKILLS = ("research-method", "review-checklist", "security-review", "spec-review")
 
 

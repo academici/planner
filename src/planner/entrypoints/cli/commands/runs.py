@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import tomllib
+from pathlib import Path
 from typing import Any, cast
 
 from planner.entrypoints.cli._context import CliContext
+from planner.entrypoints.cli._http_client import HttpPlannerClient
 from planner.entrypoints.cli._output import kv_lines, render, render_table
 from planner.kernel.actor import SYSTEM_PRINCIPAL_ID
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import CapabilityUnavailable, ValidationFailed
-from planner.kernel.ids import PrincipalId, ProjectId, RevisionId, ScopeId, WorkspaceId
+from planner.kernel.errors import CapabilityUnavailable, PreconditionFailed, ValidationFailed
+from planner.kernel.ids import PrincipalId, ProjectId, ScopeId, WorkspaceId
 from planner.kernel.ports_uow import RequestMeta, Surface
 from planner.modules.execution import public as execution
 from planner.modules.planning import public as planning
@@ -32,8 +35,11 @@ def _require_embedded_app(ctx: CliContext, operation: str) -> Any:
 
 
 def _run_list(args: argparse.Namespace, ctx: CliContext) -> int:
-    app = _require_embedded_app(ctx, "execution.list_runs")
     project_id = ctx.resolve_project(args.project)
+    if isinstance(ctx.client, HttpPlannerClient):
+        _, data, _ = ctx.client.request_json("GET", f"/api/v1/projects/{project_id}/runs", retry=True)
+        return render(ctx, cast("dict[str, Any]", data), command=args.command_name)
+    app = _require_embedded_app(ctx, "execution.list_runs")
     meta = RequestMeta(ctx.request_id, Surface.CLI, None, app.clock.now())
     with app.uow_factory(meta, readonly=True) as uow:
         runs = uow.repo(execution.RunRepository).list_active_for_project(project_id)
@@ -63,8 +69,17 @@ def _run_list(args: argparse.Namespace, ctx: CliContext) -> int:
 
 
 def _run_show(args: argparse.Namespace, ctx: CliContext) -> int:
-    app = _require_embedded_app(ctx, "execution.get_run")
     run_id = ctx.resolve_run(args.run_id)
+    if isinstance(ctx.client, HttpPlannerClient):
+        path = f"/api/v1/runs/{run_id}"
+        _, header, _ = ctx.client.request_json("GET", path, retry=True)
+        _, details, _ = ctx.client.request_json("GET", path + "/tasks", retry=True)
+        return render(
+            ctx,
+            {**cast("dict[str, Any]", header), **cast("dict[str, Any]", details)},
+            command=args.command_name,
+        )
+    app = _require_embedded_app(ctx, "execution.get_run")
     meta = RequestMeta(ctx.request_id, Surface.CLI, None, app.clock.now())
     with app.uow_factory(meta, readonly=True) as uow:
         run = uow.repo(execution.RunRepository).get(run_id)
@@ -87,48 +102,60 @@ def _run_show(args: argparse.Namespace, ctx: CliContext) -> int:
     )
 
 
+def _run_overrides(args: argparse.Namespace) -> dict[str, Any]:
+    values: dict[str, Any] = {}
+    if args.calibration is not None:
+        try:
+            values = tomllib.loads(Path(args.calibration).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValidationFailed(ErrorCode.CONFIG_INVALID, f"Cannot read calibration file: {exc}") from exc
+    for name in ("preset", "detail", "blockers", "review_rounds", "rework_rounds", "max_units"):
+        if (value := getattr(args, name)) is not None:
+            values[name] = value
+    return values
+
+
 def _run_start(args: argparse.Namespace, ctx: CliContext) -> int:
-    app = _require_embedded_app(ctx, "execution.start_planned_run")
-    plan_id = ctx.resolve_plan(args.plan)
-    with app.uow_factory(
-        RequestMeta(ctx.request_id, Surface.CLI, None, app.clock.now()),
-        readonly=True,
-    ) as ref_uow:
-        plan_ref = planning.get_plan_ref(ref_uow, plan_id)
-    raw_rev = ctx.resolve_revision(plan_id, args.revision) if args.revision else plan_ref.current_revision_id
-    if raw_rev is None:
-        raise ValidationFailed(ErrorCode.INVALID_TRANSITION, "Plan has no published revision")
-    rev_id = RevisionId(raw_rev)
-    proj_view = cast(
-        "workspace.ProjectView",
-        ctx.client.ask(workspace.GetProject(project_id=plan_ref.project_id)),
-    )
-    ws_id = WorkspaceId(proj_view.workspace_id)
-    proj_id = ProjectId(proj_view.project_id)
-    meta = RequestMeta(ctx.request_id, Surface.CLI, ctx.new_idempotency_key(), app.clock.now())
-    with app.uow_factory(meta, readonly=False) as uow:
-        spec = planning.get_revision_specification(uow, rev_id)
-        rev_meta = uow.repo(planning.RevisionRepository).get_meta(rev_id)
-        compiled = planning.compile_revision_to_execution_spec(spec, rev_meta)
-        run, _, tasks = execution.start_planned_run(
-            uow,
-            workspace_id=ws_id,
-            project_id=proj_id,
-            scope_id=ScopeId(proj_id),
-            plan_id=plan_id,
-            revision_id=rev_id,
-            spec=compiled,
-            created_by=PrincipalId(SYSTEM_PRINCIPAL_ID),
-            ids=app.ids,
-            now=app.clock.now(),
+    client = ctx.client
+    if not isinstance(client, HttpPlannerClient):
+        raise CapabilityUnavailable(
+            ErrorCode.CAPABILITY_UNAVAILABLE,
+            "Planned runs require an HTTP profile for server readiness and scheduling",
         )
-        uow.commit()
+    plan_id = ctx.resolve_plan(args.plan)
+    if args.revision is None:
+        revision_id = cast(
+            "planning.PlanView", client.ask(planning.GetPlan(plan_id=plan_id))
+        ).current_revision_id
+    else:
+        revision_id = ctx.resolve_revision(plan_id, args.revision)
+    if revision_id is None:
+        raise PreconditionFailed(ErrorCode.INVALID_TRANSITION, "Plan has no published revision")
+    inputs: dict[str, Any] = {"overrides": _run_overrides(args)}
+    if args.phase or args.task:
+        inputs["selection"] = {"phases": args.phase, "task_keys": args.task}
+    path = f"/api/v1/plans/{plan_id}"
+    _, raw, _ = client.request_json("POST", f"{path}/revisions/{revision_id}/readiness", body=inputs)
+    report = cast("dict[str, Any]", raw)
+    if report.get("status") not in {"ready", "ready_with_advisories", "not_ready"} or not report.get(
+        "report_id"
+    ):
+        raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Malformed readiness report")
+    if report["status"] == "not_ready":
+        errors = [f["message"] for f in report.get("findings", ()) if f.get("severity") == "error"]
+        message = "\n".join(["Plan is not ready", *errors[:5]])
+        raise PreconditionFailed(ErrorCode.PLAN_NOT_READY, message, details=report)
+    if args.dry_run:
+        return render(ctx, report, command="execution.readiness")
+    _, started, _ = client.request_json(
+        "POST",
+        f"{path}/runs",
+        body={**inputs, "revision_id": str(revision_id), "readiness_report_id": report["report_id"]},
+        idempotency_key=args.idempotency_key or ctx.new_idempotency_key(),
+        retry=True,
+    )
     return render(
-        ctx,
-        {"run_id": str(run.id), "status": run.status.value, "tasks": len(tasks)},
-        command=args.command_name,
-        human=lambda d: kv_lines(ctx, [("run_id", d["run_id"]), ("status", d["status"])]),
-        essential=lambda d: str(d["run_id"]),
+        ctx, started, command=args.command_name, essential=lambda d: str(cast("dict[str, Any]", d)["run_id"])
     )
 
 
@@ -168,8 +195,17 @@ def _run_adhoc_cmd(args: argparse.Namespace, ctx: CliContext) -> int:
 
 
 def _run_control(args: argparse.Namespace, ctx: CliContext) -> int:
-    app = _require_embedded_app(ctx, f"execution.{args.verb}_run")
     run_id = ctx.resolve_run(args.run_id)
+    if isinstance(ctx.client, HttpPlannerClient):
+        _, result, _ = ctx.client.request_json(
+            "POST",
+            f"/api/v1/runs/{run_id}/{args.verb}",
+            body={},
+            idempotency_key=args.idempotency_key or ctx.new_idempotency_key(),
+            retry=True,
+        )
+        return render(ctx, cast("dict[str, Any]", result), command=args.command_name)
+    app = _require_embedded_app(ctx, f"execution.{args.verb}_run")
     meta = RequestMeta(ctx.request_id, Surface.CLI, ctx.new_idempotency_key(), app.clock.now())
     with app.uow_factory(meta, readonly=False) as uow:
         if args.verb == "pause":
@@ -278,6 +314,17 @@ def _register_run(sub: SubParsers) -> None:
     p_start = verbs.add_parser("start", help="start a run from a published plan revision")
     p_start.add_argument("plan")
     p_start.add_argument("--revision", default=None)
+    p_start.add_argument("--idempotency-key", help="reuse for retries of the same planned run")
+    p_start.add_argument("--dry-run", action="store_true", help="check readiness without starting a run")
+    p_start.add_argument("--calibration", help="explicit TOML file of run overrides")
+    p_start.add_argument("--preset", choices=("fast", "balanced", "strict"))
+    p_start.add_argument("--detail", choices=("light", "balanced", "strict"))
+    p_start.add_argument("--blockers", choices=("local", "owner"))
+    p_start.add_argument("--review-rounds", type=int)
+    p_start.add_argument("--rework-rounds", type=int)
+    p_start.add_argument("--max-units", type=int)
+    p_start.add_argument("--phase", action="append", default=[], help="select a phase and prerequisites")
+    p_start.add_argument("--task", action="append", default=[], help="select a task and prerequisites")
     p_start.set_defaults(run=_run_start, command_name="execution.start_planned_run")
 
     p_adhoc = verbs.add_parser("adhoc", help="start an ad-hoc project run without a plan")
@@ -291,6 +338,7 @@ def _register_run(sub: SubParsers) -> None:
     for verb in ("pause", "resume", "cancel"):
         p_ctl = verbs.add_parser(verb, help=f"{verb} a run")
         p_ctl.add_argument("run_id")
+        p_ctl.add_argument("--idempotency-key", help="reuse for retries of the same HTTP operation")
         p_ctl.set_defaults(run=_run_control, command_name=f"execution.{verb}_run")
 
     p_ev = verbs.add_parser("events", help="read workspace durable events")

@@ -65,7 +65,9 @@ from planner.modules.planning.public import (
     ENTITY_ID_PREFIX,
     ExecutionSpec,
     ExecutionTaskSpec,
+    compile_execution_graph,
     get_revision_meta,
+    get_revision_specification,
     resolve_entity,
     validate_execution_spec,
 )
@@ -461,12 +463,12 @@ def _build_tasks_and_edges(
             entity_id = None
             entity_kind = None
 
-        scope_entries = _parse_scope_entries(task_spec.write_scope)
-        declared_scope: tuple[Mapping[str, str], ...] | None = (
-            ()
-            if run.kind is RunKind.REVIEW_REQUEST or kind in {TaskKind.ITEM_GATE, TaskKind.PHASE_GATE}
-            else (scope_entries if task_spec.write_scope else ())
-        )
+        declared_scope: tuple[Mapping[str, str], ...] | None = _parse_scope_entries(task_spec.write_scope)
+        if run.kind is RunKind.REVIEW_REQUEST or kind in {TaskKind.ITEM_GATE, TaskKind.PHASE_GATE}:
+            declared_scope = ()
+        elif run.kind is RunKind.PLAN and not declared_scope:
+            # Unknown footprints conflict conservatively, unlike explicitly read-only gates.
+            declared_scope = None
         t_digest = compute_task_digest(
             task_key=task_spec.task_key,
             profile=task_spec.profile,
@@ -580,6 +582,57 @@ def start_planned_run(  # noqa: PLR0913 - explicit planned run inputs
         revision_id=revision_id,
         tasks=tasks,
     )
+    # A caller other than the HTTP entrypoint must not be able to drop a required gate.
+    revision = get_revision_specification(uow, revision_id)
+    graph = compile_execution_graph(revision, revision_id)
+    # Preserve the revision's read-only work kinds for the scheduler and the worker.
+    kinds = {item.key: item.work_kind.value for item in revision.items}
+    for unit in revision.units:
+        kinds[unit.key] = unit.work_kind.value if unit.work_kind else kinds[unit.key.split("/")[0]]
+    tasks = tuple(replace(t, work_kind=kinds.get(t.display_key, t.work_kind)) for t in tasks)
+    selected = {t.display_key: t for t in tasks}
+    contracts = {t.task_key: t for t in spec.tasks}
+    for node in graph.tasks:
+        if node.task_key not in selected:
+            continue
+        contract = contracts[node.task_key]
+        required = {
+            (f"criterion:{c.verification_mode.value}:{c.id}", c.key)
+            for c in revision.criteria_of(node.task_key.removesuffix("#gate"))
+        }
+        actual = {(c.condition_id, c.target) for c in contract.completion_conditions or () if c.required}
+        if not required.issubset(actual) or not {binding.check_key for binding in node.checks}.issubset(
+            contract.checks
+        ):
+            raise PreconditionFailed(
+                ErrorCode.PLAN_NOT_READY, f"Missing proof obligations for {node.task_key}"
+            )
+        if node.task_kind.value == "unit" and f"{node.item_key}#gate" not in selected:
+            raise PreconditionFailed(
+                ErrorCode.PLAN_NOT_READY, f"Select {node.item_key}#gate for item acceptance"
+            )
+        if (
+            node.review is not None
+            and node.review.value == "required"
+            and selected[node.task_key].review_mode != "required"
+        ):
+            raise PreconditionFailed(ErrorCode.PLAN_NOT_READY, f"Missing required review for {node.task_key}")
+    if any(
+        edge.dependent in selected and edge.prerequisite not in contracts[edge.dependent].depends_on
+        for edge in graph.edges
+    ):
+        raise PreconditionFailed(ErrorCode.PLAN_NOT_READY, "Selected run is missing mandatory prerequisites")
+    config_snapshot = {
+        **config_snapshot,
+        "planner.excluded_paths": {
+            item.key: list(item.scope.exclude)
+            for item in revision.items
+            if item.scope and item.scope.exclude and (item.key in selected or f"{item.key}#gate" in selected)
+        },
+        "planner.acceptance_scope": "revision"
+        if set(selected) == {node.task_key for node in graph.tasks}
+        else "selection",
+    }
     has_gate_checks = any(
         bool(t.checks) for t in tasks if t.kind in {TaskKind.ITEM_GATE, TaskKind.PHASE_GATE}
     )

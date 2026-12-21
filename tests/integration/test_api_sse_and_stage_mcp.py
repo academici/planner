@@ -2341,7 +2341,10 @@ def test_r2_b2_m2_m3_m4_worker_protocol_idempotency_empty_queue_and_release(  # 
     assert expired_count >= 1
     with env.app.uow_factory(meta, readonly=True) as uow:
         assert uow.repo(AssignmentRepository).get(env.assignment_id).state is AssignmentState.EXPIRED
-        assert uow.repo(RunTaskRepository).get(env.task_id).status is TaskStatus.READY
+        # A planned writer was interrupted mid-stage. Preserve evidence and require reconciliation.
+        interrupted = uow.repo(RunTaskRepository).get(env.task_id)
+        assert interrupted.status is TaskStatus.BLOCKED
+        assert interrupted.current_attempt_id == env.attempt_id
         assert uow.repo(AttemptRepository).get(env.attempt_id).state is AttemptState.TIMED_OUT
 
     # Finalize-manifest rejects Idempotency-Key (per orch-worker IdempotencyPolicy::Forbidden)

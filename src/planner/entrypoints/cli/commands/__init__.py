@@ -21,12 +21,13 @@ class CommandGroup:
 
 
 def _collect_groups() -> tuple[CommandGroup, ...]:
-    from . import adhoc, config_ops, db, doctor, inbox, instances, plans, projects, runs, serve
+    from . import adhoc, config_ops, db, doctor, inbox, instances, plans, projects, research, runs, serve
 
     all_groups = [
         *plans.GROUPS,
         *instances.GROUPS,
         *projects.GROUPS,
+        *research.GROUPS,
         *runs.GROUPS,
         *inbox.GROUPS,
         *db.GROUPS,

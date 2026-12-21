@@ -72,6 +72,15 @@ function open(path: string, custom?: Handler) {
 }
 
 describe("RunPage", () => {
+  it("distinguishes partial success from acceptance of the revision", async () => {
+    open("/runs/run-a", url => {
+      if (url.pathname === "/api/v1/runs/run-a") return Response.json({
+        ...run, status: "succeeded", selection: { acceptance_scope: "selection" },
+      });
+    });
+    expect(await screen.findByText(/Только выбранные задачи/u, {}, { timeout: 3000 })).toBeTruthy();
+  });
+
   it.each([[true, true], [false, true], [true, false]])(
     "gates the report download with exports=%s and run.read=%s", async (enabled, granted) => {
       const fetch = open("/runs/run-a", url => {

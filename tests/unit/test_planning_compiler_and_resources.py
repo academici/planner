@@ -804,7 +804,7 @@ def test_builtin_planner_resources_and_skills_bundle_without_skills_package(tmp_
     assert PLANNING_MODULE.depends_on == ("access", "workspace", "artifacts", "extensions")
 
     builtins = ext_public.load_builtin_resources()
-    assert tuple(sorted(builtins.skills)) == ("grill-me", "to-spec", "to-tickets")
+    assert tuple(sorted(builtins.skills)) == ("grill-me", "research", "to-spec", "to-tickets")
     assert tuple(sorted(builtins.plan_templates)) == ("bugfix", "feature")
     assert tuple(sorted(builtins.agent_profiles)) == ("plan-auditor", "registrar")
     assert tuple(sorted(builtins.workflows)) == ("plan-audit", "reviewed-development")
@@ -832,7 +832,7 @@ def test_builtin_planner_resources_and_skills_bundle_without_skills_package(tmp_
     assert bundle_1.archive_bytes == bundle_2.archive_bytes
     assert bundle_1.manifest == bundle_2.manifest
     assert bundle_1.manifest.bundle_id == "planner-skills-bundle"
-    assert [s.key for s in bundle_1.manifest.skills] == ["grill-me", "to-spec", "to-tickets"]
+    assert [s.key for s in bundle_1.manifest.skills] == ["grill-me", "research", "to-spec", "to-tickets"]
     assert bundle_1.archive_path is not None
     assert bundle_1.archive_path.is_file()
     assert bundle_1.manifest_path is not None
@@ -856,7 +856,7 @@ def test_builtin_planner_resources_and_skills_bundle_without_skills_package(tmp_
         gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz,
         tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar,
     ):
-        for skill_key in ("grill-me", "to-spec", "to-tickets"):
+        for skill_key in ("grill-me", "research", "to-spec", "to-tickets"):
             content = b"tampered skill\n" if skill_key == "grill-me" else b"# ok\n"
             info = tarfile.TarInfo(name=f"skills/{skill_key}/SKILL.md")
             info.size = len(content)

@@ -16,12 +16,14 @@ from typing import Any, Final, Literal, cast
 
 from planner.kernel._ai_core import canonical_module, contracts_module
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import ValidationFailed
+from planner.kernel.errors import PreconditionFailed, ValidationFailed
 from planner.kernel.ids import EntityId
+from planner.modules.planning.domain.calibration import Calibration
 from planner.modules.planning.domain.compile_graph import TaskKind, TaskNode, compile_execution_graph
 from planner.modules.planning.domain.item import Item
 from planner.modules.planning.domain.material import Material
 from planner.modules.planning.domain.phase import Phase
+from planner.modules.planning.domain.reads import read_to_doc
 from planner.modules.planning.domain.review_requirement import RequiredReview, ReviewMode
 from planner.modules.planning.domain.revision import RevisionMeta
 from planner.modules.planning.domain.specification import Specification
@@ -487,11 +489,58 @@ def _format_instruction(
         lines = [f"Task {node.task_key} ({node.task_kind.value})"]
 
     if node.criteria:
-        criterion_by_key = {criterion.key: criterion.statement for criterion in spec.criteria}
+        owner = node.item_key if node.task_kind is TaskKind.ITEM_GATE else node.task_key
+        criterion_by_key = {c.key: c.statement for c in spec.criteria_of(owner or node.task_key)}
         for key in node.criteria:
             statement = criterion_by_key.get(key)
             lines.append(f"- Criterion [{key}]: {statement}" if statement else f"- Criterion [{key}]")
     return _bounded(title, limit=256), "\n".join(line for line in lines if line.strip())
+
+
+def _shared_contract(
+    spec: Specification,
+    instruction_text: str,
+    calibration: Calibration,
+    *,
+    unit: Unit | None,
+    item: Item | None,
+    checks: tuple[str, ...],
+    write_scope: tuple[str, ...],
+) -> str:
+    lines = [instruction_text, f"Plan goal: {spec.goal}"]
+    if unit is not None and item is not None:
+        lines.append(f"Item outcome: {item.summary}")
+        lines.extend(f"- Item criterion [{c.key}]: {c.statement}" for c in spec.criteria_of(item.key))
+    elif item is not None:
+        for member in spec.units_of(item.key):
+            lines.append(f"Unit {member.key}: {member.goal}")
+            if member.checks:
+                lines.append(f"Unit checks [{member.key}]: " + ", ".join(member.checks))
+            lines.extend(
+                f"- Unit criterion [{member.key}:{c.key}]: {c.statement}"
+                for c in spec.criteria_of(member.key)
+            )
+    lines.extend(f"Out of scope: {excluded}" for excluded in spec.non_goals)
+    lines.extend(f"Rule: {rule}" for rule in spec.rules)
+    if item is not None:
+        lines.extend(f"Excluded path: {path}" for path in (item.scope.exclude if item.scope else ()))
+        lines.extend(f"Deliverable: {result}" for result in item.deliverables)
+        lines.extend(f"Rule: {rule}" for rule in item.rules)
+        reads = (*item.reads, *(unit.reads if unit is not None else ()))
+        lines.extend(
+            "Required read: " + json.dumps(read_to_doc(read), ensure_ascii=False)
+            for read in dict.fromkeys(reads)
+            if read.required
+        )
+    if item is not None and isinstance(item.review, RequiredReview):
+        lines.append(f"Review independence: {item.review.independence}")
+        lines.extend(f"Required evidence: {e}" for e in item.review.required_evidence)
+    if checks:
+        lines.append("Checks: " + ", ".join(checks))
+    if write_scope:
+        lines.append("Write scope: " + ", ".join(write_scope))
+    lines.append(calibration.instructions())
+    return "\n".join(lines)
 
 
 def _compile_material_ref(
@@ -598,7 +647,7 @@ def _compile_steps_and_conditions(
                 kind="agent_review",
                 depends_on=(last_step_id,) if last_step_id else (),
                 profile=reviewer_profile,
-                instruction_text=f"Independent review for {task_key}",
+                instruction_text=f"Independent read-only review for {task_key}\n{instruction_text}",
             )
         )
         last_step_id = step_id
@@ -643,6 +692,7 @@ def compile_revision_to_execution_spec(
     role_profiles: Mapping[str, str] = {},
     limits: ExecutionLimitsSpec | None = None,
     material_refs: Mapping[EntityId, MaterialRefInput] = {},
+    calibration: Calibration | None = None,
     max_review_rounds: int | None = None,
 ) -> ExecutionSpec:
     """Compile an immutable planning revision + specification into an ``ExecutionSpec`` v1.
@@ -652,7 +702,7 @@ def compile_revision_to_execution_spec(
     """
     graph = compile_execution_graph(spec, meta.id)
     if not graph.tasks:
-        raise ValidationFailed(
+        raise PreconditionFailed(
             ErrorCode.PLAN_NOT_READY,
             "cannot compile an ExecutionSpec from a revision with zero tasks",
             details={"plan_id": str(meta.plan_id), "revision_id": str(meta.id)},
@@ -685,6 +735,16 @@ def compile_revision_to_execution_spec(
         title, instruction_text = _format_instruction(spec, node, unit=unit, item=item, phase=phase)
         write_scope = _format_write_scope(node)
         checks = tuple(_bounded(binding.check_key, limit=128) for binding in node.checks)
+        if calibration is not None:
+            instruction_text = _shared_contract(
+                spec,
+                instruction_text,
+                calibration,
+                unit=unit,
+                item=item,
+                checks=checks,
+                write_scope=write_scope,
+            )
         review_required = node.review is ReviewMode.REQUIRED
         if (
             review_required
@@ -705,6 +765,21 @@ def compile_revision_to_execution_spec(
             reviewer_profile=reviewer_profile,
             has_criteria=bool(node.criteria),
         )
+        # Freeze acceptance independently of localized role instructions (ExecutionSpec v1).
+        owner = node.task_key.removesuffix("#gate")
+        for criterion in spec.criteria_of(owner):
+            mode = criterion.verification_mode.value
+            task_conditions += (
+                CompletionConditionSpec(
+                    condition_id=f"criterion:{mode}:{criterion.id}",
+                    kind="checks_passed"
+                    if mode == "check"
+                    else ("manual_approval" if mode == "manual" else "review_approved"),
+                    required=True,
+                    target=criterion.key,
+                    description=_bounded(criterion.statement, limit=500) or None,
+                ),
+            )
         compiled_tasks.append(
             ExecutionTaskSpec(
                 task_key=_bounded(node.task_key, limit=128),
@@ -723,9 +798,11 @@ def compile_revision_to_execution_spec(
     compiled_materials = tuple(
         _compile_material_ref(material, material_refs.get(material.id)) for material in spec.materials
     )
+    if calibration is not None:
+        max_review_rounds = calibration.review_rounds
     resolved_limits = limits or ExecutionLimitsSpec(
         max_attempts=3,
-        max_rework_rounds=2,
+        max_rework_rounds=calibration.rework_rounds if calibration is not None else 2,
         max_review_rounds=max_review_rounds
         if max_review_rounds is not None
         else max(2, derived_max_review_rounds),

@@ -4122,12 +4122,13 @@ def test_regression_m6_m7_plan_acceptance_proofs_and_review_binding_idempotency(
             )
         assert unproven_ac1.value.code is ErrorCode.NOT_ACCEPTABLE
 
-        # Confirm AC1 via gate stage result -> ACCEPTED!
+        # An unrelated phase cannot attest to an item. Require a decision bound to AC1.
         ac1_req = open_decision_request(
             uow,
             run_id=run.id,
             task_id=by_key["P1#gate"].id,
             prompt="Confirm acceptance criterion AC1 for plan run",
+            criterion_id="AC1",
             options=("approve", "reject"),
             ids=ids,
             now=clock.now(),
@@ -4153,8 +4154,14 @@ def test_regression_m6_m7_plan_acceptance_proofs_and_review_binding_idempotency(
             satisfied_criteria=("AC1",),
         )
         assert st_pg2 is TaskStatus.ACCEPTED
+        with pytest.raises(PreconditionFailed) as foreign_gate:
+            run_plan_acceptance(
+                uow, run_id=run.id, decided_by=actor_id, ids=ids, now=clock.now(), current_tree_digest=tree_a
+            )
+        assert foreign_gate.value.code is ErrorCode.NOT_ACCEPTABLE
         ev_ok, _ = run_plan_acceptance(
             uow,
+            criterion_decision_ids={"AC1": ac1_req.id},
             run_id=run.id,
             decided_by=actor_id,
             ids=ids,

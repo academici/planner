@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, cast
-from uuid import UUID
+from uuid import UUID, uuid5
 from zlib import crc32
 
 from ai_core.canonical import CanonicalError  # pyright: ignore[reportMissingTypeStubs]
@@ -35,7 +35,7 @@ from planner.entrypoints.api.live_attempts import get_attempt_live_broker
 from planner.entrypoints.api.request_context import request_meta
 from planner.entrypoints.api.versioning import check_worker_version
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import Conflict, Forbidden, NotFound, PreconditionFailed, ValidationFailed
+from planner.kernel.errors import Conflict, Forbidden, PreconditionFailed, ValidationFailed
 from planner.kernel.ids import (
     AttemptId,
     ContextManifestId,
@@ -49,6 +49,7 @@ from planner.kernel.ids import (
     WorkspaceId,
 )
 from planner.kernel.json_types import JsonObject, JsonValue
+from planner.kernel.path_globs import covers
 from planner.kernel.ports_uow import RequestMeta, Surface, UnitOfWork
 from planner.kernel.scopes import ScopeKind, ScopeRef
 from planner.modules.access.public import (
@@ -92,6 +93,7 @@ from planner.modules.execution.public import (
     ExecutionBundle,
     ExecutionBundleRepository,
     InboxRepository,
+    ReviewVerdict,
     Run,
     RunRepository,
     RunStatus,
@@ -101,11 +103,14 @@ from planner.modules.execution.public import (
     TaskStatus,
     advance_task,
     begin_stage,
+    canonical_digest,
     claim_assignment,
     complete_run_if_terminal,
     finalize_stage_context,
     heartbeat_assignment,
+    record_review_verdict,
     record_stage_result,
+    recover_interrupted_task,
     schedule_ready_tasks,
     thaw_json,
 )
@@ -404,13 +409,14 @@ def _select_candidate_work(
     *,
     workspace_id: WorkspaceId,
     explicit_run: Run | None,
+    host_id: HostId,
     explicit_task_id: TaskId | None,
     now: datetime,
 ) -> tuple[Run, TaskId] | None:
     if explicit_run is not None:
         if explicit_task_id is not None:
             return explicit_run, explicit_task_id
-        ready = schedule_ready_tasks(uow, run_id=explicit_run.id, limit=1, now=now)
+        ready = schedule_ready_tasks(uow, run_id=explicit_run.id, limit=1, now=now, host_id=host_id)
         return (explicit_run, ready[0]) if ready else None
 
     active_runs = [
@@ -423,7 +429,7 @@ def _select_candidate_work(
     ]
     active_runs.sort(key=lambda r: (r.created_at, str(r.id)))
     for candidate_run in active_runs:
-        ready = schedule_ready_tasks(uow, run_id=candidate_run.id, limit=1, now=now)
+        ready = schedule_ready_tasks(uow, run_id=candidate_run.id, limit=1, now=now, host_id=host_id)
         if ready:
             return candidate_run, ready[0]
     return None
@@ -614,6 +620,7 @@ async def _claim_assignment(app: App, request: Request) -> Response:
                 uow,
                 workspace_id=workspace_id,
                 explicit_run=explicit_run,
+                host_id=host_id,
                 explicit_task_id=explicit_task_id,
                 now=now,
             )
@@ -836,14 +843,12 @@ def _resolve_run_checks_metadata(
     *,
     run: Run,
     task: RunTask,
+    stage: AttemptStage | None = None,
 ) -> list[dict[str, Any]]:
     """Return check specifications from the plan revision matching ``task.checks``."""
     if not task.checks or run.revision_id is None:
         return []
-    try:
-        rev_doc = uow.repo(RevisionRepository).get_document(run.revision_id)
-    except NotFound:
-        return [{"check_key": key, "kind": "command"} for key in task.checks]
+    rev_doc = uow.repo(RevisionRepository).get_document(run.revision_id)
     raw_checks = rev_doc.get("checks")
     by_full_key: dict[str, dict[str, Any]] = {}
     if isinstance(raw_checks, list):
@@ -857,6 +862,7 @@ def _resolve_run_checks_metadata(
             full_key = f"{owner}:{key}" if owner else key
             info: dict[str, Any] = {
                 "check_key": full_key,
+                "check_spec_id": str(entry["id"]),
                 "key": key,
                 "owner": owner,
                 "kind": str(entry.get("kind", "command")),
@@ -869,13 +875,185 @@ def _resolve_run_checks_metadata(
     for chk_key in task.checks:
         matched = by_full_key.get(chk_key)
         if matched is not None:
-            resolved.append({**matched, "check_key": chk_key})
+            info = {**matched, "check_key": chk_key}
+            if stage is not None:
+                info["check_execution_id"] = str(uuid5(stage.id, chk_key))
+                info["round_no"] = stage.round_no
+            resolved.append(info)
         else:
-            resolved.append({"check_key": chk_key, "kind": "command"})
+            raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, f"Missing frozen check {chk_key}")
     return resolved
 
 
-def _build_task_contract_text(bundle: ExecutionBundle, task: RunTask) -> str:
+def _bind_worker_checks(
+    payload: dict[str, Any], stage: AttemptStage, prepared: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Bind the Rust results to the server's frozen list, never to client-provided keys."""
+    results = payload.get("results")
+    if (
+        "checks" in payload
+        or not isinstance(results, list)
+        or type(payload.get("round_no")) is not int
+        or payload["round_no"] != stage.round_no
+    ):
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID, "Expected one results array for the current checks round"
+        )
+    pending = {c["check_execution_id"]: c for c in prepared}
+    checks: list[dict[str, Any]] = []
+    for value in cast("list[Any]", results):
+        if not isinstance(value, dict):
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Invalid worker check")
+        result = cast("dict[str, Any]", value)
+        raw_exec_id = result.get("check_execution_id")
+        check = pending.pop(raw_exec_id, None) if isinstance(raw_exec_id, str) else None
+        if check is None or result.get("check_spec_id") != check["check_spec_id"]:
+            raise ValidationFailed(ErrorCode.INVALID_REFERENCE, "Foreign, duplicated or stale check result")
+        exit_code = result.get("exit_code")
+        bad_exit = exit_code is not None and (type(exit_code) is not int or exit_code != 0)
+        if result.get("state") == "passed" and (
+            bad_exit or payload.get("tree_changed") is True or payload.get("worktree_dirty") is True
+        ):
+            raise PreconditionFailed(
+                ErrorCode.NOT_ACCEPTABLE, "Cannot pass checks on failure or a changed tree"
+            )
+        checks.append(
+            {
+                "check_key": check["check_key"],
+                "check_execution_id": check["check_execution_id"],
+                "check_spec_id": check["check_spec_id"],
+                "outcome": result.get("state"),
+            }
+        )
+    if pending:
+        raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, "Incomplete worker check results")
+    return {**payload, "checks": checks}
+
+
+@dataclass(frozen=True)
+class _ReviewTarget:
+    digest: str
+    members: list[dict[str, Any]]
+    authors: frozenset[str]
+
+
+def _review_target(uow: UnitOfWork, task: RunTask) -> _ReviewTarget:
+    """Derive the review input from the accepted unit outputs or this item's own execution."""
+    prefix = task.display_key.removesuffix("#gate") + "/"
+    candidates = [task]
+    if task.kind.value == "item_gate":
+        candidates = sorted(
+            (
+                t
+                for t in uow.repo(RunTaskRepository).list_for_run(task.run_id)
+                if t.display_key.startswith(prefix) and t.kind.value == "unit"
+            ),
+            key=lambda t: t.display_key,
+        )
+    members: list[dict[str, Any]] = []
+    authors: set[str] = set()
+    attempts = uow.repo(AttemptRepository)
+    for candidate in candidates:
+        if (
+            candidate.current_attempt_id is None
+            or not candidate.output_digest
+            or (candidate.id != task.id and candidate.status is not TaskStatus.ACCEPTED)
+        ):
+            raise PreconditionFailed(
+                ErrorCode.NOT_ACCEPTABLE, f"Missing candidate for {candidate.display_key}"
+            )
+        attempt = attempts.get(candidate.current_attempt_id)
+        sealed = next(
+            (
+                out
+                for out in reversed(_extract_sealed_outputs(attempt))
+                if out.get("manifest_digest") == candidate.output_digest
+            ),
+            None,
+        )
+        if sealed is None:
+            raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, "Review requires a sealed candidate")
+        stages = attempts.list_stages(attempt.id)
+        source = next(
+            (
+                st
+                for st in stages
+                if str(st.id) == sealed["stage_record_id"]
+                and st.stage_type == "agent_step"
+                and st.state is StageState.SUCCEEDED
+                and st.outcome_kind == "success"
+            ),
+            None,
+        )
+        session = (source.result_payload or {}).get("session_ref") if source else None
+        if not isinstance(session, str) or not session.strip():
+            raise PreconditionFailed(
+                ErrorCode.NOT_ACCEPTABLE, "Missing author session_ref for independent review"
+            )
+        authors.add(session.strip())
+        members.append(
+            {
+                "task": candidate.display_key,
+                "digest": candidate.output_digest,
+                "mounts": sealed["manifest"]["mounts"],
+                "checks": list(candidate.checks),
+            }
+        )
+    if not members:
+        raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, "Empty review target")
+    digest = members[0]["digest"] if len(members) == 1 else str(canonical_digest(members))
+    return _ReviewTarget(digest, members, frozenset(authors))
+
+
+def _validate_review(payload: Mapping[str, Any], target: _ReviewTarget) -> int:
+    freshness = payload.get("freshness")
+    if (
+        not isinstance(freshness, Mapping)
+        or cast("Mapping[str, Any]", freshness).get("tree_digest") != target.digest
+    ):
+        raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, "Review target changed or is missing")
+    session = payload.get("session_ref")
+    if not isinstance(session, str) or not session.strip() or session.strip() in target.authors:
+        raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, "An independent reviewer session is required")
+    findings = payload.get("findings")
+    if not isinstance(findings, list):
+        raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Review findings must be an array")
+    blockers = 0
+    for entry in cast("list[Any]", findings):
+        if not isinstance(entry, Mapping) or cast("Mapping[str, Any]", entry).get("severity") not in {
+            "minor",
+            "info",
+            "suggestion",
+        }:
+            blockers += 1
+    if payload.get("verdict") == "green" and blockers:
+        raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, "Green review contains blocking findings")
+    return blockers
+
+
+def _validate_plan_paths(task: RunTask, bundle: ExecutionBundle, manifest: Mapping[str, Any]) -> None:
+    if task.plan_id is None:
+        return
+    if task.kind.value not in {"item", "unit"} or task.work_kind in {"review", "research"}:
+        raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, "Read-only task cannot seal output")
+    exclusions = bundle.config_snapshot.get("planner.excluded_paths", {}).get(
+        task.display_key.split("/")[0], ()
+    )
+    for entry in manifest["changed_paths"]:
+        mount = entry["mount"]
+        try:
+            path = _decode_and_validate_raw_path(entry["path_bytes"]).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Invalid UTF-8 plan path") from exc
+        allowed = task.declared_write_scope is None or any(
+            row["mount"] == mount and covers(path, row["pattern"]) for row in task.declared_write_scope
+        )
+        forbidden = any(covers(path, rule.removeprefix(mount + ":")) for rule in exclusions)
+        if not allowed or forbidden:
+            raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, f"Outside plan write scope: {mount}:{path}")
+
+
+def _build_task_contract_text(bundle: ExecutionBundle, task: RunTask, stage_type: str | None = None) -> str:
     spec_doc = thaw_json(bundle.spec_document)
     raw_tasks: object = (
         cast("Mapping[str, Any]", spec_doc).get("tasks") if isinstance(spec_doc, Mapping) else None
@@ -890,6 +1068,11 @@ def _build_task_contract_text(bundle: ExecutionBundle, task: RunTask) -> str:
             if entry.get("task_key") == task.display_key or entry.get("id") == str(task.id):
                 raw_title = entry.get("title")
                 raw_instr = entry.get("instruction_text") or entry.get("description")
+                if stage_type in {"agent_review", "agent_step"}:
+                    for step in entry.get("steps", ()):
+                        if step.get("kind") == stage_type and step.get("instruction_text"):
+                            raw_instr = step["instruction_text"]
+                            break
                 spec_title = (
                     str(raw_title).strip() if isinstance(raw_title, str) and raw_title.strip() else None
                 )
@@ -1016,6 +1199,11 @@ def _prepare_agent_stage_step(  # noqa: PLR0913 -- explicit pinned step preparat
         now=now,
     )
 
+    contract = _build_task_contract_text(bundle, task, stage.stage_type)
+    if stage.stage_type == "agent_review" and task.plan_id is not None:
+        target = _review_target(uow, task)
+        contract += f"\nReview target: {target.digest}\nCandidates: {json.dumps(target.members)}"
+        contract += "\nReturn freshness.tree_digest matching this target, session_ref, verdict and findings."
     draft_inputs = (
         DraftBlockInput(
             block_type=BlockType.ROLE_CONTRACT,
@@ -1036,7 +1224,7 @@ def _prepare_agent_stage_step(  # noqa: PLR0913 -- explicit pinned step preparat
             source_ref=f"task:{task.id}",
             source_version=task.task_digest,
             trust="project",
-            text=_build_task_contract_text(bundle, task),
+            text=contract,
             reason="mandatory",
         ),
     )
@@ -1268,7 +1456,7 @@ async def _start_stage(app: App, request: Request) -> Response:
                     {
                         "checks": cast(
                             "JsonValue",
-                            _resolve_run_checks_metadata(uow, run=run, task=task),
+                            _resolve_run_checks_metadata(uow, run=run, task=task, stage=stage),
                         )
                     }
                     if resolved_stage_type == "run_checks"
@@ -1685,10 +1873,10 @@ def _extract_stage_output_refs(
     return output_digest, raw_output_id
 
 
-def _resolve_sealed_output_digest(attempt: Attempt, raw_output_id: object) -> str:
+def _resolve_sealed_output_digest(attempt: Attempt, raw_output_id: object, stage_id: UUID) -> str:
     parsed_id = str(_uuid(raw_output_id, "output_id"))
     for entry in reversed(_extract_sealed_outputs(attempt)):
-        if entry.get("output_id") == parsed_id:
+        if entry.get("output_id") == parsed_id and entry.get("stage_record_id") == str(stage_id):
             digest = entry.get("manifest_digest")
             if isinstance(digest, str) and digest:
                 return digest
@@ -1796,6 +1984,14 @@ async def _seal_output(app: App, request: Request) -> Response:
                     details={"stage_record_id": str(stage_record_id), "state": stage.state.value},
                 )
 
+            if run.status is not RunStatus.RUNNING:
+                raise PreconditionFailed(ErrorCode.RUN_NOT_ACTIVE, "Cannot seal output on an inactive run")
+            if task.plan_id is not None:
+                if stage.stage_type != "agent_step":
+                    raise PreconditionFailed(
+                        ErrorCode.NOT_ACCEPTABLE, "Only implementation may seal plan output"
+                    )
+                _validate_plan_paths(task, uow.repo(ExecutionBundleRepository).get(run.id), manifest_doc)
             patch_fv_id: FileVersionId | None = None
             if isinstance(raw_patch, Mapping):
                 patch_fv_id = _publish_staged_patch(
@@ -1817,12 +2013,11 @@ async def _seal_output(app: App, request: Request) -> Response:
                 else {}
             )
             sealed_outputs = _extract_sealed_outputs(attempt)
-            seq = len(sealed_outputs) + 1
             output_id = str(app.ids.new_id())
             sealed_outputs.append(
                 {
                     "output_id": output_id,
-                    "seq": seq,
+                    "seq": len(sealed_outputs) + 1,
                     "stage_record_id": str(stage_record_id),
                     "step_id": None if step_id is None else str(step_id),
                     "source": source,
@@ -1846,7 +2041,7 @@ async def _seal_output(app: App, request: Request) -> Response:
             result: JsonObject = {
                 "output_id": output_id,
                 "manifest_digest": manifest_digest,
-                "seq": seq,
+                "seq": len(sealed_outputs),
             }
             _idempotency_store(
                 uow,
@@ -1883,6 +2078,77 @@ def _resolve_stage_result_state(body: Mapping[str, Any], outcome_kind: str | Non
             details={"field": "outcome_kind"},
         )
     return StageState.SUCCEEDED
+
+
+def _validate_stage_proof(
+    uow: UnitOfWork,
+    *,
+    stage: AttemptStage,
+    state: StageState,
+    task: RunTask,
+    attempt: Attempt,
+    payload: dict[str, Any] | None,
+    output_digest: str | None,
+    output_id: object,
+) -> tuple[dict[str, Any] | None, str | None, int | None]:
+    """Resolve server-owned evidence before recording a worker outcome in the fenced transaction."""
+    if payload is not None and ("sealed_outputs" in payload or "latest_output_id" in payload):
+        raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Reserved output metadata")
+    if output_id is not None:
+        sealed = _resolve_sealed_output_digest(attempt, output_id, stage.id)
+        if output_digest is not None and output_digest != sealed:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "output_digest does not match sealed output_id",
+                details={"field": "output_digest", "expected": sealed},
+            )
+        output_digest = sealed
+    succeeded = state is StageState.SUCCEEDED
+    planned = task.plan_id is not None
+    if (
+        planned
+        and succeeded
+        and stage.stage_type == "agent_step"
+        and output_id is None
+        and (
+            task.work_kind in {"code", "docs", "config", "test"} or task.declared_write_scope or output_digest
+        )
+    ):
+        raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, "Planned writer must seal its output first")
+    if payload is not None:
+        for flag in ("tree_changed", "worktree_dirty"):
+            if flag in payload and payload[flag] is not None and not isinstance(payload[flag], bool):
+                raise ValidationFailed(
+                    ErrorCode.SCHEMA_INVALID,
+                    f"{flag} must be a boolean",
+                    details={"field": flag},
+                )
+        if succeeded and (payload.get("tree_changed") is True or payload.get("worktree_dirty") is True):
+            raise PreconditionFailed(
+                ErrorCode.NOT_ACCEPTABLE,
+                "Cannot accept stage result on a dirty or changed tree",
+            )
+    if stage.stage_type == "run_checks":
+        if payload is not None and "checks" in payload:
+            raise ValidationFailed(
+                ErrorCode.SCHEMA_INVALID,
+                "Client-supplied checks are forbidden on worker run_checks results",
+                details={"field": "checks"},
+            )
+        if (payload and "results" in payload) or (planned and succeeded and task.checks):
+            run = uow.repo(RunRepository).get(task.run_id)
+            payload = _bind_worker_checks(
+                payload or {}, stage, _resolve_run_checks_metadata(uow, run=run, task=task, stage=stage)
+            )
+    if planned and succeeded and stage.stage_type == "agent_review":
+        target = _review_target(uow, task)
+        return payload, target.digest, _validate_review(payload or {}, target)
+    if stage.stage_type in {"phase_gate", "acceptance_gate", "plan_acceptance"}:
+        if output_digest is not None:
+            raise PreconditionFailed(ErrorCode.NOT_ACCEPTABLE, "Gate cannot replace candidate")
+        if succeeded and (payload or {}).get("accepted") is not True:
+            raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Gate requires explicit acceptance")
+    return payload, output_digest, None
 
 
 async def _stage_result(app: App, request: Request) -> Response:
@@ -1944,18 +2210,30 @@ async def _stage_result(app: App, request: Request) -> Response:
             attempt_repo = uow.repo(AttemptRepository)
             attempt = attempt_repo.get(assignment.attempt_id)
             prior_sealed = _extract_sealed_outputs(attempt)
-            resolved_output_digest = output_digest
-            if raw_output_id is not None:
-                sealed_digest = _resolve_sealed_output_digest(attempt, raw_output_id)
-                if resolved_output_digest is not None and resolved_output_digest != sealed_digest:
-                    raise ValidationFailed(
-                        ErrorCode.SCHEMA_INVALID,
-                        "output_digest does not match sealed output_id",
-                        details={"field": "output_digest", "expected": sealed_digest},
-                    )
-                resolved_output_digest = sealed_digest
-
             stage = attempt_repo.get_stage(stage_record_id)
+            if (
+                stage.attempt_id != assignment.attempt_id
+                or stage.run_id != assignment.run_id
+                or stage.task_id != assignment.task_id
+                or stage.fencing_token != parsed_claim.fencing_token
+            ):
+                raise Conflict(
+                    ErrorCode.LEASE_LOST,
+                    "stage_record_id does not belong to the fenced assignment",
+                    details={"stage_record_id": str(stage_record_id)},
+                )
+            task = uow.repo(RunTaskRepository).get(assignment.task_id)
+            run = uow.repo(RunRepository).get(assignment.run_id)
+            stage_payload, resolved_output_digest, blockers = _validate_stage_proof(
+                uow,
+                stage=stage,
+                state=stage_state,
+                task=task,
+                attempt=attempt,
+                payload=result_payload,
+                output_digest=output_digest,
+                output_id=raw_output_id,
+            )
             updated = record_stage_result(
                 uow,
                 assignment_id=assignment_id,
@@ -1963,7 +2241,7 @@ async def _stage_result(app: App, request: Request) -> Response:
                 stage_id=str(body.get("stage_id", stage.stage_id)),
                 stage_execution_id=stage_record_id,
                 state=stage_state,
-                result_payload=result_payload,
+                result_payload=stage_payload,
                 output_digest=resolved_output_digest,
                 error_code=error_code,
                 outcome_kind=outcome_kind,
@@ -1971,6 +2249,23 @@ async def _stage_result(app: App, request: Request) -> Response:
                 now=now,
                 ids=app.ids,
             )
+            if (
+                blockers is not None
+                and stage_payload is not None
+                and updated.outcome_kind in {"verdict_green", "verdict_red", "verdict_attention"}
+            ):
+                record_review_verdict(
+                    uow,
+                    run_id=run.id,
+                    task_id=task.id,
+                    profile=task.review_profile or task.profile,
+                    verdict=ReviewVerdict(stage_payload["verdict"]),
+                    tree_digest=str(resolved_output_digest),
+                    open_blockers=blockers,
+                    summary=str(stage_payload.get("residual_risk") or stage_payload["verdict"]),
+                    ids=app.ids,
+                    now=now,
+                )
             if prior_sealed:
                 _preserve_sealed_outputs(attempt_repo, assignment.attempt_id, prior_sealed)
             decision, decision_record, advanced_task = advance_task(
@@ -2106,36 +2401,9 @@ async def _release_assignment(app: App, request: Request) -> Response:
             assign_repo.save(released, expected_version=assignment.row_version)
             revoke_assignment_tokens(uow, assignment_id=assignment.id, by=basis.actor.principal_id, now=now)
 
-            is_waiting = task.status in {TaskStatus.AWAITING_DECISION, TaskStatus.MANUAL_PENDING}
-            attempt = attempt_repo.get(assignment.attempt_id)
-            if attempt.state is AttemptState.RUNNING and not is_waiting:
-                attempt_repo.save(replace(attempt, state=AttemptState.CANCELLED, finished_at=now))
-
-            next_task_status = task.status
-            next_epoch = task.fencing_epoch
-            if task.status not in TERMINAL_TASK_STATUSES:
-                next_epoch = task.fencing_epoch + 1
-                if is_waiting:
-                    updated_task = replace(
-                        task,
-                        fencing_epoch=next_epoch,
-                        last_activity_at=now,
-                        row_version=task.row_version + 1,
-                    )
-                else:
-                    next_task_status = TaskStatus.READY
-                    updated_task = replace(
-                        task,
-                        status=next_task_status,
-                        current_attempt_id=None,
-                        output_digest=(
-                            task.output_digest if task.carried_forward_from_task_id is not None else None
-                        ),
-                        fencing_epoch=next_epoch,
-                        last_activity_at=now,
-                        row_version=task.row_version + 1,
-                    )
-                task_repo.save(updated_task, expected_version=task.row_version)
+            recovered, _ = recover_interrupted_task(uow, assignment, now=now, stopped=AttemptState.CANCELLED)
+            next_task_status = recovered.status
+            next_epoch = recovered.fencing_epoch
 
             result = {
                 "assignment_id": str(released.id),
@@ -2592,32 +2860,17 @@ async def _report_attempt_failure(app: App, request: Request) -> Response:
             assign_repo.save(released, expected_version=assignment.row_version)
             revoke_assignment_tokens(uow, assignment_id=assignment.id, by=basis.actor.principal_id, now=now)
 
-            attempt = attempt_repo.get(assignment.attempt_id)
-            next_attempt_state = (
-                AttemptState.CANCELLED if parsed.error_class == "worker_shutdown" else AttemptState.FAILED
+            recovered, next_attempt_state = recover_interrupted_task(
+                uow,
+                assignment,
+                now=now,
+                dirty=parsed.worktree_dirty,
+                stopped=AttemptState.CANCELLED
+                if parsed.error_class == "worker_shutdown"
+                else AttemptState.FAILED,
             )
-            if attempt.state is AttemptState.RUNNING:
-                attempt_repo.save(replace(attempt, state=next_attempt_state, finished_at=now))
-            else:
-                next_attempt_state = attempt.state
-
-            next_task_status = task.status
-            next_epoch = task.fencing_epoch
-            if task.status not in TERMINAL_TASK_STATUSES:
-                next_task_status = TaskStatus.READY
-                next_epoch = task.fencing_epoch + 1
-                updated_task = replace(
-                    task,
-                    status=next_task_status,
-                    current_attempt_id=None,
-                    output_digest=(
-                        task.output_digest if task.carried_forward_from_task_id is not None else None
-                    ),
-                    fencing_epoch=next_epoch,
-                    last_activity_at=now,
-                    row_version=task.row_version + 1,
-                )
-                task_repo.save(updated_task, expected_version=task.row_version)
+            next_task_status = recovered.status
+            next_epoch = recovered.fencing_epoch
 
             result: JsonObject = {
                 "recorded": True,

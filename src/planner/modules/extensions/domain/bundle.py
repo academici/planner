@@ -40,7 +40,7 @@ __all__ = [
     "verify_planner_skills_bundle",
 ]
 
-BUILTIN_SKILL_KEYS: Final = ("grill-me", "to-spec", "to-tickets")
+BUILTIN_SKILL_KEYS: Final = ("grill-me", "research", "to-spec", "to-tickets")
 BUILTIN_PLAN_TEMPLATE_KEYS: Final = ("bugfix", "feature")
 BUILTIN_AGENT_PROFILE_KEYS: Final = ("plan-auditor", "registrar")
 BUILTIN_WORKFLOW_KEYS: Final = ("plan-audit", "reviewed-development")

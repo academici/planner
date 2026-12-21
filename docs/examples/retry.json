@@ -1,0 +1,53 @@
+{
+  "schema": "urn:planner:planning:specification:v1",
+  "title": "Повтор импорта",
+  "goal": "Повторная доставка одного события не создаёт вторую запись.",
+  "extensions": {
+    "planner/calibration": {"schema_version": 1, "value": {"preset": "strict"}}
+  },
+  "phases": [
+    {"key": "P1", "title": "Импорт", "goal": "Обеспечить безопасный повтор", "design_state": "detailed"}
+  ],
+  "items": [
+    {
+      "key": "P1.1",
+      "phase": "P1",
+      "title": "Повтор после сбоя",
+      "summary": "Дедуплицировать импорт по идентификатору события.",
+      "why": "Очередь может доставить одно и то же событие дважды.",
+      "work_kind": "code",
+      "scope": {"include": ["main:src/importer.py", "main:tests/test_importer.py"], "exclude": []},
+      "deliverables": ["Обработчик импорта", "Тест безопасного повтора"],
+      "reads": [{"kind": "repository_path", "mount": "main", "path": "src/importer.py", "why": "Проверить ключ события", "required": true}],
+      "review": {
+        "mode": "required", "independence": "separate_session", "max_rounds": 1,
+        "required_evidence": ["diff", "checks"]
+      }
+    }
+  ],
+  "units": [
+    {
+      "key": "P1.1/U1", "title": "Обработчик и регрессионный тест",
+      "goal": "При повторе вернуть ту же запись, при новом событии создать новую.",
+      "unit_kind": "implementation", "work_kind": "code", "mode": "delegate",
+      "write_scope": [
+        {"mount": "main", "pattern": "src/importer.py"},
+        {"mount": "main", "pattern": "tests/test_importer.py"}
+      ],
+      "instructions_md": "Сохранить формат события. При необходимости смены ключа остановить задачу.",
+      "checks": ["V1"]
+    }
+  ],
+  "checks": [
+    {
+      "key": "V1", "owner": "P1.1", "kind": "command", "category": "acceptance", "required": true,
+      "definition": {"argv": ["python", "-m", "pytest", "-q", "tests/test_importer.py"], "cwd": {"mount": "main", "path": "."}}
+    }
+  ],
+  "criteria": [
+    {
+      "key": "AC1", "owner": "P1.1", "statement": "После сбоя и повтора в хранилище одна запись на событие.",
+      "verification_mode": "check", "checks": ["V1"]
+    }
+  ]
+}

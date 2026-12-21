@@ -45,7 +45,6 @@ __all__ = [
 ]
 
 _DIGEST_RE: Final = re.compile(r"sha256:[0-9a-f]{64}")
-_CRITERION_RE: Final = re.compile(r"^- Criterion \[([^\]]+)\]", flags=re.MULTILINE)
 
 
 class ReviewVerdict(StrEnum):
@@ -333,11 +332,10 @@ def extract_spec_acceptance_requirements(
                     reviewer_profile = str(step["profile"])
                     break
             review_profile_by_key[tkey] = reviewer_profile or str(task_obj.get("profile", "reviewer"))
-        instruction = task_obj.get("instruction_text")
-        if isinstance(instruction, str):
-            for match in _CRITERION_RE.findall(instruction):
-                crit = match.strip()
-                if crit and crit not in seen_criteria:
+        for condition in task_obj.get("completion_conditions", ()):
+            if condition.get("required") and str(condition.get("condition_id", "")).startswith("criterion:"):
+                crit = str(condition["target"])
+                if crit not in seen_criteria:
                     seen_criteria.add(crit)
                     criteria.append(crit)
 
@@ -429,13 +427,17 @@ def evaluate_plan_acceptance(
                 reasons.append(f"task {task.display_key} requires current_tree_digest to verify fresh review")
             else:
                 task_reviews = reviews_by_task.get(task.id, ())
-                valid = any(
-                    verify_review_tree_freshness(
-                        rec,
-                        current_tree_digest=expected_digest,
-                        expected_profile=expected_profile,
-                    )
-                    for rec in task_reviews
+                latest = next(
+                    (
+                        rec
+                        for rec in reversed(task_reviews)
+                        if task.carried_forward_from_task_id
+                        or rec.attempt_id in (None, task.current_attempt_id)
+                    ),
+                    None,
+                )
+                valid = latest is not None and verify_review_tree_freshness(
+                    latest, current_tree_digest=expected_digest, expected_profile=expected_profile
                 )
                 if not valid:
                     unreviewed_tasks.append(task.display_key)

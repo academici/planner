@@ -4,20 +4,28 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta
+from typing import Any, cast
 
 from planner.kernel.ids import ProjectId, RunId, TaskId
 from planner.kernel.ports_uow import UnitOfWork
 from planner.modules.execution.application.dispatch import schedule_ready_tasks
 from planner.modules.execution.domain.events import LeaseExpired, RunTimedOut, TaskStalled
 from planner.modules.execution.domain.models import (
+    TERMINAL_TASK_STATUSES,
+    Assignment,
     AssignmentState,
+    Attempt,
+    AttemptStage,
     AttemptState,
     RunStatus,
+    RunTask,
+    StageState,
     TaskStatus,
 )
 from planner.modules.execution.ports import (
     AssignmentRepository,
     AttemptRepository,
+    ExecutionBundleRepository,
     RunRepository,
     RunTaskRepository,
 )
@@ -27,14 +35,99 @@ __all__ = [
     "detect_stalls",
     "enforce_timeouts",
     "expire_leases",
+    "recover_interrupted_task",
 ]
+
+
+def _confirmed_output(attempt: Attempt, stages: tuple[AttemptStage, ...]) -> bool:
+    """Only sealed, acknowledged writes can be resumed at the next stage."""
+    sealed = (attempt.output_payload or {}).get("sealed_outputs") or ()
+    if not sealed or not attempt.output_digest or any(s.state is not StageState.SUCCEEDED for s in stages):
+        return False
+    last = cast("dict[str,Any]", sealed[-1])
+    authors = [s for s in stages if s.stage_type == "agent_step"]
+    return bool(
+        authors
+        and authors[-1].outcome_kind == "success"
+        and str(authors[-1].id) == last.get("stage_record_id")
+        and attempt.output_digest == last.get("manifest_digest")
+    )
+
+
+def recover_interrupted_task(
+    uow: UnitOfWork, assignment: Assignment, *, now: datetime, stopped: AttemptState, dirty: bool = False
+) -> tuple[RunTask, AttemptState]:
+    """Use one recovery rule for lease loss, voluntary release and worker failure."""
+    tasks = uow.repo(RunTaskRepository)
+    attempts = uow.repo(AttemptRepository)
+    task = tasks.get(assignment.task_id)
+    attempt = attempts.get(assignment.attempt_id)
+    if (
+        task.current_attempt_id != assignment.attempt_id
+        or task.fencing_epoch != assignment.fencing_token
+        or task.status in TERMINAL_TASK_STATUSES
+    ):
+        return task, attempt.state
+    next_task = replace(
+        task, fencing_epoch=task.fencing_epoch + 1, last_activity_at=now, row_version=task.row_version + 1
+    )
+    waiting = task.status in {TaskStatus.AWAITING_DECISION, TaskStatus.MANUAL_PENDING}
+    planned = task.plan_id is not None
+    stages = tuple(attempts.list_stages(attempt.id))
+    confirmed = (
+        planned
+        and not dirty
+        and attempt.state is AttemptState.RUNNING
+        and task.output_digest == attempt.output_digest
+        and _confirmed_output(attempt, stages)
+    )
+    if waiting or confirmed:
+        next_task = replace(
+            next_task,
+            status=task.status if waiting else TaskStatus.READY,
+            required_host_id=assignment.host_id if planned else task.required_host_id,
+        )
+    else:
+        uncertain = planned and (
+            dirty
+            or bool((attempt.output_payload or {}).get("sealed_outputs"))
+            or any(
+                st.stage_type == "agent_step" and st.state in {StageState.RUNNING, StageState.SUCCEEDED}
+                for st in stages
+            )
+        )
+        for st in stages:
+            if st.state is StageState.RUNNING:
+                attempts.save_stage(
+                    replace(
+                        st,
+                        state=StageState.TIMED_OUT,
+                        finished_at=now,
+                        error_code="LEASE_LOST",
+                        outcome_kind="runtime_error",
+                    )
+                )
+        if attempt.state is AttemptState.RUNNING:
+            attempt = replace(attempt, state=stopped, finished_at=now)
+            attempts.save(attempt)
+        limits = uow.repo(ExecutionBundleRepository).get(task.run_id).spec_document["limits"]
+        exhausted = planned and task.attempt_count >= limits["max_attempts"]
+        if uncertain or exhausted:
+            next_task = replace(next_task, status=TaskStatus.BLOCKED, required_host_id=assignment.host_id)
+        else:
+            next_task = replace(
+                next_task,
+                status=TaskStatus.READY,
+                current_attempt_id=None,
+                output_digest=task.output_digest if task.carried_forward_from_task_id is not None else None,
+            )
+    tasks.save(next_task, expected_version=task.row_version)
+    return next_task, attempt.state
 
 
 def expire_leases(uow: UnitOfWork, *, now: datetime, limit: int = 100) -> int:
     """Expire overdue assignment leases and advance task ``fencing_epoch`` so late workers are fenced."""
     assign_repo = uow.repo(AssignmentRepository)
-    task_repo = uow.repo(RunTaskRepository)
-    attempt_repo = uow.repo(AttemptRepository)
     overdue = assign_repo.expired_leases(now, limit=limit)
     count = 0
     for assignment, _lease in overdue:
@@ -47,23 +140,7 @@ def expire_leases(uow: UnitOfWork, *, now: datetime, limit: int = 100) -> int:
             ),
             expected_version=assignment.row_version,
         )
-        attempt = attempt_repo.get(assignment.attempt_id)
-        if attempt.state is AttemptState.RUNNING:
-            attempt_repo.save(replace(attempt, state=AttemptState.TIMED_OUT, finished_at=now))
-        task = task_repo.get(assignment.task_id)
-        next_epoch = task.fencing_epoch + 1
-        task_repo.save(
-            replace(
-                task,
-                status=TaskStatus.READY,
-                current_attempt_id=None,
-                output_digest=task.output_digest if task.carried_forward_from_task_id is not None else None,
-                fencing_epoch=next_epoch,
-                last_activity_at=now,
-                row_version=task.row_version + 1,
-            ),
-            expected_version=task.row_version,
-        )
+        recover_interrupted_task(uow, assignment, now=now, stopped=AttemptState.TIMED_OUT)
         uow.record(
             LeaseExpired(
                 run_id=assignment.run_id,

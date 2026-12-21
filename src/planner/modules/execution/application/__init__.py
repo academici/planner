@@ -21,7 +21,13 @@ from .governance import (
     reserve_budget,
     run_plan_acceptance,
 )
-from .maintenance import autopilot_tick, detect_stalls, enforce_timeouts, expire_leases
+from .maintenance import (
+    autopilot_tick,
+    detect_stalls,
+    enforce_timeouts,
+    expire_leases,
+    recover_interrupted_task,
+)
 from .runs import (
     cancel_run,
     pause_run,
@@ -52,6 +58,7 @@ __all__ = [
     "pause_run",
     "record_review_verdict",
     "record_stage_result",
+    "recover_interrupted_task",
     "request_review",
     "reserve_budget",
     "resume_run",
