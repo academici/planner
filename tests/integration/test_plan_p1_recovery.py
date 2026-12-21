@@ -133,6 +133,12 @@ def _three_item_conflict_spec() -> dict[str, Any]:
             "review": {"mode": "self", "reason": "test"},
         }
     )
+    # Items without units derive their write footprint from change_hints, not scope.include.
+    # An omitted footprint is unknown and conflicts with every other item.
+    for item in doc["items"]:
+        item["change_hints"] = [
+            {"mount": "main", "pattern": item["deliverables"][0], "change": "modify"}
+        ]
     doc["checks"] = [
         {
             "key": "V1",
@@ -539,10 +545,6 @@ def test_r2_fencing_host_rbac_version_and_idempotency() -> None:
     assert replay_pause.json() == winner_body
 
 
-@pytest.mark.xfail(
-    reason="P1/R3: schedule_ready_tasks returned [] while P1.1 blocked on src/shared.py (independent P1.3 not scheduled)",
-    strict=False,
-)
 def test_r3_independent_item_completes_while_conflicting_path_held() -> None:
     """R3: P1.3 completes while P1.1 holds src/shared.py (blocking P1.2); verify counts, reason, owner."""
     h = _build_harness()
