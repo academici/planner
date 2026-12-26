@@ -1,23 +1,15 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import type { WorkspaceSummaryView } from "../../api/types";
 import { allowed, segment, usePage, withParams, workspacesKey } from "../../api/hooks/workspace";
 import { useAuth } from "../../app/providers/AuthProvider";
 import { SafeLink } from "../../components/content/SafeLink";
 import { Pagination } from "../../components/data/Pagination";
 import { Table } from "../../components/data/Table";
-import { ErrorPanel } from "../../components/feedback/ErrorPanel";
-import { Skeleton } from "../../components/primitives/Skeleton";
+import { QueryView } from "../../components/feedback/QueryView";
 import { escapeText } from "../../lib/safeText";
 import CreateWorkspaceDialog from "./CreateWorkspaceDialog";
 
-export function QueryView<T>({ query, children }: {
-  query: { data: T | undefined; error: unknown };
-  children(data: T): ReactNode;
-}) {
-  if (query.error) return <ErrorPanel error={query.error} />;
-  if (query.data === undefined) return <Skeleton />;
-  return <>{children(query.data)}</>;
-}
+export { QueryView };
 
 export default function WorkspacesPage() {
   const { me } = useAuth();

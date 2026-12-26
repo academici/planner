@@ -12,7 +12,7 @@ from pathlib import Path
 from secrets import token_hex
 from shutil import copyfileobj, rmtree
 from tempfile import TemporaryDirectory, TemporaryFile
-from typing import TYPE_CHECKING, cast
+from typing import cast
 from urllib.parse import parse_qsl, unquote, urlsplit
 from uuid import uuid4
 
@@ -23,9 +23,25 @@ from planner.platform.config.bootstrap import BootstrapConfig, configure_bootstr
 from planner.platform.config.secrets import SecretRef
 from planner.platform.config.sources.document import decode_document
 from planner.platform.fs.atomic_write import atomic_write, fsync_dir
-
-if TYPE_CHECKING:
-    from planner.platform.storage.backup import Blob, Snapshot
+from planner.platform.storage.backup import (
+    CLOSURE,
+    DUMP,
+    INVENTORY,
+    MANIFEST,
+    URN,
+    Blob,
+    Snapshot,
+    baseline_document,
+    bytes_digest,
+    copy_blob,
+    fingerprint,
+    invalid,
+    json_bytes,
+    json_object,
+    open_regular,
+    postgres_environment,
+    run_pg_tool,
+)
 
 MARKER = "restore-quarantine.json"
 RECEIPT = "restore-activation.json"
@@ -41,7 +57,6 @@ class VerifiedBackup:
     blobs: tuple[Blob, ...]
 
     def require_snapshot(self, snapshot: Snapshot) -> None:
-        from planner.platform.storage.backup import invalid
 
         source_version = cast("int", self.closure["server_version_num"])
         snapshot = replace(snapshot, server_version_num=source_version)
@@ -57,7 +72,6 @@ class VerifiedBackup:
 
 
 def read_document(root: Path, name: str) -> JsonObject:
-    from planner.platform.storage.backup import json_object, open_regular
 
     with open_regular(root, name) as stream:
         return json_object(stream.read())
@@ -70,7 +84,6 @@ def verify_backup(
     expected_baseline: tuple[str, str] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> VerifiedBackup:
-    from planner.platform.storage.backup import invalid
 
     directory = directory.absolute()
     try:
@@ -83,15 +96,6 @@ def _read_manifest(
     directory: Path, known_schema_version: int, expected_baseline: tuple[str, str] | None
 ) -> tuple[JsonObject, int, str]:
     from planner.platform.schema.registry import SchemaRegistry
-    from planner.platform.storage.backup import (
-        MANIFEST,
-        URN,
-        baseline_document,
-        bytes_digest,
-        invalid,
-        json_object,
-        open_regular,
-    )
 
     with open_regular(directory, MANIFEST) as stream:
         data = stream.read()
@@ -124,17 +128,6 @@ def _verify(
     expected_baseline: tuple[str, str] | None,
     environ: Mapping[str, str],
 ) -> VerifiedBackup:
-    from planner.platform.storage.backup import (
-        CLOSURE,
-        DUMP,
-        INVENTORY,
-        Blob,
-        bytes_digest,
-        fingerprint,
-        invalid,
-        json_object,
-        open_regular,
-    )
 
     manifest, version, manifest_digest = _read_manifest(directory, known_schema_version, expected_baseline)
     db = cast("JsonObject", manifest["database"])
@@ -198,7 +191,6 @@ def _verify(
 
 
 def _copy_rows(lines: Iterator[bytes]) -> Iterator[tuple[bytes, dict[bytes, bytes]]]:
-    from planner.platform.storage.backup import invalid
 
     tables = {b"blobs", b"blob_locations"}
     for line in lines:
@@ -222,14 +214,6 @@ def _copy_rows(lines: Iterator[bytes]) -> Iterator[tuple[bytes, dict[bytes, byte
 
 
 def _dump_blobs(directory: Path, environ: Mapping[str, str]) -> set[Blob]:
-    from planner.platform.storage.backup import (
-        DUMP,
-        Blob,
-        invalid,
-        open_regular,
-        postgres_environment,
-        run_pg_tool,
-    )
 
     # Render only the two table data sections to COPY text. Verification executes no SQL.
     args = [
@@ -290,7 +274,6 @@ def restore_backup(
     parent: Path,
     stage: Callable[[VerifiedBackup, RestorePaths, JsonObject, Path], None],
 ) -> JsonObject:
-    from planner.platform.storage.backup import invalid
 
     restore_id = str(uuid4())
     paths = RestorePaths(parent.resolve() / restore_id)
@@ -333,14 +316,6 @@ def _fill_restore(
     marker: JsonObject,
     stage: Callable[[VerifiedBackup, RestorePaths, JsonObject, Path], None],
 ) -> None:
-    from planner.platform.storage.backup import (
-        DUMP,
-        copy_blob,
-        fingerprint,
-        invalid,
-        json_bytes,
-        open_regular,
-    )
 
     try:
         fsync_dir(paths.state_dir.parent)
@@ -370,7 +345,6 @@ def activate_restore(
     activated_receipt: Callable[[], JsonObject | None],
     environ: Mapping[str, str] | None = None,
 ) -> JsonObject:
-    from planner.platform.storage.backup import invalid, json_bytes
 
     if not confirmed:
         raise invalid("restore_activation_confirmation_required")
@@ -470,7 +444,6 @@ def verification_report(archive: VerifiedBackup) -> JsonObject:
 
 def staging_database(url: str) -> tuple[str, str]:
     """Select a new catalog name and derive a maintenance URL on the same server."""
-    from planner.platform.storage.backup import invalid, postgres_environment
 
     try:
         address = urlsplit(url)
@@ -521,7 +494,6 @@ def write_staging_record(state_dir: Path, dsn: str, oid: int) -> None:
 
 
 def read_staging_record(state_dir: Path) -> StagingRecord | None:
-    from planner.platform.storage.backup import open_regular
 
     try:
         with open_regular(state_dir, STAGING_RECORD) as source:

@@ -97,6 +97,10 @@ class RequestContext:
                 headers = list(cast("list[tuple[bytes, bytes]]", message.get("headers", [])))
                 existing = {k.lower() for k, _ in headers}
                 headers.append((b"x-request-id", req_id.encode("latin-1")))
+                core = getattr(getattr(request.app, "state", None), "core", None)
+                instance_id = getattr(core, "instance_id", None)
+                if instance_id is not None and b"planner-instance-id" not in existing:
+                    headers.append((b"planner-instance-id", str(instance_id).encode("latin-1")))
                 for name, value in _SECURITY_HEADERS:
                     if name not in existing:
                         headers.append((name, value))

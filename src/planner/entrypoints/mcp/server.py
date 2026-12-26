@@ -13,6 +13,7 @@ from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Forbidden, PlannerError, PreconditionFailed
 from planner.kernel.json_types import JsonObject, JsonValue
 from planner.platform.logging.logger import get_logger
+from planner.platform.logging.redaction import Redactor
 from planner.platform.schema.validator import SchemaValidator
 
 from . import protocol, registry
@@ -125,7 +126,9 @@ class McpServer:
         except PlannerError as error:
             problem = error.to_problem()
             problem.pop("retryable", None)
-            return _tool_result({"error": problem}, is_error=True)
+            redactor = self.session.app.redactor if self.session.app is not None else Redactor()
+            redacted = redactor.document(problem)
+            return _tool_result({"error": redacted}, is_error=True)
 
     def dispatch(self, request: protocol.Request) -> JsonObject:
         method = request.method

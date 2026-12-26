@@ -15,6 +15,7 @@ re-reading the receipt in a new unit of work).
 """
 
 from datetime import datetime, timedelta
+from functools import cache
 from typing import Final, cast
 from uuid import UUID
 
@@ -61,9 +62,12 @@ _PURGE: Final = (
     "ORDER BY expires_at, id LIMIT %s FOR UPDATE SKIP LOCKED)"
 )
 
+
 # Receipt ids are never shown to a caller, so a process-wide generator is enough for adapters built from a
 # bare connection; a composition root that needs its own source passes ``ids``.
-_DEFAULT_IDS: Final[IdGenerator] = Uuid7Generator(SystemClock())
+@cache
+def _default_ids() -> IdGenerator:
+    return Uuid7Generator(SystemClock())
 
 
 def _result_type(operation: str) -> str:
@@ -81,7 +85,7 @@ class PostgresIdempotencyStore:
 
     def __init__(self, conn: psycopg.Connection, ids: IdGenerator | None = None) -> None:
         self._conn = conn
-        self._ids = _DEFAULT_IDS if ids is None else ids
+        self._ids = _default_ids() if ids is None else ids
 
     def get(
         self,

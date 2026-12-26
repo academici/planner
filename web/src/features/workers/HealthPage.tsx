@@ -15,6 +15,7 @@ import { Table } from "../../components/data/Table";
 import { ErrorPanel } from "../../components/feedback/ErrorPanel";
 import { Badge } from "../../components/primitives/Badge";
 import { Button } from "../../components/primitives/Button";
+import { ConfirmDialog } from "../../components/primitives/ConfirmDialog";
 import { escapeText } from "../../lib/safeText";
 import { QueryView } from "../workspaces/WorkspacesPage";
 
@@ -136,6 +137,7 @@ function StorageIntegrity() {
   const [orphans, setOrphans] = useState<FindOrphanBlobsView>();
   const [orphansError, setOrphansError] = useState<unknown>();
   const [findingOrphans, setFindingOrphans] = useState(false);
+  const [confirmPrune, setConfirmPrune] = useState(false);
   const [pruneResult, setPruneResult] = useState<PruneOrphanObjectsResult>();
 
   const repair = useIdempotentMutation(async (_: void, key) => {
@@ -192,8 +194,20 @@ function StorageIntegrity() {
       <Button disabled={repair.status === "pending"} onClick={() => repair.submit(undefined)}>Исправить безопасные</Button>
       <Button disabled={findingOrphans} onClick={() => void findOrphans()}>Найти осиротевшие блобы</Button>
       <Button disabled={!orphans || !orphans.orphan_objects.length || prune.status === "pending"}
-        onClick={() => { if (orphans) prune.submit(orphans.report_digest); }}>Удалить осиротевшие блобы</Button>
+        onClick={() => setConfirmPrune(true)}>Удалить осиротевшие блобы</Button>
     </div>
+    <ConfirmDialog
+      open={confirmPrune}
+      destructive
+      title="Удалить осиротевшие блобы?"
+      {...(orphans ? { description: `Будет удалено объектов: ${orphans.orphan_objects.length}. Действие необратимо.` } : {})}
+      confirmLabel="Удалить"
+      onClose={() => setConfirmPrune(false)}
+      onConfirm={() => {
+        if (orphans) prune.submit(orphans.report_digest);
+        setConfirmPrune(false);
+      }}
+    />
     {verifyError != null && <ErrorPanel error={verifyError} />}
     {repair.error && <ErrorPanel error={operatorError(repair.error)} onRetry={repair.retry} />}
     {verifyReport && <>

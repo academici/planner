@@ -90,7 +90,12 @@ class FileLock:
             raise ValueError("invalid lock timeout/poll")
         deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
         while True:
-            flags = (os.O_RDONLY if self.readonly else os.O_RDWR) | os.O_CLOEXEC | os.O_NOFOLLOW
+            flags = (
+                (os.O_RDONLY if self.readonly else os.O_RDWR)
+                | os.O_CLOEXEC
+                | os.O_NOFOLLOW
+                | getattr(os, "O_NONBLOCK", 0)
+            )
             fd = os.open(self.path, flags | (os.O_CREAT if self.create else 0), 0o600)
             try:
                 acquired = self._try_lock(fd)

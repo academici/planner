@@ -11,7 +11,6 @@ from planner.kernel.ids import ProjectId, ScopeId, WorkspaceId
 from planner.kernel.pagination import Cursor
 from planner.kernel.ports_uow import UnitOfWork
 from planner.kernel.scopes import ScopeKind, ScopeRegistry
-from planner.modules.learning.application.commands.extract_candidates import CandidateStorage
 from planner.modules.learning.application.commands.review_candidate import workspace_ref
 from planner.modules.learning.domain.candidate import Candidate, CandidateState, ConfidenceTier
 from planner.modules.learning.generated.queries import ListCandidates
@@ -48,7 +47,7 @@ def _scopes(uow: UnitOfWork, cmd: dict[str, Any]) -> tuple[ScopeId, ...]:
     return tuple(project_ids)
 
 
-def _summary(row: Candidate, repo: CandidateStorage) -> CandidateSummaryView:
+def _summary(row: Candidate, repo: CandidateRepository) -> CandidateSummaryView:
     return candidate_summary_view_from_json(
         {
             "candidate_id": str(row.id),
@@ -71,7 +70,7 @@ def _summary(row: Candidate, repo: CandidateStorage) -> CandidateSummaryView:
 def handle(cmd: dict[str, Any], _ctx: QueryContext, uow: UnitOfWork) -> CandidatesView:
     scope_ids = _scopes(uow, cmd)
     states = frozenset(CandidateState(state) for state in cmd.get("states", ["candidate"]))
-    repo = cast("CandidateStorage", uow.repo(CandidateRepository))
+    repo = uow.repo(CandidateRepository)
     after = cmd.get("after")
     limit = cmd.get("limit", 100)
     detector = cmd.get("detector")

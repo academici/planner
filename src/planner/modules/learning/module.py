@@ -18,6 +18,8 @@ from .ports import (
     SignalRepository,
 )
 
+__all__ = ["MODULE"]
+
 MODULE = ModuleManifest(
     id="learning",
     depends_on=("access", "workspace", "runtimes", "execution", "knowledge"),

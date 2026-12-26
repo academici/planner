@@ -24,7 +24,9 @@ export function FileDownload({ versionId, label }: { versionId: string; label: s
       const blob = await files.content(versionId);
       downloadBlob(blob, `planner-${versionId.replace(/[^a-z0-9-]/giu, "_")}.download`);
     } catch (failure) {
-      setError(failure);
+      if (!(failure instanceof DOMException && failure.name === "AbortError")) {
+        setError(failure);
+      }
     } finally {
       setBusy(false);
     }

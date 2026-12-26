@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import hmac
 import os
-import re
 import shutil
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -13,7 +11,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
-from zlib import crc32
 
 from planner.adapters.memory.artifacts.blob_coordination import bind_memory_artifacts
 from planner.adapters.memory.core.state import MemoryBackendState
@@ -42,7 +39,11 @@ from planner.kernel.ports_uow import RequestMeta, Surface, UnitOfWorkFactory
 from planner.kernel.scopes import ScopeKind, ScopeRegistry
 from planner.modules.access.domain.roles import KNOWN_PERMISSIONS
 from planner.modules.access.ports import TokenPepperSource
-from planner.modules.access.public import RbacAuthorizer, TokenSecret, authenticate_token
+from planner.modules.access.public import (
+    RbacAuthorizer,
+    authenticate_token,
+    normalize_worker_secret,
+)
 from planner.modules.artifacts.application.upload import bind_embedded_upload
 from planner.modules.artifacts.ports import BlobStore
 from planner.platform.config.bootstrap import WebAuthConfig
@@ -51,6 +52,7 @@ from planner.platform.config.registry import SettingsRegistry
 from planner.platform.config.store import ConfigStore, EmptyPackConfigSource, PackConfigSource
 from planner.platform.fs.storage_budget import StorageBudget, StorageOwnerIdentity
 from planner.platform.logging.redaction import Redactor
+from planner.platform.logging.setup import register_secret as register_log_secret
 from planner.platform.process.identity import ProcessIdentity, identity_of, is_same_process
 from planner.platform.schema.registry import SchemaRegistry
 from planner.platform.system_clock import SystemClock
@@ -72,25 +74,11 @@ _DEFAULT_INSTANCE_ID = UUID("01900000-0000-7000-8000-000000000001")
 _DEFAULT_PEPPER = b"planner-default-dev-pepper-32bytes!"
 _MIN_PG_PEPPER_BYTES = 32
 _IDEMPOTENCY_TTL = timedelta(hours=24)
-_ORCH_WORKER_SECRET_RE = re.compile(r"skm_((?:live_)?[a-z2-7]{8})_([A-Za-z0-9_-]{43})(?:_([0-9a-f]{8}))?")
 
 
 def _normalize_orch_worker_secret(secret: str) -> str:
-    """Map validated ``orch-worker`` ``skm_*`` step secrets to canonical ``planner_*`` wire form."""
-    match = _ORCH_WORKER_SECRET_RE.fullmatch(secret)
-    if match is None:
-        return secret
-    prefix, random, checksum = match.group(1), match.group(2), match.group(3)
-    if prefix.startswith("live_"):
-        if checksum is None:
-            return secret
-        body = f"skm_{prefix}_{random}"
-        expected = f"{crc32(body.encode('ascii')) & 0xFFFFFFFF:08x}"
-        if not hmac.compare_digest(checksum, expected):
-            return secret
-    elif checksum is not None:
-        return secret
-    return str(TokenSecret(prefix=prefix, random=random))
+    """Delegate ``skm_*`` step secret normalization to ``access.public.normalize_worker_secret``."""
+    return normalize_worker_secret(secret)
 
 
 class StaticTokenPepper:
@@ -145,6 +133,7 @@ class App:
     event_wakeups: InMemoryEventWakeups | EventListener | None = field(default=None, repr=False)
     disabled_modules: frozenset[str] = field(default_factory=frozenset[str])
     backend: InMemoryBackend | None = field(default=None, repr=False)
+    schema_check: Callable[[], ErrorCode | None] | None = field(default=None, repr=False)
 
     def client(self, *, actor: Actor, surface: Surface) -> PlannerClient:
         if self.client_factory is None:
@@ -231,7 +220,7 @@ def build_memory_app(  # noqa: PLR0913 -- explicit dependency injection for test
     backend = InMemoryBackend(
         factories=factories,
         schemas=schemas,
-        subscriptions={},
+        subscriptions=registry.subscription_index(),
         ids=effective_ids,
         clock=effective_clock,
         state=state,
@@ -458,7 +447,7 @@ def _seed_pg_instance_scope(
         return existing.id
 
 
-def _build_postgres_app(
+def _build_postgres_app(  # noqa: PLR0915 -- explicit Postgres composition root
     *,
     disabled_modules: Iterable[str] = (),
     web_auth: WebAuthConfig | None = None,
@@ -468,10 +457,12 @@ def _build_postgres_app(
     from planner.adapters.postgres.artifacts.blob_coordination import bind_postgres_artifacts
     from planner.adapters.postgres.config_store import PostgresConfigStore
     from planner.adapters.postgres.core.audit import PostgresAuditLog
-    from planner.adapters.postgres.core.connection import PgSettings
+    from planner.adapters.postgres.core.connection import PgSettings, dsn_password
     from planner.adapters.postgres.core.events_store import PostgresEventWriter
     from planner.adapters.postgres.core.idempotency import PostgresIdempotencyStore
     from planner.adapters.postgres.core.pool import PoolHandle, create_pool
+    from planner.adapters.postgres.core.schema_version import SchemaVersionReader
+    from planner.adapters.postgres.core.sql_hygiene import discover_migrations
     from planner.adapters.postgres.events import EventListener
     from planner.adapters.postgres.uow import PostgresUnitOfWorkFactory
 
@@ -604,6 +595,31 @@ def _build_postgres_app(
             backend="postgres",
             callbacks=upload_callbacks,
         )
+        redactor = Redactor()
+        redactor.register_secret(dsn)
+        register_log_secret(dsn)
+        if (pg_pw := dsn_password(dsn)) is not None:
+            redactor.register_secret(pg_pw)
+            register_log_secret(pg_pw)
+        try:
+            pepper_text = pepper.decode("utf-8")
+        except UnicodeDecodeError:
+            pepper_text = None
+        if pepper_text:
+            redactor.register_secret(pepper_text)
+            register_log_secret(pepper_text)
+
+        sql_dir = Path(__file__).resolve().parents[1] / "adapters" / "postgres" / "migrations" / "sql"
+        migrations = discover_migrations(sql_dir)
+        known_version = max((m.version for m in migrations), default=0)
+        version_reader = SchemaVersionReader(known_version, files=migrations)
+
+        def _pg_schema_check() -> ErrorCode | None:
+            with pool.connection() as conn:
+                conn.execute("SELECT 1")
+                version_reader.require(conn)
+            return None
+
         wakeups = EventListener(pg_settings)
         closers: tuple[Callable[[], None], ...] = (
             (wakeups.stop, coord_pool.close, pool.close)
@@ -627,10 +643,11 @@ def _build_postgres_app(
             web_auth=web_auth or WebAuthConfig(),
             clock=effective_clock,
             ids=effective_ids,
-            redactor=Redactor(),
+            redactor=redactor,
             event_wakeups=wakeups,
             disabled_modules=disabled,
             backend=None,
+            schema_check=_pg_schema_check,
         )
     except BaseException:
         if coord_pool is not None:
@@ -648,7 +665,15 @@ def build_app(
 ) -> App:
     """High-level composition entrypoint supporting ``memory`` and ``postgres`` backends."""
     if backend == "memory":
-        return build_memory_app(disabled_modules=disabled_modules, web_auth=web_auth)
+        overrides = dict(settings_overrides or {})
+        kwargs: dict[str, Any] = {"disabled_modules": disabled_modules, "web_auth": web_auth}
+        if overrides.get("instance_id") is not None:
+            kwargs["instance_id"] = _pg_instance_id(overrides) or _DEFAULT_INSTANCE_ID
+        if (raw_pepper := overrides.get("auth.token_pepper")) is not None:
+            kwargs["pepper"] = (
+                raw_pepper if isinstance(raw_pepper, bytes) else str(raw_pepper).encode("utf-8")
+            )
+        return build_memory_app(**kwargs)
     if backend == "postgres":
         return _build_postgres_app(
             disabled_modules=disabled_modules,

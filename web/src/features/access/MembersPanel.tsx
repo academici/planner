@@ -99,7 +99,7 @@ export function MembersPanel({
         { id: "principal", header: "Идентификатор принципала", cell: (row) => <CopyId id={row.principal_id} /> },
         { id: "scope", header: "Область", cell: (row) => escapeText(`${row.scope_kind} ${row.scope_id}`) },
         { id: "role", header: "Роль", cell: (row) => manageable
-          ? <select aria-label={`Роль ${row.display_name}`} value={row.role} onChange={(event) => {
+          ? <select aria-label={`Роль ${escapeText(row.display_name)}`} value={row.role} onChange={(event) => {
             if (!isRole(event.target.value) || event.target.value === row.role) return;
             command.mutate({
               path: "/memberships",

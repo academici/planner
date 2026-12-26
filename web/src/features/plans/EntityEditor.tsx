@@ -135,13 +135,12 @@ export function EntityEditor({ planId, kind, pointer, value, item, issues, focus
       return path === location || path.startsWith(location + "/");
     }).sort((left, right) => (right.dataset.pointer?.length ?? 0) - (left.dataset.pointer?.length ?? 0))[0] ?? root.current;
     for (let parent = match.closest("details"); parent; parent = parent.parentElement?.closest("details") ?? null) parent.open = true;
-    const previous = match.style.outline;
-    match.style.outline = "2px solid var(--focus)";
+    match.classList.add("entity-focus-ring");
     match.scrollIntoView?.({ block: "nearest" });
     const control = match.querySelector<HTMLElement>("input, textarea, select, button");
     if (control && !control.matches(":disabled")) control.focus();
     else { match.tabIndex = -1; match.focus(); }
-    return () => { match.style.outline = previous; };
+    return () => { match.classList.remove("entity-focus-ring"); };
   }, [pointer, focus]);
 
   const fixed = value.id && kind === "item" ? "phase" : value.id && kind === "check" ? "owner" : undefined;

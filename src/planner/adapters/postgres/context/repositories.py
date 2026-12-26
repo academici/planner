@@ -9,6 +9,7 @@ from uuid import UUID
 
 import psycopg
 
+from planner.adapters.postgres.core.errors import translated_cursor
 from planner.adapters.postgres.core.jsonb import require_aware, to_jsonb
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, NotFound
@@ -99,7 +100,7 @@ class PostgresContextManifestRepository:
         self._conn = conn
 
     def get(self, manifest_id: ContextManifestId) -> StoredContextManifest:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_GET, (manifest_id,))
             row = cur.fetchone()
             if row is None:
@@ -118,7 +119,7 @@ class PostgresContextManifestRepository:
             if entry.get("content_stored") is False and "block_ref" in entry
         }
         safe_texts = {k: v for k, v in manifest.block_texts.items() if k not in disallowed}
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 _INSERT,
                 (
@@ -148,7 +149,7 @@ class PostgresContextManifestRepository:
             )
 
     def save_finalized(self, manifest: StoredContextManifest, *, expected_version: int) -> None:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 _UPDATE_FINALIZED,
                 (
@@ -172,12 +173,12 @@ class PostgresContextManifestRepository:
                 )
 
     def list_for_run(self, run_id: RunId) -> tuple[StoredContextManifest, ...]:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_LIST_FOR_RUN, (run_id,))
             return tuple(_row_to_manifest(row) for row in cur.fetchall())
 
     def latest_for_task(self, task_id: TaskId) -> StoredContextManifest | None:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_LATEST_FOR_TASK, (task_id,))
             row = cur.fetchone()
             return None if row is None else _row_to_manifest(row)

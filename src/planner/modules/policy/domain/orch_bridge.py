@@ -12,17 +12,9 @@ from collections.abc import Callable, Mapping
 from importlib import import_module
 from typing import Any, cast
 
+from planner.kernel._orch_abi import call_orch_fn
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import (
-    CapabilityUnavailable,
-    Conflict,
-    Forbidden,
-    InternalError,
-    NotFound,
-    PlannerError,
-    PreconditionFailed,
-    ValidationFailed,
-)
+from planner.kernel.errors import CapabilityUnavailable, InternalError
 
 from .calls import (
     FileDelete,
@@ -60,97 +52,16 @@ __all__ = [
     "permission_set_to_orch_wire",
 ]
 
-type _EvalFn = Callable[[Mapping[str, Any]], dict[str, Any]]
-
-
-def _load_evaluator() -> _EvalFn:
-    """Resolve ``orch_native.evaluate_host_policy``; fail closed when unavailable."""
-    try:
-        mod = import_module("orch_native")
-    except ModuleNotFoundError as exc:
-        raise CapabilityUnavailable(
-            ErrorCode.CAPABILITY_UNAVAILABLE,
-            "orch_native (academici-orch) is required for host policy evaluation",
-            details={"reason": "orch_native_unavailable"},
-        ) from exc
-    fn = getattr(mod, "evaluate_host_policy", None)
-    if not callable(fn):
-        raise CapabilityUnavailable(
-            ErrorCode.CAPABILITY_UNAVAILABLE,
-            "orch_native.evaluate_host_policy is not callable",
-            details={"reason": "orch_native_invalid"},
-        )
-    return cast("_EvalFn", fn)
-
-
-def _error_code_from_wire(raw_code: object, fallback: ErrorCode) -> ErrorCode:
-    if isinstance(raw_code, str):
-        try:
-            return ErrorCode(raw_code)
-        except ValueError:
-            return fallback
-    return fallback
-
-
-def _translate_orch_error(exc: Exception) -> PlannerError:
-    """Map an ``orch_native.OrchError`` carrying a v1 ``ErrorEnvelope`` to a ``PlannerError``."""
-    envelope_obj = getattr(exc, "envelope", None)
-    if not isinstance(envelope_obj, Mapping):
-        return InternalError(
-            ErrorCode.INTERNAL_ERROR,
-            "orch_native.evaluate_host_policy raised an unexpected error",
-            details={"error_type": type(exc).__name__},
-        )
-    envelope = cast("Mapping[str, Any]", envelope_obj)
-    category = str(envelope.get("category", "internal"))
-    message = str(envelope.get("message", str(exc))) or "orch host policy error"
-    raw_details = envelope.get("details")
-    details: dict[str, Any] | None = (
-        dict(cast("Mapping[str, Any]", raw_details)) if isinstance(raw_details, Mapping) else None
-    )
-    raw_code = envelope.get("code")
-    if category == "validation":
-        return ValidationFailed(
-            _error_code_from_wire(raw_code, ErrorCode.SCHEMA_INVALID), message, details=details
-        )
-    if category == "conflict":
-        return Conflict(_error_code_from_wire(raw_code, ErrorCode.VERSION_CONFLICT), message, details=details)
-    if category == "precondition":
-        return PreconditionFailed(
-            _error_code_from_wire(raw_code, ErrorCode.INVALID_TRANSITION), message, details=details
-        )
-    if category == "forbidden":
-        return Forbidden(_error_code_from_wire(raw_code, ErrorCode.FORBIDDEN), message, details=details)
-    if category == "not_found":
-        return NotFound(_error_code_from_wire(raw_code, ErrorCode.NOT_FOUND), message, details=details)
-    if category == "capability":
-        return CapabilityUnavailable(
-            _error_code_from_wire(raw_code, ErrorCode.CAPABILITY_UNAVAILABLE), message, details=details
-        )
-    return InternalError(_error_code_from_wire(raw_code, ErrorCode.INTERNAL_ERROR), message, details=details)
-
 
 def evaluate_host_policy_raw(request: Mapping[str, Any]) -> dict[str, Any]:
     """Call ``orch_native.evaluate_host_policy`` directly and translate native errors."""
-    evaluator = _load_evaluator()
-    try:
-        result = evaluator(request)
-    except PlannerError:
-        raise
-    except Exception as exc:
-        if hasattr(exc, "envelope"):
-            raise _translate_orch_error(exc) from exc
-        raise InternalError(
-            ErrorCode.INTERNAL_ERROR,
-            f"orch_native.evaluate_host_policy failed: {type(exc).__name__}",
-            details={"error_type": type(exc).__name__},
-        ) from exc
-    if not isinstance(result, Mapping):  # pyright: ignore[reportUnnecessaryIsInstance]
+    result = call_orch_fn("evaluate_host_policy", request, loader=import_module)
+    if not isinstance(result, Mapping):
         raise InternalError(
             ErrorCode.INTERNAL_ERROR,
             "orch_native.evaluate_host_policy returned a non-mapping result",
         )
-    return dict(result)
+    return dict(cast("Mapping[str, Any]", result))
 
 
 # ---------------------------------------------------------------------------

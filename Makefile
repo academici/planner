@@ -14,7 +14,7 @@ WEB_TEST_WORKERS ?= 2
 export PLANNER_DATABASE_URL      ?= postgresql://planner:planner_dev@127.0.0.1:54329/planner_dev
 export PLANNER_TEST_DATABASE_URL ?= postgresql://planner:planner_dev@127.0.0.1:54329/planner_test
 
-.PHONY: help sync fmt fmt-check lint typecheck test test-pg gen gen-check schema-check check web-check web-dev web-build e2e-web db-up db-down db-reset db-psql
+.PHONY: help sync fmt fmt-check lint typecheck arch docs-check check-touched test test-pg gen gen-check sql-check schema-check check web-check web-dev web-build e2e-web db-up db-down db-reset db-psql
 
 help:  ## list currently defined targets
 	@awk -F':.*## ' '/^[a-z0-9-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -23,17 +23,26 @@ sync:  ## install the locked environment
 	$(UV) sync --frozen
 
 fmt:  ## format and autofix
-	$(RUFF) format src tests tools
-	$(RUFF) check --fix src tests tools
+	$(RUFF) format src tests tools scripts
+	$(RUFF) check --fix src tests tools scripts
 
 fmt-check:  ## formatting is clean
-	$(RUFF) format --check src tests tools
+	$(RUFF) format --check src tests tools scripts
 
 lint:  ## ruff without fixes
-	$(RUFF) check src tests tools
+	$(RUFF) check src tests tools scripts
 
-typecheck:  ## strict source, basic tests
+typecheck:  ## strict source, basic tests, tools, and scripts
 	$(PYRIGHT)
+
+arch:  ## enforce AST architectural boundaries and file hygiene
+	$(PYTEST) -q tests/architecture
+
+docs-check:  ## verify relative Markdown links and heading anchors
+	$(PY) tools/check_links.py
+
+check-touched:  ## run diff-aware local preflight for touched areas
+	$(PY) tools/check_touched.py
 
 gen:  ## generate OpenAPI 3.1 and contract artifacts
 	$(PY) tools/gen.py
@@ -41,7 +50,10 @@ gen:  ## generate OpenAPI 3.1 and contract artifacts
 gen-check:  ## verify generated artifacts have zero drift
 	$(PY) tools/gen.py --check
 
-schema-check:  ## validate schemas, OpenAPI 3.1, error catalog, and codegen freshness
+sql-check:  ## validate packaged SQL migrations offline
+	$(PY) tools/check_sql.py
+
+schema-check: sql-check  ## validate SQL, schemas, OpenAPI 3.1, error catalog, and codegen freshness
 	$(PY) tools/schema_check.py
 
 test:  ## run unit and integration tests
@@ -53,7 +65,7 @@ test-pg:  ## verify PostgreSQL 16 migrations/schema drift and run PG tests with 
 	$(PY) tools/verify_pg_migrations.py
 	PLANNER_REQUIRE_PG=1 $(PYTEST) -q -n 0 -m pg
 
-check: fmt-check lint typecheck schema-check test  ## run formatting, lint, typecheck, schema-check, and tests
+check: fmt-check lint typecheck schema-check arch docs-check test  ## run formatting, lint, typecheck, schema-check, arch, docs-check, and tests
 
 web-check:  ## install, check, and build the web app and verify bundle budgets
 	cd web && npm ci --no-audit --no-fund && VITEST_MAX_FORKS=$(WEB_TEST_WORKERS) npm run check && npm run build && npm run budget

@@ -13,6 +13,7 @@ import { ErrorPanel } from "../../components/feedback/ErrorPanel";
 import { Button } from "../../components/primitives/Button";
 import { ConfirmDialog } from "../../components/primitives/ConfirmDialog";
 import { Dialog } from "../../components/primitives/Dialog";
+import { Spinner } from "../../components/primitives/Spinner";
 import { escapeText } from "../../lib/safeText";
 
 type ReviewFields = Omit<ReviewCandidate, "workspace_id" | "candidate_id" | "expected_row_version">;
@@ -60,9 +61,9 @@ function CandidateDetails({ workspace, id, curate, select }: {
   const [resolution, setResolution] = useState<"keep_both" | "supersede">("keep_both");
   const [submittedVersion, setSubmittedVersion] = useState<number>();
   const { detail, signals, review, promote } = useCandidate(workspace, id, proposalsAfter, signalsAfter);
-  if (detail.error) return <ErrorPanel error={detail.error} />;
+  if (detail.error) return <ErrorPanel error={detail.error} onRetry={() => { void detail.refetch(); }} />;
   const c = detail.data;
-  if (!c) return <p role="status">Загрузка кандидата…</p>;
+  if (!c) return <Spinner label="Загрузка кандидата…" />;
   const mutationError = review.error ?? promote.error;
   const isConflict = mutationError instanceof ApiError && (mutationError.isConflict() || mutationError.status === 412);
   const canPromote = c.state === "candidate" || c.state === "observed";
@@ -154,7 +155,8 @@ function Candidates({ workspace, project }: { workspace: string; project: string
       <option value="promoted">Продвинутые</option><option value="rejected">Отклонённые</option>
       <option value="deprecated">Устаревшие</option>
     </select></label>
-    {list.error && <ErrorPanel error={list.error} />}
+    {list.error && <ErrorPanel error={list.error} onRetry={() => { void list.refetch(); }} />}
+    {list.isPending && <Spinner label="Загрузка кандидатов…" />}
     {list.data?.items.length === 0 && <EmptyState title="Кандидатов нет" />}
     {list.data && list.data.items.length > 0 && <ul>{list.data.items.map(c =>
       <li key={c.candidate_id}><Button onClick={() => select(c.candidate_id)}>

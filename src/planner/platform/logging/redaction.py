@@ -21,6 +21,7 @@ MASK: Final = "\u2039redacted\u203a"
 _ISSUER_TOKENS = (
     r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}"
     r"|xox[abp]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|Bearer\s+\S{20,}"
+    r"|(?:[a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"
 )
 # Bearer, session, CSRF, and pairing proofs can appear in transcripts, research text, and process output.
 _TOKENS = re.compile(

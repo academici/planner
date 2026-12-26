@@ -19,11 +19,13 @@ from tools import gen  # noqa: E402
 from tools.codegen import CodegenError, direction, load_schema_bundle  # noqa: E402
 from tools.codegen.model import discover_schema_roots  # noqa: E402
 
+from planner.application_bus.registry import CommandSpec  # noqa: E402
 from planner.bootstrap.modules import MANIFESTS  # noqa: E402
 from planner.bootstrap.schema_loader import build_schema_registry  # noqa: E402
 from planner.entrypoints.api.openapi import build_openapi_document  # noqa: E402
 from planner.entrypoints.api.routes.core import CORE_ROUTES  # noqa: E402
 from planner.kernel.error_codes import CATALOG, ErrorCode  # noqa: E402
+from planner.kernel.errors import PlannerError  # noqa: E402
 from planner.platform.schema.findings import SchemaLoadError  # noqa: E402
 from planner.platform.schema.registry import DRAFT_2020_12, SchemaRegistry  # noqa: E402
 
@@ -119,7 +121,7 @@ def _validate_openapi_operations(paths: Mapping[str, Any], errors: list[str]) ->
                 seen_ops[op_id] = f"{method.upper()} {path}"
 
 
-def _validate_openapi(root: Path, errors: list[str]) -> int:
+def _validate_openapi(errors: list[str]) -> int:
     doc = build_openapi_document()
     if doc.get("openapi") != "3.1.0":
         errors.append(f"OPENAPI_VERSION expected 3.1.0, got {doc.get('openapi')!r}")
@@ -129,7 +131,12 @@ def _validate_openapi(root: Path, errors: list[str]) -> int:
     )
     _validate_openapi_operations(paths, errors)
 
-    cmd_specs = {spec.name: spec for manifest in MANIFESTS for spec in manifest.commands}
+    cmd_specs = {
+        spec.name: spec
+        for manifest in MANIFESTS
+        for spec in manifest.commands
+        if isinstance(spec, CommandSpec)
+    }
     for route in CORE_ROUTES:
         if route.command is not None:
             spec = cmd_specs.get(route.bus_name)
@@ -148,10 +155,6 @@ def _validate_openapi(root: Path, errors: list[str]) -> int:
         for route in CORE_ROUTES
         if route.result_type.__name__ not in schemas
     )
-
-    openapi_file = root / gen.OPENAPI_OUTPUT
-    if not openapi_file.is_file():
-        errors.append(f"GEN_STALE {gen.OPENAPI_OUTPUT}")
     return len(paths)
 
 
@@ -163,7 +166,7 @@ def check(root: Path = ROOT) -> dict[str, Any]:
     registry = build_schema_registry(MANIFESTS)
     event_count = _validate_registered_events(registry, errors)
     error_count = _validate_error_catalog(errors)
-    openapi_paths = _validate_openapi(root, errors)
+    openapi_paths = _validate_openapi(errors)
     errors.extend(f"GEN_STALE {path}" for path in gen.generate(root, check=True))
     return {
         "ok": not errors,
@@ -183,7 +186,7 @@ def main(argv: Sequence[str] | None = None, *, root: Path = ROOT) -> int:
     args = parser.parse_args(argv)
     try:
         report = check(root)
-    except (OSError, ValueError, CodegenError) as exc:
+    except (OSError, ValueError, CodegenError, SchemaLoadError, PlannerError) as exc:
         report = {"ok": False, "errors": [str(exc)]}
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

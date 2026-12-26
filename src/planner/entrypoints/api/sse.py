@@ -178,10 +178,10 @@ class _Subscription:
             self._release()
 
     def notify(self) -> None:
-        try:
+        if self.closed.done() or not self.pending.empty():
+            return
+        with suppress(asyncio.QueueFull):
             self.pending.put_nowait(None)
-        except asyncio.QueueFull:
-            self.close()
 
     def wake_check(self) -> None:
         if self.closed.done():
@@ -281,8 +281,12 @@ class WorkspaceEvents:
         self._batch_size = min(self._queue_size, self._setting(settings, "batch_size", 200))
         self._heartbeat = self._setting(settings, "heartbeat_seconds", 15)
         self._poll = self._setting(settings, "poll_ms", 200) / 1000
+        self._has_listener = False
         self._counts: dict[tuple[str, UUID], int] = {}
         self._feeds: dict[WorkspaceId, set[_Subscription]] = {}
+
+    def set_listener_attached(self, attached: bool) -> None:
+        self._has_listener = attached
 
     @staticmethod
     def _setting(settings: Mapping[str, JsonValue], name: str, default: int) -> int:
@@ -520,8 +524,9 @@ class WorkspaceEvents:
                 if feed.snapshot_end is not None and not more:
                     return
                 if not more and not subscription.closed.done():
+                    idle_poll = max(self._poll, 2.0) if self._has_listener else self._poll
                     await subscription.wait(
-                        min(self._poll, _MAX_REVOCATION_RECHECK_SECONDS, max(0.0, heartbeat_at - loop.time()))
+                        min(idle_poll, _MAX_REVOCATION_RECHECK_SECONDS, max(0.0, heartbeat_at - loop.time()))
                     )
         except PlannerError:
             return

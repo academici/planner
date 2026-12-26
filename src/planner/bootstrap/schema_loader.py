@@ -419,8 +419,9 @@ def build_schema_registry(
     """Load packaged JSON schemas and register schemas for every declared module contract."""
     manifest_tuple = tuple(manifests)
     disabled_set = frozenset(disabled_modules)
+    optional_names = tuple(m.id for m in manifest_tuple if m.optional)
     default_overrides: dict[str, JsonValue] = {
-        f"modules.{name}.enabled": name not in disabled_set for name in ("knowledge", "learning", "exports")
+        f"modules.{name}.enabled": name not in disabled_set for name in optional_names
     }
     docs: dict[str, Mapping[str, JsonValue]] = {
         _KEY_SPEC_URN: _KEY_SPEC_SCHEMA,

@@ -7,13 +7,14 @@ import type { EventFilter, Response as ApiResponse, StreamHandlers, Subscription
 
 const minDelay = 1_000;
 const maxDelay = 30_000;
+const maxReadWithEventsAttempts = 20;
 
 export async function readWithEvents<T>(
   read: (() => Promise<ApiResponse<T>>) | { transport: Transport; path: string },
   signal?: AbortSignal,
   acceptCursor?: (cursor: number | undefined) => boolean,
 ): Promise<ApiResponse<T>> {
-  for (;;) {
+  for (let attempt = 0; attempt < maxReadWithEventsAttempts; attempt += 1) {
     signal?.throwIfAborted();
     const response = typeof read === "function"
       ? await read()
@@ -21,6 +22,7 @@ export async function readWithEvents<T>(
     signal?.throwIfAborted();
     if (acceptCursor?.(response.eventsCursor) ?? true) return response;
   }
+  throw new Error("Превышено число повторов синхронизации курсора событий");
 }
 
 export function parseEventCursor(value: string | null): number | null {
@@ -189,6 +191,7 @@ export class EventStream implements Subscription {
 
   private frame = ({ id, event, data }: Frame): void => {
     if (this.controller.signal.aborted) return;
+    this.failures = 0;
     const cursor = parseEventCursor(id);
     const advances = cursor !== null && (this.lastCursor === null || cursor > this.lastCursor);
     if (event === "snapshot-required") {
@@ -280,6 +283,12 @@ export class EventStream implements Subscription {
       if (response.status === 401) this.options.onUnauthorized?.();
       this.handlers.onError?.(error);
       return retryable;
+    }
+    const contentType = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+    if (contentType !== undefined && contentType !== "text/event-stream") {
+      void response.body?.cancel().catch(() => undefined);
+      this.handlers.onError?.(ApiError.unavailable(requestId, path));
+      return true;
     }
     this.failures = 0;
     this.handlers.onConnectionChange?.(true);

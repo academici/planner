@@ -7,6 +7,7 @@ import { useScope } from "../../app/providers/ScopeProvider";
 import { ConflictPanel } from "../../components/feedback/ConflictPanel";
 import { ErrorPanel } from "../../components/feedback/ErrorPanel";
 import { Button } from "../../components/primitives/Button";
+import { Spinner } from "../../components/primitives/Spinner";
 import { escapeText } from "../../lib/safeText";
 
 function Recall({ project, reset }: { project: string; reset(): void }) {
@@ -21,7 +22,8 @@ function Recall({ project, reset }: { project: string; reset(): void }) {
   const canReplace = predecessor.isSuccess && !predecessor.isFetching;
   return <>
     <label><input type="checkbox" checked={shared} onChange={e => setShared(e.target.checked)} />Включить общую память</label>
-    {recall.error && <ErrorPanel error={recall.error} />}
+    {recall.error && <ErrorPanel error={recall.error} onRetry={() => { void recall.refetch(); }} />}
+    {recall.isPending && <Spinner label="Загрузка памяти…" />}
     {recall.data && <ul>{recall.data.items.map(entry => <li key={entry.id}>
       <strong>{escapeText(entry.kind)}</strong> · {escapeText(entry.scope.namespace ?? entry.scope.kind)}
       <p>{escapeText(entry.body)}</p>

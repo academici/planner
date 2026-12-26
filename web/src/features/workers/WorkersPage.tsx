@@ -54,7 +54,7 @@ function Registration({ workspaceId }: { workspaceId: string }) {
   }
   return <section>
     <h2>Регистрация воркера</h2>
-    <form onSubmit={submit}>
+    <form onSubmit={(e) => { void submit(e); }}>
       <label>Имя воркера<input name="name" required /></label>
       <label>ID хоста<input name="host" required /></label>
       <label>ОС<select name="os">{HostOsValues.map(os => <option key={os}>{os}</option>)}</select></label>

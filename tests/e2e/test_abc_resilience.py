@@ -165,8 +165,9 @@ def _require_pg_dsn_if_requested() -> str | None:
     """When ``PLANNER_REQUIRE_PG=1`` (FC-08), verify PostgreSQL 16+ and return the DSN."""
     if os.environ.get("PLANNER_REQUIRE_PG") != "1":
         return None
-    dsn = os.environ.get("PLANNER_TEST_DATABASE_URL") or os.environ.get("PLANNER_DATABASE_URL")
-    assert dsn, "PLANNER_REQUIRE_PG=1 requires PLANNER_TEST_DATABASE_URL or PLANNER_DATABASE_URL"
+    from tools.verify_pg_migrations import resolve_dsn
+
+    dsn = resolve_dsn()
     import psycopg
 
     with psycopg.connect(dsn, connect_timeout=5) as conn, conn.cursor() as cur:

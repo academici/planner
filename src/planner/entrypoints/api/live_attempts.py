@@ -9,6 +9,7 @@ from collections import deque
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass, field
 from threading import Lock
+from time import monotonic
 from typing import Any
 from uuid import UUID
 from weakref import WeakKeyDictionary
@@ -19,6 +20,8 @@ __all__ = [
 ]
 
 _MAX_BUFFER_EVENTS = 2000
+_MAX_STREAMS = 256
+_ENDED_STREAM_TTL_SECONDS = 300.0
 
 
 def _empty_waiters() -> set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]:
@@ -29,7 +32,8 @@ def _format_sse(event: str, data: Mapping[str, Any], event_id: int | None = None
     lines: list[str] = []
     if event_id is not None:
         lines.append(f"id: {event_id}")
-    lines.append(f"event: {event}")
+    safe_event = event.replace("\r", "").replace("\n", "")
+    lines.append(f"event: {safe_event}")
     lines.append(f"data: {json.dumps(dict(data), ensure_ascii=False, separators=(',', ':'))}")
     return "\n".join(lines) + "\n\n"
 
@@ -42,6 +46,7 @@ class _AttemptStreamState:
     next_id: int = 1
     first_id: int = 1
     ended: bool = False
+    ended_at: float | None = None
     waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = field(default_factory=_empty_waiters)
 
 
@@ -52,10 +57,35 @@ class AttemptLiveBroker:
         self._lock = Lock()
         self._streams: dict[UUID, _AttemptStreamState] = {}
 
+    def _evict_locked(self, now: float) -> None:
+        expired = [
+            key
+            for key, st in self._streams.items()
+            if st.ended
+            and not st.waiters
+            and st.ended_at is not None
+            and (now - st.ended_at) >= _ENDED_STREAM_TTL_SECONDS
+        ]
+        for key in expired:
+            self._streams.pop(key, None)
+        if len(self._streams) > _MAX_STREAMS:
+            ended_idle = sorted(
+                (
+                    (st.ended_at or 0.0, key)
+                    for key, st in self._streams.items()
+                    if st.ended and not st.waiters
+                ),
+                key=lambda item: item[0],
+            )
+            excess = len(self._streams) - _MAX_STREAMS
+            for _, key in ended_idle[:excess]:
+                self._streams.pop(key, None)
+
     def publish_event(self, attempt_id: UUID, event_type: str, payload: Mapping[str, Any]) -> int:
         data = dict(payload)
         data.setdefault("type", event_type)
         with self._lock:
+            self._evict_locked(monotonic())
             state = self._streams.setdefault(attempt_id, _AttemptStreamState())
             event_id = state.next_id
             state.next_id += 1
@@ -68,9 +98,13 @@ class AttemptLiveBroker:
         return event_id
 
     def mark_ended(self, attempt_id: UUID) -> None:
+        now = monotonic()
         with self._lock:
             state = self._streams.setdefault(attempt_id, _AttemptStreamState())
             state.ended = True
+            if state.ended_at is None:
+                state.ended_at = now
+            self._evict_locked(now)
             waiters = list(state.waiters)
         self._notify(waiters)
 

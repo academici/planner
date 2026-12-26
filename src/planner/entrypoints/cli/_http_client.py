@@ -29,7 +29,7 @@ from planner import __version__
 from planner.application_bus.client import PlannerClient, QueryMeta, StagedBlobRef
 from planner.application_bus.registry import IdempotencyMode
 from planner.entrypoints.api.etag import encode_etag
-from planner.entrypoints.api.routes import CORE_ROUTES
+from planner.entrypoints.api.routes.core import CORE_ROUTES
 from planner.entrypoints.api.routing import Route, RouteTable, build_route_table, encode_scope
 from planner.kernel.clock import Monotonic
 from planner.kernel.error_codes import ErrorCode
@@ -64,6 +64,8 @@ _RETRY_STATUSES = frozenset({502, 503, 504})
 _NO_RETRY_CODES = frozenset({ErrorCode.VERSION_CONFLICT, ErrorCode.CLIENT_TOO_OLD})
 _OCTETS = "application/octet-stream"
 _BLOCK_BYTES = 1 << 16
+_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,7 +154,14 @@ class StdlibHttpTransport:
             resp = conn.getresponse()
             raw_headers = tuple((k.lower(), v) for k, v in resp.getheaders())
             merged = dict(raw_headers)
-            raw_body = resp.read()
+            raw_body = resp.read(_MAX_RESPONSE_BYTES + 1)
+            if len(raw_body) > _MAX_RESPONSE_BYTES:
+                raise BackendUnavailable(
+                    ErrorCode.BACKEND_UNAVAILABLE,
+                    "HTTP response exceeds maximum allowed size",
+                    details={"reason": "response_too_large", "limit": _MAX_RESPONSE_BYTES},
+                    retryable=False,
+                )
             return RawHttpResponse(
                 status_code=int(resp.status),
                 headers=merged,
@@ -375,6 +384,7 @@ class HttpPlannerClient(PlannerClient):
         timeout_seconds: float = 30.0,
         max_attempts: int = 4,
         verify: ssl.SSLContext | bool = True,
+        allow_insecure_http: bool = False,
         expected_instance_id: UUID | None = None,
         host_id: UUID | None = None,
         run_scope_id: UUID | None = None,
@@ -395,6 +405,15 @@ class HttpPlannerClient(PlannerClient):
             or parsed.fragment
         ):
             raise ValidationFailed(ErrorCode.CONFIG_INVALID, "Invalid HTTP API endpoint")
+        if (
+            parsed.scheme == "http"
+            and not allow_insecure_http
+            and parsed.hostname.lower() not in _LOOPBACK_HOSTS
+        ):
+            raise ValidationFailed(
+                ErrorCode.CONFIG_INVALID,
+                "Plaintext http:// is only allowed for loopback endpoints unless explicitly opted in",
+            )
         self._base_url = base_url.rstrip("/").removesuffix("/api/v1")
         self._netloc = parsed.netloc
         self._token = token
@@ -477,11 +496,14 @@ class HttpPlannerClient(PlannerClient):
                 )
             if self._expected_instance_id is not None:
                 echoed = response.get_header_list("planner-instance-id")
-                if echoed and echoed != [str(self._expected_instance_id)]:
+                if echoed != [str(self._expected_instance_id)]:
                     raise ValidationFailed(
                         ErrorCode.CONFIG_INVALID,
-                        "Backend instance_id differs from the expected instance_id",
-                        details={"expected": str(self._expected_instance_id), "actual": echoed[0]},
+                        "Backend instance_id missing or differs from the expected instance_id",
+                        details={
+                            "expected": str(self._expected_instance_id),
+                            "actual": echoed[0] if echoed else None,
+                        },
                     )
             if 200 <= response.status_code < 300:
                 return response

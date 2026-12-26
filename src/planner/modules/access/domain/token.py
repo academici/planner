@@ -44,6 +44,8 @@ __all__ = [
     "grant_of",
     "hash_secret",
     "new_assignment_token",
+    "normalize_worker_secret",
+    "parse_runtime_token_secret",
     "parse_secret",
     "revoke",
     "rotate",
@@ -77,6 +79,9 @@ ASSIGNMENT_PERMISSION_CEILING: Final = ROLE_PERMISSIONS[Role.WORKER] - ASSIGNMEN
 _PREFIX_RE: Final = re.compile(r"(?:live_)?[a-z2-7]{8}")
 _RANDOM_RE: Final = re.compile(r"[A-Za-z0-9_-]{43}")
 _SECRET_RE: Final = re.compile(r"planner_((?:live_)?[a-z2-7]{8})_([A-Za-z0-9_-]{43})(?:_([0-9a-f]{8}))?")
+_ORCH_WORKER_SECRET_RE: Final = re.compile(
+    r"skm_((?:live_)?[a-z2-7]{8})_([A-Za-z0-9_-]{43})(?:_([0-9a-f]{8}))?"
+)
 _HASH_BYTES: Final = 32
 _NAME_MAX: Final = 100
 _UNAUTHENTICATED_MESSAGE: Final = "invalid or expired token"
@@ -195,6 +200,29 @@ def generate_secret(entropy: Callable[[int], bytes]) -> TokenSecret:
     prefix = base64.b32encode(prefix_bytes).decode("ascii").lower()[:8]
     random = base64.urlsafe_b64encode(random_bytes).decode("ascii").rstrip("=")
     return TokenSecret(prefix=f"live_{prefix}", random=random)
+
+
+def normalize_worker_secret(secret: str) -> str:
+    """Map validated ``orch-worker`` ``skm_*`` step secrets to canonical ``planner_*`` wire form."""
+    match = _ORCH_WORKER_SECRET_RE.fullmatch(secret)
+    if match is None:
+        return secret
+    prefix, random, checksum = match.group(1), match.group(2), match.group(3)
+    if prefix.startswith("live_"):
+        if checksum is None:
+            return secret
+        body = f"skm_{prefix}_{random}"
+        expected = f"{crc32(body.encode('ascii')) & 0xFFFFFFFF:08x}"
+        if not hmac.compare_digest(checksum, expected):
+            return secret
+    elif checksum is not None:
+        return secret
+    return str(TokenSecret(prefix=prefix, random=random))
+
+
+def parse_runtime_token_secret(raw: str) -> TokenSecret:
+    """Parse either canonical ``planner_*`` or validated ``orch-worker`` ``skm_*`` token strings."""
+    return parse_secret(normalize_worker_secret(raw))
 
 
 def parse_secret(text: str) -> TokenSecret:

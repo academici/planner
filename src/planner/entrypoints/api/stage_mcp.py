@@ -40,6 +40,7 @@ from planner.modules.execution.public import (
     AssignmentRepository,
     AssignmentState,
     AttemptRepository,
+    ExecutionBundleRepository,
     RunRepository,
     RunTaskRepository,
     StageState,
@@ -48,13 +49,19 @@ from planner.modules.execution.public import (
 from ._asgi import AsgiRoute, JSONResponse, Request, Response, run_in_threadpool
 from .auth import request_auth_basis
 from .live_attempts import get_attempt_live_broker
+from .middleware import BodyPolicy
 from .request_context import request_meta
 
 __all__ = [
+    "STAGE_MCP_BODY_POLICIES",
     "StageAccessContext",
     "build_stage_mcp_routes",
     "verify_stage_access",
 ]
+
+STAGE_MCP_BODY_POLICIES: tuple[BodyPolicy, ...] = (
+    BodyPolicy("POST", "/api/v1/worker/assignments/{assignment_id}/mcp", allow_empty_body=False),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,10 +119,16 @@ def _parse_fencing_token(raw: object) -> int:
 
 
 def _header_pair(request: Request, primary: str, alias: str, *, field: str) -> str | None:
-    first = request.headers.get(primary)
-    second = request.headers.get(alias)
-    first_val = first.strip() if first is not None and first.strip() else None
-    second_val = second.strip() if second is not None and second.strip() else None
+    first_vals = [v.strip() for v in request.headers.getlist(primary) if v.strip()]
+    second_vals = [v.strip() for v in request.headers.getlist(alias) if v.strip()]
+    if len(set(first_vals)) > 1 or len(set(second_vals)) > 1:
+        raise ValidationFailed(
+            ErrorCode.SCHEMA_INVALID,
+            f"Conflicting duplicate {primary} or {alias} headers",
+            details={"field": field},
+        )
+    first_val = first_vals[0] if first_vals else None
+    second_val = second_vals[0] if second_vals else None
     if first_val is not None and second_val is not None and first_val != second_val:
         raise ValidationFailed(
             ErrorCode.SCHEMA_INVALID,
@@ -123,6 +136,39 @@ def _header_pair(request: Request, primary: str, alias: str, *, field: str) -> s
             details={"field": field},
         )
     return first_val if first_val is not None else second_val
+
+
+def _server_allowed_stage_tools(
+    app: App,
+    meta: RequestMeta,
+    access_ctx: StageAccessContext,
+) -> frozenset[str] | None:
+    """Resolve stage-declared tool allowlist from ``ExecutionBundle.workflow_definition``."""
+    if access_ctx.stage_record_id is None:
+        return None
+    with app.uow_factory(meta, readonly=True) as uow:
+        try:
+            stage = uow.repo(AttemptRepository).get_stage(access_ctx.stage_record_id)
+            bundle = uow.repo(ExecutionBundleRepository).get(access_ctx.run_id)
+        except NotFound:
+            return None
+    raw_stages = bundle.workflow_definition.get("stages")
+    if not isinstance(raw_stages, list):
+        return None
+    for item in cast("list[object]", raw_stages):
+        if not isinstance(item, Mapping):
+            continue
+        stage_def = cast("Mapping[str, Any]", item)
+        if stage_def.get("id") != stage.stage_id:
+            continue
+        raw_tools: object = stage_def.get("stage_tools")
+        if raw_tools is None and isinstance(stage_def.get("params"), Mapping):
+            raw_tools = cast("Mapping[str, Any]", stage_def["params"]).get("stage_tools")
+        if isinstance(raw_tools, list):
+            return frozenset(
+                str(t).strip() for t in cast("list[object]", raw_tools) if isinstance(t, str) and t.strip()
+            )
+    return None
 
 
 def verify_stage_access(  # noqa: PLR0912, PLR0913 -- explicit live security checks
@@ -404,12 +450,19 @@ def _dispatch_stage_mcp_sync(
     client = app.client(actor=basis.actor, surface=Surface.MCP)
     if isinstance(client, EmbeddedClient):
         client = client.for_request(meta, auth_basis=basis)
+    server_tools = _server_allowed_stage_tools(app, meta, access_ctx)
+    if server_tools is not None and transport.stage_tools is not None:
+        effective_tools: frozenset[str] | None = server_tools & transport.stage_tools
+    elif server_tools is not None:
+        effective_tools = server_tools
+    else:
+        effective_tools = transport.stage_tools
     session = McpSession(
         actor=basis.actor,
         project_id=access_ctx.project_id,
         workspace_id=access_ctx.workspace_id,
         client=client,
-        stage_tools=transport.stage_tools,
+        stage_tools=effective_tools,
         run_id_override=access_ctx.run_id,
         task_id_override=access_ctx.task_id,
         assignment_id_override=access_ctx.assignment_id,
@@ -429,13 +482,14 @@ def _dispatch_stage_mcp_sync(
             args = params.get("arguments")
             note = args.get("note") if isinstance(args, Mapping) else None
             if isinstance(note, str) and note.strip():
+                safe_note = app.redactor.text(note.strip())
                 get_attempt_live_broker(app).publish_event(
                     access_ctx.attempt_id,
                     "text_delta",
                     {
                         "type": "text_delta",
                         "channel": "assistant",
-                        "text": note.strip(),
+                        "text": safe_note,
                         "at": meta.received_at.isoformat(),
                     },
                 )

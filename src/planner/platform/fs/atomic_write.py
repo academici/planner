@@ -68,7 +68,7 @@ def fsync_dir(folder: Path, *, strict: bool = False) -> None:
             primary.add_note(f"directory close failed for {folder}: {error}")
 
 
-def _write_temp(fd: int, data: bytes) -> None:
+def _write_temp(fd: int, data: bytes, *, mode: int | None = None) -> None:
     try:
         stream = os.fdopen(fd, "wb")
     except BaseException as primary:
@@ -81,6 +81,8 @@ def _write_temp(fd: int, data: bytes) -> None:
         if stream.write(data) != len(data):
             raise OSError(errno.EIO, "short buffered write")
         stream.flush()
+        if mode is not None:
+            os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
     except BaseException as primary:
         try:
@@ -105,13 +107,11 @@ def atomic_write(
         assert_safe_replace_target(path)
     temp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
     # Do not unlink a pre-existing entry if exclusive creation itself fails. An explicit mode is applied
-    # only after the write, so until then the bytes stay owner-only rather than umask-wide.
+    # via fchmod before close, so until then the bytes stay owner-only rather than umask-wide.
     initial = 0o600 if private or mode is not None else 0o666
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, initial)
     try:
-        _write_temp(fd, data)
-        if mode is not None:
-            os.chmod(temp, mode)
+        _write_temp(fd, data, mode=mode)
         if check_target:
             assert_safe_replace_target(path)
         os.replace(temp, path)

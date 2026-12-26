@@ -27,7 +27,7 @@ export function TopBar() {
         <ConnectionBadge />
         <InboxCounter />
         {me && <bdi className="principal">{escapeText(me.principal.display_name)}</bdi>}
-        {mode === "admin_login" && <button type="button" disabled={sessionActionPending} onClick={() => reload()}>Обновить сеанс</button>}
+        {mode === "admin_login" && <button type="button" disabled={sessionActionPending} onClick={() => { void reload(); }}>Обновить сеанс</button>}
         <button type="button" disabled={sessionActionPending} onClick={() => { void signOut(); }}>Выйти</button>
         {logoutError && <p role="alert">{logoutError}</p>}
         {reloadError && <p role="alert">{reloadError}</p>}

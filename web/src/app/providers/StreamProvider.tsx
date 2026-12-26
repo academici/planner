@@ -1,6 +1,6 @@
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import {
-  createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState,
+  createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type PropsWithChildren,
 } from "react";
 import { invalidateEvent } from "../../api/invalidation";
@@ -61,7 +61,7 @@ export function StreamProvider({ children, staleAfterSeconds = 30 }: PropsWithCh
       active.current = null;
       session.feed?.subscription?.close();
     };
-  }, [workspaceId, projectId, token, status, queryClient]);
+  }, [workspaceId, projectId, token, status, transport, queryClient]);
 
   useEffect(() => {
     if (disconnected === null) return;
@@ -125,11 +125,14 @@ export function StreamProvider({ children, staleAfterSeconds = 30 }: PropsWithCh
     });
   }, [open, projectCursor]);
 
-  const stale = disconnected !== null && staleConnection === disconnected
-    && Date.now() - disconnected.since > staleAfterSeconds * 1_000;
+  const stale = disconnected !== null && staleConnection === disconnected;
+  const value = useMemo(
+    () => ({ stale, connectAtHead, readWithEvents: readInScope }),
+    [stale, connectAtHead, readInScope],
+  );
 
   return (
-    <StreamContext.Provider value={{ stale, connectAtHead, readWithEvents: readInScope }}>
+    <StreamContext.Provider value={value}>
       {children}
     </StreamContext.Provider>
   );

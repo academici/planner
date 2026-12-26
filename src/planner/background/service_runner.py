@@ -185,7 +185,8 @@ class ServiceRunner:
                 self._terminal_errors.append(error)
 
     def _loop(self, name: str, state: _State) -> None:
-        backoff = min(state.interval, 60.0)
+        max_backoff = max(state.interval, 60.0)
+        backoff = min(state.interval, max_backoff)
         while not self.cancel.cancelled:
             try:
                 result = _tick_result(state.service.tick())
@@ -197,7 +198,7 @@ class ServiceRunner:
                 with self._lock:
                     state.last_error = type(error).__name__
                     state.consecutive_failures += 1
-                backoff = min(backoff * 2, 60.0)
+                backoff = min(backoff * 2, max_backoff)
                 delay = backoff
                 self._log.error("background.tick.failed", exc=error, service=name)
             else:
@@ -206,7 +207,7 @@ class ServiceRunner:
                     state.last_ok_monotonic = ok_monotonic
                     state.last_error = None
                     state.consecutive_failures = 0
-                backoff = min(state.interval, 60.0)
+                backoff = min(state.interval, max_backoff)
                 delay = state.interval if result.next_delay_seconds is None else result.next_delay_seconds
                 if state.batch_limit is not None and result.processed == state.batch_limit:
                     delay = 0.0

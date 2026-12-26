@@ -1,4 +1,5 @@
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
+import { Link, useInRouterContext } from "react-router";
 import { sanitizeLink } from "../../lib/safeLink";
 import { escapeText } from "../../lib/safeText";
 
@@ -18,14 +19,24 @@ export function SafeLink({ href, title, children }: {
   title?: string | undefined;
   children: ReactNode;
 }) {
+  const inRouter = useInRouterContext();
   const destination = href === undefined ? null : sanitizeLink(href);
   const label = escapeLabel(children);
   if (!destination) return <span>{label}</span>;
 
+  const safeTitle = title === undefined ? undefined : escapeText(title);
+  if (destination.origin === null && inRouter) {
+    return (
+      <Link to={destination.href} title={safeTitle}>
+        {label}
+      </Link>
+    );
+  }
+
   return (
     <a
       href={destination.href}
-      title={title === undefined ? undefined : escapeText(title)}
+      title={safeTitle}
       target={destination.origin === null ? undefined : "_blank"}
       rel={destination.origin === null ? undefined : "noopener noreferrer"}
     >

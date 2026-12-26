@@ -23,7 +23,6 @@ from planner.bootstrap import App, build_memory_app
 from planner.entrypoints.api import create_app
 from planner.entrypoints.api.auth import SESSION_COOKIE_NAME
 from planner.entrypoints.api.live_attempts import AttemptLiveBroker, get_attempt_live_broker
-from planner.entrypoints.api.routes.web import _manual_check_id
 from planner.kernel.actor import Actor, PrincipalKind
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import InternalError, PreconditionFailed, ValidationFailed
@@ -80,6 +79,7 @@ from planner.modules.execution.public import (
     begin_stage,
     claim_assignment,
     complete_run_if_terminal,
+    manual_check_execution_id,
     record_stage_result,
 )
 from planner.modules.planning.generated.commands import (
@@ -792,10 +792,10 @@ def test_b3_manual_pending_and_verdict_enforce_frozen_spec_and_resolver_role() -
         )
         advance_task(uow, run_id=run_id, task_id=task.id, ids=h.app.ids, now=now)
         uow.commit()
-        task_id = task.id
+        checks_stage_id = checks_stage.id
 
     # Verdict route MUST reject a command check ID even when task is MANUAL_PENDING!
-    forged_cmd_id = _manual_check_id(task_id, "P1.1:V1")
+    forged_cmd_id = manual_check_execution_id(checks_stage_id, "P1.1:V1")
     forged_resp = _asgi_request(
         h.asgi,
         "POST",
@@ -806,7 +806,16 @@ def test_b3_manual_pending_and_verdict_enforce_frozen_spec_and_resolver_role() -
     assert forged_resp.status == 404
 
     # Verdict route MUST enforce configured actor_role='owner' (member gets 403)!
-    manual_id = _manual_check_id(task_id, "P1.1:V2")
+    manual_id = manual_check_execution_id(checks_stage_id, "P1.1:V2")
+    run_view = _asgi_request(
+        h.asgi,
+        "GET",
+        "/api/v1/inbox",
+        query_string=f"scope=run:{run_id}",
+        headers=owner_auth,
+    )
+    assert run_view.status == 200
+    assert any(item.get("request_id") == str(manual_id) for item in run_view.json().get("items", []))
     member_resp = _asgi_request(
         h.asgi,
         "POST",

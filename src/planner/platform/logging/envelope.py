@@ -85,14 +85,35 @@ _OPERATIONS: Final = {
     "settings.get_history": "urn:planner:settings:query:get-history:v1",
     "runtimes.host.detect_runtimes": "urn:planner:runtimes:host:detect-runtimes:v1",
 }
-_EVENT_FIELDS: Final = {
+_EVENT_FIELDS: Final[dict[str, set[str]]] = {
     "bus.command.started": {"command", "operation", "schema_urn", "duration_ms", "code"},
     "bus.command.completed": {"command", "operation", "duration_ms", "code", "result_digest"},
     "bus.command.failed": {"command", "operation", "duration_ms", "code", "error.type"},
     "bus.query.failed": {"code", "error.type"},
     "api.request.failed": {"code", "error.type"},
+    "api.unhandled_error": {"error.type"},
+    "artifacts.evidence.restricted": {"staged_blob_id"},
+    "artifacts.orphan_objects.pruned": {"deleted", "report_digest", "skipped_referenced"},
+    "background.tick.failed": {"service", "error.type"},
+    "doctor.check_catalog_failed": {"error.type", "error_type"},
+    "doctor.process_observation_failed": {"error.type", "error_type"},
+    "doctor.runner_failed": {"error.type", "error_type"},
+    "events.listener.disconnected": {"retry_seconds"},
+    "exports.notes.expired": {"count"},
+    "janitor.task.failed": {"task", "error.type", "error_type"},
+    "learning.detector_failed": {"code"},
+    "mcp.dispatch_failed": {"error.type"},
+    "mcp.invalid_json": set(),
+    "platform.process.cleanup_worker_not_running": set(),
+    "platform.process.cleanup_worker_recovered": set(),
+    "relay.dead_notification.error": {"destination", "error.type", "error_type"},
+    "relay.dead_notification.failed": {"destination", "error.type", "error_type"},
+    "relay.dead_notification.no_plan": {"destination", "error.type", "error_type"},
+    "relay.dead_notified": {"destination", "event_id"},
     "uow.commit.retry": {"count", "duration_ms", "code", "error.type"},
     "relay.delivery.failed": {"event_id", "count", "duration_ms", "code", "error.type"},
+    "vault.push.failed": {"code", "error.type", "error_type"},
+    "vault.push.partial": {"reason"},
     "worker.stage.failed": {"duration_ms", "code", "error.type"},
     "worker.heartbeat.observed": {"observed_at", "operation", "host_id", "worker_id"},
     "policy.denied": {"code", "error.type"},
@@ -230,29 +251,46 @@ def _identifier(value: object, *, request: bool = False) -> str | None:
     return None
 
 
+_SAFE_SLUG = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
 def _extra(name: str, value: object, operation: str | None) -> JsonValue:
     text = _string(value)
-    if name in {"command", "operation"} and text in _OPERATIONS:
-        return text
-    if name == "schema_urn" and operation is not None and text == _OPERATIONS[operation]:
-        return text
-    if name in {"code", "reason_code"} and text in _CODES:
-        return text
-    if name in _ENUMS and text in _ENUMS[name]:
-        return text
-    if name in {"digest", "result_digest"} and text is not None and _DIGEST.fullmatch(text):
-        return text
-    if name in {"event_id", "host_id", "worker_id"}:
-        return _identifier(value)
-    if name == "observed_at":
-        return _timestamp(text, _OBSERVATION_TS)
-    return _number(name, value)
+    result: JsonValue = None
+    if (
+        (name in {"command", "operation"} and text in _OPERATIONS)
+        or (name == "schema_urn" and operation is not None and text == _OPERATIONS[operation])
+        or (name in {"code", "reason_code"} and text in _CODES)
+        or (name in _ENUMS and text in _ENUMS[name])
+        or (name == "error_type" and text in _ENUMS["error.type"])
+        or (
+            name in {"service", "task", "destination", "reason"}
+            and text is not None
+            and _SAFE_SLUG.fullmatch(text)
+        )
+        or (
+            name in {"digest", "result_digest", "report_digest"}
+            and text is not None
+            and _DIGEST.fullmatch(text)
+        )
+    ):
+        result = text
+    elif name in {"event_id", "host_id", "worker_id", "staged_blob_id"}:
+        result = _identifier(value)
+    elif name == "observed_at":
+        result = _timestamp(text, _OBSERVATION_TS)
+    else:
+        result = _number(name, value)
+    return result
 
 
 def _number(name: str, value: object) -> JsonValue:
-    if name in {"count", "passed", "rows", "generation", "keys_count"} and type(value) is int:
+    if (
+        name in {"count", "passed", "rows", "generation", "keys_count", "deleted", "skipped_referenced"}
+        and type(value) is int
+    ):
         return value if 0 <= value <= _MAX_NUMBER else None
-    if name == "duration_ms" and type(value) in (int, float):
+    if name in {"duration_ms", "retry_seconds"} and type(value) in (int, float):
         number = cast(int | float, value)
         if 0 <= number <= _MAX_NUMBER and math.isfinite(number):
             return number

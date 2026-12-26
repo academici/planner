@@ -12,6 +12,8 @@ from .host.registry import operations
 from .permissions import PERMISSIONS
 from .ports import VaultFs, VaultNoteRepository
 
+__all__ = ["MODULE"]
+
 HOST_OPERATIONS = operations(Surface.CLI, Surface.WORKER)
 
 MODULE = ModuleManifest(

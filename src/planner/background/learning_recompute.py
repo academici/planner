@@ -42,12 +42,13 @@ class LearningRecompute:
         self._ids = ids
         self._uow_factory = uow_factory
 
-    def _meta(self, *, write: bool = False) -> RequestMeta:
+    def _meta(self, *, write: bool = False, bucket: str | None = None) -> RequestMeta:
         identity = b32encode(self._ids.new_id().bytes).decode("ascii").rstrip("=")
+        idem_key = f"learning:{bucket}" if (write and bucket) else None
         return RequestMeta(
             "req_" + identity,
             Surface.BACKGROUND,
-            "learning:" + identity if write else None,
+            idem_key,
             self._clock.now(),
         )
 
@@ -56,6 +57,8 @@ class LearningRecompute:
         total = 0
         actor = Actor(SYSTEM_PRINCIPAL_ID, PrincipalKind.SERVICE, "system")
         first_error: Exception | None = None
+        now = self._clock.now()
+        time_bucket = now.strftime("%Y%m%d%H%M")
         while True:
             with self._uow_factory(self._meta(), readonly=True) as uow:
                 batch = uow.repo(ScopeRegistry).list_scopes(after=after, limit=500)
@@ -70,7 +73,7 @@ class LearningRecompute:
                         result = self._bus.dispatch(
                             self._dto.from_json({"workspace_id": str(scope.id)}),
                             actor=actor,
-                            meta=self._meta(write=True),
+                            meta=self._meta(write=True, bucket=f"{scope.id}:{time_bucket}"),
                         )
                         total += int(result["recomputed"])
                     except Cancelled:

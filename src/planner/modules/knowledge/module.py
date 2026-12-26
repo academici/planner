@@ -19,6 +19,8 @@ from .ports import (
     MemoryRepository,
 )
 
+__all__ = ["MODULE"]
+
 MODULE = ModuleManifest(
     id="knowledge",
     depends_on=("access", "workspace"),

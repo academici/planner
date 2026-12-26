@@ -21,19 +21,28 @@ import { escapeText } from "../../lib/safeText";
 import { QueryView } from "../workspaces/WorkspacesPage";
 import UploadDialog from "./UploadDialog";
 
+const MAX_PREVIEW_BYTES = 1_048_576;
+
 function VersionActions({ version }: { version: FileVersionView }) {
   const bytes = useBlobTransport();
-  const mime = (version.declared_media_type ?? version.detected_media_type).split(";")[0]?.toLowerCase() ?? "";
+  const mime = (version.detected_media_type ?? version.declared_media_type ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
   const isText = mime.startsWith("text/") || ["application/json", "application/xml", "application/xhtml+xml", "image/svg+xml"].includes(mime);
+  const tooLarge = version.size_bytes > MAX_PREVIEW_BYTES;
   const preview = useMutation({
-    mutationFn: async () => (await bytes.content(version.file_version_id)).text(),
+    mutationFn: async () => {
+      const blob = await bytes.content(version.file_version_id);
+      if (blob.size > MAX_PREVIEW_BYTES) {
+        return (await blob.slice(0, MAX_PREVIEW_BYTES).text()) + "\n… [truncated at 1 MiB]";
+      }
+      return blob.text();
+    },
   });
   const download = useMutation({
     mutationFn: async () => downloadBlob(await bytes.content(version.file_version_id), escapeText(version.original_filename)),
   });
   return <>
     <Button disabled={download.isPending} onClick={() => download.mutate()}>Скачать</Button>
-    {isText && <Button disabled={preview.isPending} onClick={() => preview.data === undefined ? preview.mutate() : preview.reset()}>
+    {isText && !tooLarge && <Button disabled={preview.isPending} onClick={() => preview.data === undefined ? preview.mutate() : preview.reset()}>
       {preview.data === undefined ? "Предпросмотр" : "Закрыть предпросмотр"}
     </Button>}
     {preview.data !== undefined && (mime === "text/markdown" ? <Markdown text={preview.data} /> : <CodeBlock text={preview.data} />)}

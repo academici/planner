@@ -5,8 +5,7 @@ from planner.kernel.module_manifest import ModuleManifest
 from .application import events
 from .application.registry import COMMANDS, QUERIES
 from .application.subscribers import SUBSCRIBERS
-from .host.materialize_files import SPEC as MATERIALIZE_FILES_SPEC
-from .host.upload_file import SPEC as UPLOAD_FILE_SPEC
+from .host.registry import MATERIALIZE_FILES_SPEC, UPLOAD_FILE_SPEC
 from .permissions import PERMISSIONS
 from .ports import (
     AccessGrantRepository,

@@ -421,14 +421,14 @@ function DraftEditor({ plan, draft, eventsCursor, reload, readError }: {
     {!!documentIssues.length && <ul role="alert">{documentIssues.map((issue, i) => <li key={i}>
       {escapeText(issue.pointer || "/")} · {escapeText(issue.message)}
     </li>)}</ul>}
-    <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space)", alignItems: "flex-start" }}>
-      <section aria-label="Дерево плана" style={{ flex: "1 1 14rem", minWidth: 0 }}>
+    <div className="draft-layout">
+      <section aria-label="Дерево плана" className="draft-pane">
         <div className="toolbar">{addActions.map(([list, label]) => <Button key={list}
           disabled={!canEdit || !ready || save.isPending || lostEntity || resolving} onClick={() => add(list)}>+ {label}</Button>)}</div>
         {rows.length ? <Tree nodes={planTree(rows, selected?.id)} onSelect={(node) => select(node.id)} />
           : <EmptyState title="В черновике нет сущностей" />}
       </section>
-      {selected && <article style={{ flex: "3 1 24rem", minWidth: 0 }}>
+      {selected && <article className="draft-editor">
         <h3>{escapeText(displayKey(selected.list, selected.saved ?? selected.value))} · {entityKinds[selected.list]}</h3>
         <EntityEditor key={selected.id} planId={planId} kind={entityKinds[selected.list]} pointer={selected.pointer}
           value={selected.value} focus={focus} issues={displayedIssues} readOnly={!canEdit || !ready || save.isPending || resolving}
@@ -436,7 +436,7 @@ function DraftEditor({ plan, draft, eventsCursor, reload, readError }: {
             displayKey(row.list, row.saved ?? row.value) === String(selected.value.key).split("/")[0])?.value : undefined}
           onChange={(value) => update(selected, value)} />
       </article>}
-      <div style={{ flex: "1 1 14rem", minWidth: 0 }}>
+      <div className="draft-pane">
         {validation.error && <ErrorPanel error={validation.error} onRetry={() => void validation.refetch()} />}
         {report && <FindingsPanel report={report} onSelect={selectFinding} />}
       </div>

@@ -9,20 +9,25 @@ import { safeSettingValue, type KeySpec } from "./draft";
 import type { SchemaRegistry } from "./profile";
 import { SettingValue } from "./ProvenanceBadge";
 
-export function HistoryDrawer({ scope, spec, registry, onClose }: {
+export function HistoryDrawer({ scope, spec, specs, registry, onClose }: {
   scope: SettingsScope;
   spec?: KeySpec;
+  specs?: ReadonlyMap<string, KeySpec>;
   registry?: SchemaRegistry;
   onClose(): void;
 }) {
   const history = useSettingsHistory(scope, spec?.key);
   const items = history.data?.pages.flatMap((page) => page.items) ?? [];
-  const state = (op: string | null, locked: boolean | null, value: unknown) =>
-    op === null ? <>Нет записи</> : <>
+  const state = (key: string, op: string | null, locked: boolean | null, value: unknown) => {
+    if (op === null) return <>Нет записи</>;
+    const resolvedSpec = spec ?? specs?.get(key);
+    return <>
       {escapeText(op)}{locked ? " · 🔒" : ""}{" "}
-      {spec && registry ? <SettingValue value={safeSettingValue(spec, registry, value)} />
-        : <code>{escapeText(JSON.stringify(value) ?? "null")}</code>}
+      {resolvedSpec && registry
+        ? <SettingValue value={safeSettingValue(resolvedSpec, registry, value)} />
+        : <code>•••</code>}
     </>;
+  };
 
   return (
     <Dialog open title={spec ? `История · ${spec.key}` : "История изменений"} onClose={onClose}>
@@ -38,8 +43,8 @@ export function HistoryDrawer({ scope, spec, registry, onClose }: {
               <strong>{escapeText(item.change_kind)}</strong> · {escapeText(item.changed_at)}
             </p>
             <dl>
-              <KeyValue label="Было" value={state(item.old_op, item.old_locked, item.old_value)} />
-              <KeyValue label="Стало" value={state(item.new_op, item.new_locked, item.new_value)} />
+              <KeyValue label="Было" value={state(item.key, item.old_op, item.old_locked, item.old_value)} />
+              <KeyValue label="Стало" value={state(item.key, item.new_op, item.new_locked, item.new_value)} />
               <KeyValue label="Автор" value={item.actor_id} />
               <KeyValue label="Причина" value={item.reason} />
               <KeyValue label="Поколение" value={item.generation} />

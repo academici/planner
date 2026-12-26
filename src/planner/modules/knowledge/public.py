@@ -79,6 +79,7 @@ from .domain.lesson import (
 from .domain.memory_entry import MemoryEntry as MemoryEntry
 from .domain.memory_entry import MemoryEntryId as MemoryEntryId
 from .domain.memory_entry import MemoryState as MemoryState
+from .domain.memory_entry import new_entry as new_entry
 from .domain.memory_kind import MemoryKind as MemoryKind
 from .domain.memory_scope import MemoryScope as MemoryScope
 from .domain.memory_scope import MemoryScopeKind as MemoryScopeKind
@@ -87,8 +88,17 @@ from .domain.promotion import LessonRef as LessonRef
 from .generated.settings import KnowledgeMemorySettings
 from .ports import LessonRepository, MemoryRepository
 
-_CLOCK = SystemClock()
-_IDS = Uuid7Generator(_CLOCK)
+
+@cache
+def _default_clock() -> SystemClock:
+    return SystemClock()
+
+
+@cache
+def _default_ids() -> Uuid7Generator:
+    return Uuid7Generator(_default_clock())
+
+
 _CONTEXT_TIERS = frozenset({ConfidenceTier.MODERATE, ConfidenceTier.STRONG, ConfidenceTier.CORE})
 
 
@@ -108,8 +118,8 @@ def promote_lesson(
         actor=actor,
         supersedes=supersedes,
         applicability=applicability,
-        now=now if now is not None else _CLOCK.now(),
-        lesson_id=lesson_id if lesson_id is not None else LessonId(_IDS.new_id()),
+        now=now if now is not None else _default_clock().now(),
+        lesson_id=lesson_id if lesson_id is not None else LessonId(_default_ids().new_id()),
     )
     return LessonRef(row.id)
 
@@ -130,7 +140,7 @@ def list_lessons_for_context(
     for row in rows:
         groups.setdefault((row.scope_id, _normalized(row.trigger)), []).append(row)
     selected: list[LessonView] = []
-    now = now if now is not None else _CLOCK.now()
+    now = now if now is not None else _default_clock().now()
     for (scope_id, trigger), group in groups.items():
         conflicts = potential_conflict_ids(group)
         atomic_group = (
@@ -212,11 +222,17 @@ def flag_lesson_decay(
     if stale and updated.review_flag != "decay":
         updated = replace(updated, review_flag="decay", row_version=lesson.row_version + 1)
     if (updated.confidence, updated.review_flag) != (lesson.confidence, lesson.review_flag):
-        repo.save(updated, expected_version=lesson.row_version, now=now if now is not None else _CLOCK.now())
+        repo.save(
+            updated,
+            expected_version=lesson.row_version,
+            now=now if now is not None else _default_clock().now(),
+        )
 
 
 def deprecate_lesson(
     uow: UnitOfWork, lesson_id: LessonId, *, actor: Actor, reason: str, now: datetime | None = None
 ) -> None:
     lesson = uow.repo(LessonRepository).get(lesson_id)
-    deprecate_in_uow(uow, lesson, actor=actor, reason=reason, now=now if now is not None else _CLOCK.now())
+    deprecate_in_uow(
+        uow, lesson, actor=actor, reason=reason, now=now if now is not None else _default_clock().now()
+    )

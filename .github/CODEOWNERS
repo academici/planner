@@ -1,0 +1,8 @@
+# Default code owners
+* @academici
+
+# CI, security, and database schema boundaries
+/.github/ @academici
+/src/planner/adapters/postgres/migrations/ @academici
+/src/planner/modules/access/ @academici
+/deploy/ @academici

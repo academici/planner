@@ -192,6 +192,8 @@ describe("Health", () => {
     await user.click(screen.getByRole("button", { name: "Найти осиротевшие блобы" }));
     await screen.findByText("Осиротевших объектов: 1 · Отсутствующих: 0");
     await user.click(screen.getByRole("button", { name: "Удалить осиротевшие блобы" }));
+    const confirm = within(await screen.findByRole("alertdialog", { name: "Удалить осиротевшие блобы?" }));
+    await user.click(confirm.getByRole("button", { name: "Удалить" }));
     await screen.findByText("Удалено объектов · 1");
     expect(calls.some(c => c.url.pathname === "/api/v1/admin/orphan-blobs/prune" && c.init.method === "POST")).toBe(true);
   });

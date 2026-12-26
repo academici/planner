@@ -389,8 +389,10 @@ def _export_real_orch_skills_bundle(
                 "-L",
                 f"dependency={deps_dir}",
             ],
+            cwd=orch_repo,
             capture_output=True,
             text=True,
+            timeout=60,
             check=False,
         )
         assert compile_proc.returncode == 0, (
@@ -398,8 +400,10 @@ def _export_real_orch_skills_bundle(
         )
         run_proc = subprocess.run(
             [str(exporter_bin), str(out_dir), version],
+            cwd=orch_repo,
             capture_output=True,
             text=True,
+            timeout=60,
             check=False,
         )
         assert run_proc.returncode == 0, f"failed running orch_providers exporter: {run_proc.stderr}"

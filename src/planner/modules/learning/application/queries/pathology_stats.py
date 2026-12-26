@@ -8,7 +8,7 @@ from planner.application_bus.context import QueryContext
 from planner.application_bus.registry import QuerySpec
 from planner.kernel.ids import ProjectId
 from planner.kernel.ports_uow import UnitOfWork
-from planner.modules.learning.application.commands.extract_candidates import ActivityStorage, project_ref
+from planner.modules.learning.application.commands.extract_candidates import project_ref
 from planner.modules.learning.generated.queries import PathologyStats
 from planner.modules.learning.generated.views import PathologyStatsView, pathology_stats_view_from_json
 from planner.modules.learning.ports import ActivityRecordRepository
@@ -16,7 +16,7 @@ from planner.modules.learning.ports import ActivityRecordRepository
 
 def handle(cmd: dict[str, Any], _ctx: QueryContext, uow: UnitOfWork) -> PathologyStatsView:
     window = cmd.get("window", 20)
-    repo = cast("ActivityStorage", uow.repo(ActivityRecordRepository))
+    repo = uow.repo(ActivityRecordRepository)
     rows = repo.recent_for_project(ProjectId(UUID(cmd["project_id"])), window=window)
     counts = Counter(code for row in rows for code in set(row.pathology_codes))
     attention = {

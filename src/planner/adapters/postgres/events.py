@@ -1,6 +1,7 @@
 """Process-wide wakeups for the durable workspace event feed."""
 
 from collections.abc import Callable
+from contextlib import suppress
 from threading import Event, Thread
 from uuid import UUID
 
@@ -40,7 +41,7 @@ class EventListener:
     def stop(self) -> None:
         if self._thread is not None:
             self._stopped.set()
-            self._thread.join()
+            self._thread.join(timeout=5.0)
             self._thread = None
 
     def _listen(self, wake: Callable[[WorkspaceId], None]) -> None:
@@ -59,11 +60,13 @@ class EventListener:
                             if notice.channel == "planner_access_changed":
                                 callback = self._on_access_change
                                 if callback is not None:
-                                    callback()
+                                    with suppress(RuntimeError):
+                                        callback()
                                 continue
                             workspace = _workspace(notice.payload)
                             if workspace is not None:
-                                wake(workspace)
+                                with suppress(RuntimeError):
+                                    wake(workspace)
                         delay = 1
             except (psycopg.Error, BackendUnavailable):
                 _log.warning("events.listener.disconnected", retry_seconds=delay)

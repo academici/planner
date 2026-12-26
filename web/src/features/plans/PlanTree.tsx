@@ -57,7 +57,7 @@ function EntityDetails({ planId, revisionId, entity, select }: {
   const firstTextField = Object.entries(entity.document).find(([field, value]) =>
     typeof value === "string" && (field.endsWith("_md") || ["goal", "summary", "why", "statement", "text", "description", "decision", "rationale"].includes(field)),
   )?.[0];
-  return <article style={{ flex: "1 1 24rem", minWidth: 0 }}>
+  return <article className="plan-detail">
     <h3>{escapeText(entity.display_key)} · {escapeText(entity.entity_kind)}</h3>
     <CopyId id={entity.entity_id} />
     {firstTextField && (
@@ -94,7 +94,7 @@ export function PlanTree({ planId, revisionId }: { planId: string; revisionId: s
   if (!rows.length) return <EmptyState title="В ревизии нет сущностей" />;
   const byId = new Map<string, string>(rows.map((row) => [row.entity_id, row.display_key]));
   const select = (n: TreeNode) => setRef(byId.get(n.id) ?? "");
-  return <div style={{ display: "flex", gap: "var(--space)", flexWrap: "wrap", alignItems: "flex-start" }}>
+  return <div className="plan-split">
     <div>
       <Tree nodes={hierarchy(revision.data.tree, rows)} onSelect={select} />
       {groups.map(([kind, title]) => <section key={kind}>

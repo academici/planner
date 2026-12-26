@@ -2,8 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime
-from typing import Any, ClassVar, Protocol, cast, override
+from typing import Any, ClassVar, cast, override
 from uuid import UUID
 
 from planner.application_bus.context import CommandContext, SubscriberContext
@@ -103,23 +102,6 @@ class CandidateExtracted(DomainEvent):
         )
 
 
-class ActivityStorage(ActivityRecordRepository, Protocol):
-    """Storage reads that retain lineage in addition to the port's aggregate views."""
-
-    def lock_project(self, project_id: ProjectId) -> None: ...
-    def get(self, activity_id: ActivityRecordId) -> ActivityRecord: ...
-    def by_source(self, workspace_id: WorkspaceId, source_key: str) -> ActivityRecordId | None: ...
-    def history_entries(
-        self, scope_id: ScopeId, *, window: int, observed_at: datetime, activity_id: ActivityRecordId
-    ) -> tuple[ActivityRecord, ...]: ...
-    def recent_for_project(self, project_id: ProjectId, *, window: int) -> tuple[ActivityRecord, ...]: ...
-
-
-class CandidateStorage(CandidateRepository, Protocol):
-    def next_display_key(self, project_id: ProjectId) -> str: ...
-    def updated_at(self, candidate_id: CandidateId) -> datetime: ...
-
-
 def project_ref(project_id: str) -> ScopeRef:
     return ScopeRef(ScopeKind.PROJECT, ScopeId(UUID(project_id)))
 
@@ -199,7 +181,7 @@ def _consolidate(
     ctx: ExtractionContext,
     uow: UnitOfWork,
 ) -> ExtractCandidatesResult:
-    candidates = cast("CandidateStorage", uow.repo(CandidateRepository))
+    candidates = uow.repo(CandidateRepository)
     signals = uow.repo(SignalRepository)
     proposals = uow.repo(CandidateProposalRepository)
     project_sessions = signals.count_activities_for_project(activity.project_id)
@@ -321,7 +303,7 @@ def extract(
     scope = project_ref(cmd["project_id"])
     project_id = ProjectId(scope.id)
     workspace_id = workspace.workspace_of_project(uow, project_id)
-    records = cast("ActivityStorage", uow.repo(ActivityRecordRepository))
+    records = uow.repo(ActivityRecordRepository)
     records.lock_project(project_id)
     raw = cast("JsonObject", cmd["summary"])
     identity = {key: raw[key] for key in ("schema", "source_kind", "source_key", "outcome", "observed_at")}

@@ -174,10 +174,10 @@ function RunCommand({ run, etag, kind, metadata, onClose, onReload }: {
       {editable.map(({ key, ceiling }) => <div key={key}>
         <label htmlFor={id + key}>{key}</label>
         <input id={id + key} type="number" min={key === "execution.parallel.max_units" ? 1 : 0}
-          max={ceiling > 0 ? ceiling : undefined}
+          max={ceiling >= 0 ? ceiling : undefined}
           step={key.endsWith("_usd") ? "any" : 1} value={changes[key] ?? ""}
           onChange={event => setChanges({ ...changes, [key]: event.target.value })} />
-        {ceiling > 0 && <small>Верхняя граница {ceiling}</small>}
+        {ceiling >= 0 && <small>Верхняя граница {ceiling}</small>}
       </div>)}
     </fieldset></>,
     build(reason) {

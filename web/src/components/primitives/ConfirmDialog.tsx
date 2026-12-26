@@ -40,7 +40,7 @@ export function ConfirmDialog({
             {requireReason && (
               <>
                 <label htmlFor={field}>Причина</label>
-                <textarea id={field} name="reason" required />
+                <textarea id={field} name="reason" maxLength={2000} required />
               </>
             )}
             <div className="confirm-actions">

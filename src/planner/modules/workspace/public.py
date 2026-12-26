@@ -113,6 +113,7 @@ if TYPE_CHECKING:
         WorkspaceSummaryView,
         WorkspaceView,
     )
+    from planner.modules.workspace.ports import ProjectRepository as ProjectRepository
 
 _LAZY_EXPORTS: dict[str, str] = {
     **dict.fromkeys(
@@ -199,6 +200,7 @@ _LAZY_EXPORTS: dict[str, str] = {
         ),
         ".generated.views",
     ),
+    "ProjectRepository": ".ports",
     "CheckoutBindingId": ".domain.checkout_binding",
     "checkout_id_from_locator": ".domain.checkout_binding",
     "checkout_locator": ".domain.checkout_binding",
@@ -272,6 +274,7 @@ __all__ = [
     "NormalizedRemote",
     "ObservedCheckout",
     "ProjectRepositoriesView",
+    "ProjectRepository",
     "ProjectSummaryView",
     "ProjectView",
     "ProjectViewMountsItem",

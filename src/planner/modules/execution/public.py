@@ -18,6 +18,7 @@ from .application import (
     finalize_stage_context,
     heartbeat_assignment,
     load_execution_schemas,
+    manual_check_execution_id,
     open_decision_request,
     pause_run,
     record_review_verdict,
@@ -29,6 +30,7 @@ from .application import (
     run_adhoc,
     run_plan_acceptance,
     schedule_ready_tasks,
+    stale_check_ids_for_task,
     start_planned_run,
 )
 from .domain import (
@@ -85,6 +87,7 @@ from .domain import (
     validate_carry_forward,
     verify_review_tree_freshness,
 )
+from .domain.events import TaskStalled as TaskStalled
 from .ports import (
     AssignmentRepository,
     AttemptRepository,
@@ -150,6 +153,7 @@ __all__ = [
     "RunTaskRepository",
     "StageState",
     "TaskKind",
+    "TaskStalled",
     "TaskStatus",
     "advance_task",
     "answer_decision_request",
@@ -176,6 +180,7 @@ __all__ = [
     "freeze_json",
     "heartbeat_assignment",
     "load_execution_schemas",
+    "manual_check_execution_id",
     "open_decision_request",
     "pause_run",
     "record_review_verdict",
@@ -188,6 +193,7 @@ __all__ = [
     "run_plan_acceptance",
     "schedule_ready_tasks",
     "select_ready_tasks",
+    "stale_check_ids_for_task",
     "start_planned_run",
     "thaw_json",
     "validate_carry_forward",

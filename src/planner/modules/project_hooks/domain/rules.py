@@ -1,7 +1,7 @@
 """Pure project-level hook rules: ``plan_guard``, ``review_gate``, ``session_context``, ``run_report``.
 
 Host-level shell/git/safe-dir hook rules stay exclusively in Rust (``orch-policy`` via
-``planner.modules.policy.domain.orch_bridge.evaluate_hook_via_orch``).
+``planner.modules.policy.public.evaluate_hook``).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from planner.modules.execution.public import (
     TaskStatus,
     verify_review_tree_freshness,
 )
-from planner.modules.policy.domain.orch_bridge import evaluate_hook_via_orch
+from planner.modules.policy.public import evaluate_hook
 
 __all__ = [
     "MAX_SESSION_CONTEXT_BYTES",
@@ -303,4 +303,4 @@ def evaluate_host_hook(
     context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Delegate host-level hook rules strictly to ``orch_native.evaluate_host_policy(kind='hook')``."""
-    return evaluate_hook_via_orch(event=event, surface=surface, mode=mode.value, context=context)
+    return evaluate_hook(event=event, surface=surface, mode=mode.value, context=context)
