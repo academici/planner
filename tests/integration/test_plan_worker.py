@@ -693,7 +693,8 @@ def _assert_committed_head_fails(tmp_path: Path, sealed_head: str) -> None:
         check=False,
     )
     assert test.returncode == 1, (test.stdout, test.stderr)
-    assert b"1 failed" in test.stdout and b"AssertionError" in test.stdout, (test.stdout, test.stderr)
+    assert b"1 failed" in test.stdout, (test.stdout, test.stderr)
+    assert b"AssertionError" in test.stdout, (test.stdout, test.stderr)
     (repo / "src/importer.py").write_text((tmp_path / "corrected").read_text())
     head = subprocess.check_output([git, "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     diff = subprocess.check_output([git, "diff", "--name-only"], cwd=repo, text=True)
@@ -736,7 +737,8 @@ def test_phase_selection_accepts_revision(tmp_path: Path) -> None:
     status, revision_id, record = _read_run_state(h, run_id)
     assert status == "completed"
     assert _read_run_scope(h, run_id) == "revision"
-    assert record is not None and record.accepted
+    assert record is not None
+    assert record.accepted
     assert record.revision_id == revision_id
 
 
@@ -755,7 +757,8 @@ def test_worker_confirmed_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with _live_planner_server(h.app) as (base, _):
         cmd = _worker_cli_command(base, h, host, worker, script)
         first = _run_worker_with_kill_hook(cmd, tmp_path, env, proc_ref)
-        assert killed and first.returncode == -signal.SIGKILL, (first.stdout, first.stderr)
+        assert killed, (first.stdout, first.stderr)
+        assert first.returncode == -signal.SIGKILL, (first.stdout, first.stderr)
         _recover_confirmed_agent_step(h, run_id, tmp_path)
         for _n in range(3):
             r = subprocess.run(
@@ -766,7 +769,8 @@ def test_worker_confirmed_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     status, revision_id, record = _read_run_state(h, run_id)
     assert status == "completed"
     assert _read_run_scope(h, run_id) == "revision"
-    assert record is not None and record.accepted
+    assert record is not None
+    assert record.accepted
     assert record.revision_id == revision_id
     with h.app.uow_factory(RequestMeta("verify", Surface.TEST, None, h.clock.now()), readonly=True) as u:
         tasks = u.repo(RunTaskRepository).list_for_run(run_id)
@@ -801,28 +805,24 @@ def test_worker_confirmed_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             "resume_edit",
             marks=pytest.mark.xfail(
                 reason="P0.1: resume_edit false acceptance until P0.1/2+P0.1/3",
-                strict=False,
             ),
         ),
         pytest.param(
             "omitted",
             marks=pytest.mark.xfail(
                 reason="P0.1: omitted changed path false acceptance until P0.1/2+P0.1/3",
-                strict=False,
             ),
         ),
         pytest.param(
             "dirty",
             marks=pytest.mark.xfail(
                 reason="P0.1: dirty worktree false acceptance until P0.1/2+P0.1/3",
-                strict=False,
             ),
         ),
         pytest.param(
             "drift",
             marks=pytest.mark.xfail(
                 reason="P0.1: HEAD drift false acceptance until P0.1/2+P0.1/3",
-                strict=False,
             ),
         ),
     ],
@@ -840,7 +840,8 @@ def test_worker_false_acceptance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         cmd = _worker_cli_command(base, h, host, worker, script)
         if mode == "resume_edit":
             first = _run_worker_with_kill_hook(cmd, tmp_path, env, proc_ref)
-            assert killed and first.returncode == -signal.SIGKILL, (first.stdout, first.stderr)
+            assert killed, (first.stdout, first.stderr)
+            assert first.returncode == -signal.SIGKILL, (first.stdout, first.stderr)
             sealed_head = _recover_confirmed_agent_step(h, run_id, tmp_path)
             _assert_committed_head_fails(tmp_path, sealed_head)
         for _n in range(3):

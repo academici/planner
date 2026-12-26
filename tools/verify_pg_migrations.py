@@ -131,7 +131,9 @@ _CONSTRAINT_TYPE_LABELS: Final[dict[str, str]] = {
     "f": "FOREIGN KEY",
     "c": "CHECK",
 }
-_NON_TEST_APP_DBNAMES: Final[frozenset[str]] = frozenset({"planner_dev"})
+_NON_TEST_APP_DBNAMES: Final[frozenset[str]] = frozenset(
+    {"planner_dev", "planner_projects", "planner_host", "postgres", "template0", "template1"}
+)
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _INSERT_MIGRATION_SQL: Final = (
     "INSERT INTO planner_core.schema_migrations (version, name, checksum) VALUES (%s, %s, %s)"
@@ -209,7 +211,11 @@ def _ensure_safe_test_dsn(dsn: str) -> None:
                 "as PLANNER_DATABASE_URL"
             )
     target_id = _dsn_identity(cleaned)
-    if target_id is not None and target_id[2] in _NON_TEST_APP_DBNAMES:
+    if target_id is None:
+        raise MigrationVerificationError(
+            "Refusing to run PG migration verifier: PLANNER_TEST_DATABASE_URL is not a valid PostgreSQL DSN"
+        )
+    if target_id[2] in _NON_TEST_APP_DBNAMES:
         raise MigrationVerificationError(
             f"Refusing to run PG migration verifier against non-test application database {target_id[2]!r}"
         )

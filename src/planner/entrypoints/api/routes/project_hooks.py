@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import Any, cast
 from uuid import UUID
 
 from planner.bootstrap.composition import App
 from planner.entrypoints.api._asgi import AsgiRoute, JSONResponse, Request, Response, run_in_threadpool
+from planner.entrypoints.api._request import read_json_body
 from planner.entrypoints.api.auth import request_auth_basis
+from planner.entrypoints.api.middleware import BodyPolicy
 from planner.entrypoints.api.request_context import request_meta
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Forbidden, ValidationFailed
@@ -25,9 +26,15 @@ from planner.modules.project_hooks.public import (
     generate_run_report,
     render_session_context,
 )
-from planner.modules.workspace.ports import ProjectRepository
+from planner.modules.workspace.public import ProjectRepository
 
-__all__ = ["build_project_hook_routes"]
+__all__ = ["PROJECT_HOOK_BODY_POLICIES", "build_project_hook_routes"]
+
+PROJECT_HOOK_BODY_POLICIES: tuple[BodyPolicy, ...] = (
+    BodyPolicy("POST", "/api/v1/projects/{project_id}/hooks/evaluate", allow_empty_body=True),
+    BodyPolicy("POST", "/api/v1/projects/{project_id}/hooks/plan-guard", allow_empty_body=True),
+    BodyPolicy("POST", "/api/v1/runs/{run_id}/hooks/review-gate", allow_empty_body=True),
+)
 
 _CANONICAL_SURFACE: Mapping[str, str] = {
     "lifecycle.plan_guard": "lifecycle.plan_guard",
@@ -51,18 +58,6 @@ def _uuid(value: object, field: str) -> UUID:
         return UUID(value)
     except ValueError:
         raise ValidationFailed(ErrorCode.SCHEMA_INVALID, f"Invalid {field} UUID") from None
-
-
-def _json_body(raw: bytes) -> dict[str, Any]:
-    if not raw:
-        return {}
-    try:
-        parsed: object = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Invalid JSON body") from None
-    if not isinstance(parsed, dict):
-        raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "Body must be a JSON object")
-    return cast("dict[str, Any]", parsed)
 
 
 def _decision_json(decision: ProjectHookDecision) -> dict[str, Any]:
@@ -246,7 +241,7 @@ def _parse_evaluate_request(
 async def _evaluate_project_hook(app: App, request: Request) -> Response:
     """``POST /api/v1/projects/{project_id}/hooks/evaluate`` for ``orch-local`` ``HttpPlannerCallback``."""
     project_id = ProjectId(_uuid(request.path_params.get("project_id"), "project_id"))
-    body = _json_body(await request.body())
+    body = await read_json_body(request, allow_empty=True)
     basis = request_auth_basis(request)
     meta = request_meta(request)
 
@@ -310,7 +305,7 @@ async def _evaluate_project_hook(app: App, request: Request) -> Response:
 
 async def _plan_guard(app: App, request: Request) -> Response:
     project_id = ProjectId(_uuid(request.path_params.get("project_id"), "project_id"))
-    body = _json_body(await request.body())
+    body = await read_json_body(request, allow_empty=True)
     basis = request_auth_basis(request)
     meta = request_meta(request)
 
@@ -348,7 +343,7 @@ async def _plan_guard(app: App, request: Request) -> Response:
 
 async def _review_gate(app: App, request: Request) -> Response:
     run_id = RunId(_uuid(request.path_params.get("run_id"), "run_id"))
-    body = _json_body(await request.body())
+    body = await read_json_body(request, allow_empty=True)
     basis = request_auth_basis(request)
     meta = request_meta(request)
 

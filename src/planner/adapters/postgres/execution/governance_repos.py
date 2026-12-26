@@ -9,6 +9,7 @@ from uuid import UUID
 
 import psycopg
 
+from planner.adapters.postgres.core.errors import translated_cursor
 from planner.adapters.postgres.core.jsonb import require_aware
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, NotFound, PreconditionFailed
@@ -58,7 +59,7 @@ class PostgresBudgetRepository:
           FROM planner_execution.budget_accounts
          WHERE run_id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (run_id,))
             row = cur.fetchone()
             if row is None:
@@ -84,7 +85,7 @@ class PostgresBudgetRepository:
              max_cost_microusd, used_cost_microusd, reserved_cost_microusd, row_version)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -111,7 +112,7 @@ class PostgresBudgetRepository:
          WHERE id = %s AND row_version = %s
          RETURNING id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -137,7 +138,7 @@ class PostgresBudgetRepository:
             (id, account_id, run_id, task_id, tokens, cost_microusd, released, created_at)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -170,7 +171,7 @@ class PostgresBudgetRepository:
           FROM planner_execution.budget_reservations
          WHERE id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (reservation_id,))
             row = cur.fetchone()
             if row is None:
@@ -188,7 +189,7 @@ class PostgresBudgetRepository:
          WHERE account_id = %s AND released = false
          ORDER BY created_at, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (account_id,))
             return tuple(self._row_to_reservation(row) for row in cur.fetchall())
 
@@ -209,7 +210,7 @@ class PostgresBudgetRepository:
            AND (%s::bigint IS NULL OR cost_microusd = %s)
          RETURNING id, account_id, run_id, task_id, tokens, cost_microusd, released, created_at
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -263,7 +264,7 @@ class PostgresInboxRepository:
           FROM planner_execution.decision_requests
          WHERE id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (request_id,))
             row = cur.fetchone()
             if row is None:
@@ -279,7 +280,7 @@ class PostgresInboxRepository:
              created_at, answered_at, row_version, criterion_id)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -305,7 +306,7 @@ class PostgresInboxRepository:
          WHERE id = %s AND row_version = %s
          RETURNING id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -329,7 +330,7 @@ class PostgresInboxRepository:
             (id, request_id, answered_by, chosen_option, rationale, answered_at)
         VALUES (%s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -350,7 +351,7 @@ class PostgresInboxRepository:
          ORDER BY answered_at DESC, id DESC
          LIMIT 1
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (request_id,))
             row = cur.fetchone()
             if row is None:
@@ -372,8 +373,34 @@ class PostgresInboxRepository:
          WHERE run_id = %s AND status = 'open'
          ORDER BY created_at, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (run_id,))
+            return tuple(self._row_to_request(row) for row in cur.fetchall())
+
+    def list_for_run(self, run_id: RunId, *, limit: int = 200) -> tuple[DecisionRequest, ...]:
+        sql = """
+        SELECT id, workspace_id, project_id, run_id, task_id, prompt, options, status,
+               created_at, answered_at, row_version, criterion_id
+          FROM planner_execution.decision_requests
+         WHERE run_id = %s
+         ORDER BY created_at DESC, id DESC
+         LIMIT %s
+        """
+        with translated_cursor(self._conn) as cur:
+            cur.execute(sql, (run_id, limit))
+            return tuple(self._row_to_request(row) for row in cur.fetchall())
+
+    def list_for_project(self, project_id: ProjectId, *, limit: int = 200) -> tuple[DecisionRequest, ...]:
+        sql = """
+        SELECT id, workspace_id, project_id, run_id, task_id, prompt, options, status,
+               created_at, answered_at, row_version, criterion_id
+          FROM planner_execution.decision_requests
+         WHERE project_id = %s
+         ORDER BY created_at DESC, id DESC
+         LIMIT %s
+        """
+        with translated_cursor(self._conn) as cur:
+            cur.execute(sql, (project_id, limit))
             return tuple(self._row_to_request(row) for row in cur.fetchall())
 
 
@@ -389,7 +416,7 @@ class PostgresReviewRepository:
              request_digest, created_at)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -419,7 +446,7 @@ class PostgresReviewRepository:
           FROM planner_execution.review_requests
          WHERE run_id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (run_id,))
             row = cur.fetchone()
             if row is None:
@@ -449,7 +476,7 @@ class PostgresReviewRepository:
              recorded_at, attempt_id)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -488,7 +515,7 @@ class PostgresReviewRepository:
          WHERE task_id = %s
          ORDER BY recorded_at, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (task_id,))
             return tuple(self._row_to_review(row) for row in cur.fetchall())
 
@@ -500,7 +527,7 @@ class PostgresReviewRepository:
          WHERE run_id = %s
          ORDER BY recorded_at, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (run_id,))
             return tuple(self._row_to_review(row) for row in cur.fetchall())
 
@@ -516,7 +543,7 @@ class PostgresCarryForwardRepository:
              task_digest, output_digest, carried_at)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -540,7 +567,7 @@ class PostgresCarryForwardRepository:
          WHERE target_run_id = %s
          ORDER BY carried_at, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (target_run_id,))
             return tuple(
                 CarryForwardRecord(
@@ -568,7 +595,7 @@ class PostgresPlanAcceptanceRepository:
             (id, workspace_id, run_id, plan_id, revision_id, accepted, reasons, decided_by, decided_at)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -605,7 +632,7 @@ class PostgresPlanAcceptanceRepository:
          ORDER BY decided_at DESC, id DESC
          LIMIT 1
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (run_id,))
             row = cur.fetchone()
             return None if row is None else self._row_to_record(row)
@@ -618,7 +645,7 @@ class PostgresPlanAcceptanceRepository:
          ORDER BY decided_at DESC, id DESC
          LIMIT 1
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (plan_id,))
             row = cur.fetchone()
             return None if row is None else self._row_to_record(row)
@@ -647,7 +674,7 @@ class PostgresCheckExecutionRepository:
             (id, workspace_id, run_id, task_id, revision_id, check_spec_id, check_key, outcome, recorded_at)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -670,7 +697,7 @@ class PostgresCheckExecutionRepository:
          WHERE task_id = %s
          ORDER BY recorded_at, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (task_id,))
             return tuple(self._row_to_check(row) for row in cur.fetchall())
 
@@ -681,6 +708,6 @@ class PostgresCheckExecutionRepository:
          WHERE run_id = %s
          ORDER BY recorded_at, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (run_id,))
             return tuple(self._row_to_check(row) for row in cur.fetchall())

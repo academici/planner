@@ -9,6 +9,7 @@ from uuid import UUID
 
 import psycopg
 
+from planner.adapters.postgres.core.errors import translated_cursor
 from planner.adapters.postgres.core.jsonb import require_aware, to_jsonb
 from planner.kernel.ids import HostId, ProjectId, WorkspaceId
 from planner.modules.runtimes.domain.capability import (
@@ -216,7 +217,7 @@ class PostgresHostRuntimeRepository:
         self._conn = conn
 
     def upsert_many(self, records: Sequence[HostRuntimeRecord]) -> None:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             for item in records:
                 cur.execute(
                     _UPSERT_HOST_RUNTIME,
@@ -233,17 +234,17 @@ class PostgresHostRuntimeRepository:
                 )
 
     def for_host(self, workspace_id: WorkspaceId, host_id: HostId) -> tuple[HostRuntimeRecord, ...]:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_SELECT_HOST_RUNTIMES, (workspace_id, host_id))
             return tuple(_row_to_host_runtime(row) for row in cur.fetchall())
 
     def list_workspace(self, workspace_id: WorkspaceId) -> tuple[HostRuntimeRecord, ...]:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_SELECT_WORKSPACE_RUNTIMES, (workspace_id,))
             return tuple(_row_to_host_runtime(row) for row in cur.fetchall())
 
     def set_model_availability(self, records: Sequence[HostModelAvailability]) -> None:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             for item in records:
                 cur.execute(
                     _UPSERT_MODEL_AVAILABILITY,
@@ -261,7 +262,7 @@ class PostgresHostRuntimeRepository:
     def model_availability_for_host(
         self, workspace_id: WorkspaceId, host_id: HostId
     ) -> tuple[HostModelAvailability, ...]:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_SELECT_MODEL_AVAILABILITY, (workspace_id, host_id))
             return tuple(_row_to_availability(row) for row in cur.fetchall())
 
@@ -271,7 +272,7 @@ class PostgresCapabilityVerificationRepository:
         self._conn = conn
 
     def record(self, item: CapabilityVerificationRecord) -> None:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 _INSERT_CAPABILITY_VERIFICATION,
                 (
@@ -296,7 +297,7 @@ class PostgresCapabilityVerificationRepository:
         *,
         adapter_version: str | None = None,
     ) -> tuple[CapabilityVerificationRecord, ...]:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             if adapter_version is not None:
                 cur.execute(
                     _SELECT_CAPABILITY_VERIFICATIONS_FOR_VERSION,
@@ -312,7 +313,7 @@ class PostgresModelCatalogRepository:
         self._conn = conn
 
     def get_active(self, workspace_id: WorkspaceId) -> ModelCatalog | None:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_SELECT_MODEL_CATALOG, (workspace_id,))
             row = cur.fetchone()
             if row is None:
@@ -324,7 +325,7 @@ class PostgresModelCatalogRepository:
             )
 
     def save_active(self, workspace_id: WorkspaceId, catalog: ModelCatalog) -> None:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 _UPSERT_MODEL_CATALOG,
                 (
@@ -341,7 +342,7 @@ class PostgresProjectRuntimePolicyRepository:
         self._conn = conn
 
     def get(self, project_id: ProjectId) -> ProjectRuntimePolicy | None:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_SELECT_PROJECT_POLICY, (project_id,))
             row = cur.fetchone()
             if row is None:
@@ -362,7 +363,7 @@ class PostgresProjectRuntimePolicyRepository:
             )
 
     def save(self, policy: ProjectRuntimePolicy) -> None:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 _UPSERT_PROJECT_POLICY,
                 (

@@ -8,6 +8,11 @@ x-app-image: &app-image
   security_opt: [no-new-privileges:true]
   read_only: true
   tmpfs: [/tmp]
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
 
 x-migrator-environment: &migrator-environment
   PLANNER_DATABASE_URL: "postgresql://planner_migrator_login:${PLANNER_PG_MIGRATOR_PASSWORD:-}@postgres/planner_projects"
@@ -16,6 +21,12 @@ services:
   postgres:
     image: postgres:16.4@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
     user: "999:999"
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     environment:
       POSTGRES_DB: planner_projects
       POSTGRES_PASSWORD: ${PLANNER_PG_ADMIN_PASSWORD:-}
@@ -61,6 +72,7 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
+        umask 077
         planner init --state-dir /var/lib/planner --blobs-root /var/lib/planner/blobs --host-name planner-server
         python - <<'PY'
         from pathlib import Path
@@ -173,5 +185,6 @@ configs:
       GRANT USAGE ON SCHEMA public TO planner_migrator, planner_app;
       GRANT CONNECT, CREATE ON DATABASE planner_projects TO planner_migrator;
       GRANT CONNECT ON DATABASE planner_projects TO planner_app;
+      CREATE EXTENSION IF NOT EXISTS pgcrypto;
       COMMIT;
       SQL

@@ -236,12 +236,14 @@ function backend({ live = false } = {}) {
     });
     if (path === "/api/v1/config/history") {
       const after = url.searchParams.get("after");
+      const requestedKey = url.searchParams.get("key");
       historyReads.push(after);
       return respond({
         items: [{
           id: after ?? "first", change_kind: after ? "created" : "updated", actor_id: project, generation,
-          key: url.searchParams.get("key"), changed_at: "2026-11-19", reason: malware,
-          request_id: after ? "req-earlier" : "req-latest", old_op: null, new_op: "set", new_value: "history-value",
+          key: requestedKey ?? secret, changed_at: "2026-11-19", reason: malware,
+          request_id: after ? "req-earlier" : "req-latest", old_op: null, new_op: "set",
+          new_value: requestedKey === null ? "top-secret-history-value" : "history-value",
         }],
         next: after ? null : "opaque+cursor",
       });
@@ -282,10 +284,10 @@ function backend({ live = false } = {}) {
     rights, writes, historyReads, save, entries, subscriptions,
     changed(scope: string, key: string) {
       cursor += 1;
-      const event = { type: "urn:planner:settings:event:ConfigChanged:v1", stream_kind: "workspace",
+      const event = { type: "urn:planner:settings:event:config-changed:v1", stream_kind: "workspace",
         workspace_id: workspace, stream_id: workspace, payload: { scope: layer(scope), keys: [key] } };
       if (!feed) throw new Error("Settings did not subscribe");
-      feed.enqueue(new TextEncoder().encode(`id: ${cursor}\nevent: ConfigChanged\ndata: ${JSON.stringify(event)}\n\n`));
+      feed.enqueue(new TextEncoder().encode(`id: ${cursor}\nevent: config-changed\ndata: ${JSON.stringify(event)}\n\n`));
     },
     disconnectWrite: (when: NonNullable<typeof failWrite>) => { failWrite = when; },
     rejectPreview: (problem: typeof previewProblem) => { previewProblem = problem; },
@@ -660,8 +662,8 @@ describe("SettingsPage", () => {
     const create = vi.fn(() => "blob:settings");
     const revoke = vi.fn();
     const objectUrl = class extends URL {
-      static createObjectURL = create;
-      static revokeObjectURL = revoke;
+      static override createObjectURL = create;
+      static override revokeObjectURL = revoke;
     };
     vi.stubGlobal("URL", objectUrl);
     const download = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
@@ -874,5 +876,16 @@ describe("SettingsPage", () => {
     await waitFor(() => expect(row.getByLabelText(review)).toHaveProperty("value", "3"));
     await waitFor(() => expect(api.historyReads).toEqual([null, null]));
     expect(tab.client.getQueryData(projectQueries.configHistory(projectScope, review))).toBeDefined();
+  });
+
+  it("redacts secret values in scope-level history drawer", async () => {
+    backend();
+    open();
+    await setting(review);
+    fireEvent.click(screen.getByRole("button", { name: "История области" }));
+    const history = within(await screen.findByRole("dialog", { name: "История изменений" }));
+    expect(await history.findByText("req-latest")).toBeTruthy();
+    expect(history.queryByText(/top-secret-history-value/)).toBeNull();
+    expect(history.getByText(/•{3,}/)).toBeTruthy();
   });
 });

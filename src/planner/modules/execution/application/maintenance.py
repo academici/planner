@@ -6,8 +6,11 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, cast
 
+from planner.kernel.actor import SYSTEM_PRINCIPAL_ID
+from planner.kernel.errors import InternalError
 from planner.kernel.ids import ProjectId, RunId, TaskId
 from planner.kernel.ports_uow import UnitOfWork
+from planner.modules.access.public import revoke_assignment_tokens
 from planner.modules.execution.application.dispatch import schedule_ready_tasks
 from planner.modules.execution.domain.events import LeaseExpired, RunTimedOut, TaskStalled
 from planner.modules.execution.domain.models import (
@@ -125,6 +128,14 @@ def recover_interrupted_task(
     return next_task, attempt.state
 
 
+def _revoke_tokens_if_available(uow: UnitOfWork, *, assignment_id: Any, now: datetime) -> None:
+    try:
+        revoke_assignment_tokens(uow, assignment_id=assignment_id, by=SYSTEM_PRINCIPAL_ID, now=now)
+    except InternalError as exc:
+        if exc.details.get("port") != "TokenRepository":
+            raise
+
+
 def expire_leases(uow: UnitOfWork, *, now: datetime, limit: int = 100) -> int:
     """Expire overdue assignment leases and advance task ``fencing_epoch`` so late workers are fenced."""
     assign_repo = uow.repo(AssignmentRepository)
@@ -140,6 +151,7 @@ def expire_leases(uow: UnitOfWork, *, now: datetime, limit: int = 100) -> int:
             ),
             expected_version=assignment.row_version,
         )
+        _revoke_tokens_if_available(uow, assignment_id=assignment.id, now=now)
         recover_interrupted_task(uow, assignment, now=now, stopped=AttemptState.TIMED_OUT)
         uow.record(
             LeaseExpired(
@@ -186,6 +198,8 @@ def detect_stalls(
 def enforce_timeouts(uow: UnitOfWork, *, now: datetime, limit: int = 100) -> int:
     """Fail active runs whose authoritative ``deadline_at`` has elapsed (filtered before LIMIT)."""
     run_repo = uow.repo(RunRepository)
+    task_repo = uow.repo(RunTaskRepository)
+    assign_repo = uow.repo(AssignmentRepository)
     overdue_runs = run_repo.list_overdue(now=now, limit=limit)
     failed = 0
     for run in overdue_runs:
@@ -193,6 +207,19 @@ def enforce_timeouts(uow: UnitOfWork, *, now: datetime, limit: int = 100) -> int
             replace(run, status=RunStatus.FAILED, updated_at=now, row_version=run.row_version + 1),
             expected_version=run.row_version,
         )
+        for task in task_repo.list_for_run(run.id):
+            active = assign_repo.active_for_task(task.id)
+            if active is not None:
+                assign_repo.save(
+                    replace(
+                        active,
+                        state=AssignmentState.EXPIRED,
+                        finished_at=now,
+                        row_version=active.row_version + 1,
+                    ),
+                    expected_version=active.row_version,
+                )
+                _revoke_tokens_if_available(uow, assignment_id=active.id, now=now)
         uow.record(RunTimedOut(run_id=run.id, workspace_id=run.workspace_id))
         failed += 1
     return failed

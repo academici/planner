@@ -11,17 +11,15 @@ import os
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Protocol, cast, override
+from typing import Any, Final, Protocol, cast
 from uuid import UUID
 
 from planner.application_bus.context import AuthBasis, AuthBasisKind
 from planner.application_bus.ports import IdempotencyReceipt
 from planner.application_bus.registry import AnyCommandSpec, AnyQuerySpec, IdempotencyMode
-from planner.application_bus.subscribers import EventSinkRegistry
 from planner.kernel.actor import Actor, PrincipalKind
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, InternalError, PreconditionFailed, ValidationFailed
-from planner.kernel.gateways import GatewayTable
 from planner.kernel.ids import HostId, RepositoryId, RunId, WorkspaceId
 from planner.kernel.json_types import JsonObject, JsonValue
 from planner.kernel.outcomes import Waiting
@@ -30,9 +28,6 @@ from planner.kernel.scopes import ScopeRecord, ScopeRef, ScopeRegistry
 from planner.platform.jsonc.canonical import InvalidUnicodeError
 from planner.platform.jsonc.digest import digest
 from planner.platform.storage.restore import MARKER, RECEIPT, read_document
-
-if TYPE_CHECKING:
-    from planner.application_bus.bus import Bus
 
 __all__ = [
     "KIND_NOT_ALLOWED",
@@ -223,15 +218,6 @@ def require_restore_admission(allowed: bool, operation: str) -> None:
         )
 
 
-_ADMIN = frozenset(
-    {
-        "access.revoke_token",
-        "workspace.register_host",
-    }
-)
-_EXTERNAL = ("exports.", "integrations.", "plugins.")
-
-
 class RecoveryGuard:
     def __init__(
         self,
@@ -293,79 +279,18 @@ class GuardedBlobStore:
         return getattr(self.delegate, name)
 
 
-def recovery_bus(guard: RecoveryGuard, **kwargs: Any) -> Bus:
-    from planner.application_bus.bus import Bus
-
-    class RecoveryBus(Bus):
-        guard: RecoveryGuard
-
-        @override
-        def dispatch(
-            self,
-            cmd: object,
-            *,
-            actor: Actor,
-            meta: RequestMeta,
-            auth_basis: AuthBasis | None = None,
-        ) -> object:
-            name = self._registry.command(type(cmd)).name
-            receipt = guard.receipt()
-            if receipt is None:
-                require_restore_admission(meta.surface is Surface.CLI and name in _ADMIN, name)
-            elif name.startswith(_EXTERNAL) or name in {"platform.retry_outbox", "workspace.bind_checkout"}:
-                require_restore_admission(False, name)
-            elif name == "execution.reconcile_external_effect":
-                require_restore_admission(guard.allowed(name, str(dto_json(cmd).get("effect_id"))), name)
-            elif name in {"execution.resume_run", "execution.start_autopilot"}:
-                data = dto_json(cmd)
-                require_restore_admission(
-                    actor.kind is PrincipalKind.HUMAN
-                    and guard.allowed(name, str(data.get("run_id") or data.get("project_id"))),
-                    name,
-                )
-            return super().dispatch(cmd, actor=actor, meta=meta, auth_basis=auth_basis)
-
-        @override
-        def ask_with_meta(
-            self,
-            query: object,
-            *,
-            actor: Actor,
-            meta: RequestMeta,
-            auth_basis: AuthBasis | None = None,
-        ) -> Any:
-            name = self._registry.query(type(query)).name
-            if name in {"settings.get_host_config", "exports.list_pending_notes"}:
-                require_restore_admission(guard.receipt() is not None and name.startswith("settings."), name)
-            return super().ask_with_meta(query, actor=actor, meta=meta, auth_basis=auth_basis)
-
-    bus = RecoveryBus(**kwargs)
-    bus.guard = guard
-    return bus
-
-
 class StoredScopeChain:
     def chain(self, uow: UnitOfWork, scope: ScopeRef | None) -> tuple[ScopeRecord, ...]:
         registry = uow.repo(ScopeRegistry)
         return (registry.instance(),) if scope is None else registry.ancestors(scope.id)
 
 
-def recovery_wiring(
-    guard: RecoveryGuard | None,
-    gateways: GatewayTable,
-    blob_type: type | None,
-    **kwargs: Any,
-) -> tuple[Bus, GatewayTable]:
-    from planner.application_bus.bus import Bus
+def __getattr__(name: str) -> Any:
+    if name in {"recovery_bus", "recovery_wiring"}:
+        from planner.application_bus import recovery
 
-    if guard is None:
-        return Bus(gateways=gateways, **kwargs), gateways
-    entries = dict(gateways.entries)
-    entries[EventSinkRegistry] = EventSinkRegistry(())
-    if blob_type is not None and blob_type in entries:
-        entries[blob_type] = GuardedBlobStore(entries[blob_type], guard)
-    gateways = GatewayTable(entries, gateways.kind)
-    return recovery_bus(guard, gateways=gateways, **kwargs), gateways
+        return getattr(recovery, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class RecoveryPin(Protocol):

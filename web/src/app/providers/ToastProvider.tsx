@@ -8,12 +8,14 @@ interface Notice {
 
 const ToastContext = createContext<((notice: Notice) => void) | null>(null);
 
+const maxVisibleToasts = 5;
+
 export function ToastProvider({ children }: PropsWithChildren) {
   const nextId = useRef(0);
   const [notices, setNotices] = useState<(Notice & { id: number })[]>([]);
   const show = useCallback((notice: Notice) => {
     const id = nextId.current++;
-    setNotices((current) => [...current, { ...notice, id }]);
+    setNotices((current) => [...current.slice(-(maxVisibleToasts - 1)), { ...notice, id }]);
   }, []);
 
   return (

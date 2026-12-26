@@ -1,6 +1,6 @@
 target-version = "py312"
 line-length = 110
-src = ["src", "tests", "tools"]
+src = ["src", "tests", "tools", "scripts"]
 extend-exclude = ["web/**"]
 
 [lint]
@@ -13,6 +13,7 @@ select = [
   "BLE", "T20", "DTZ", "C4", "RET", "TRY002", "TRY003", "TRY300", "TRY400", "PGH",
 ]
 ignore = ["TRY003", "RET504"]
+allowed-confusables = ["с"]
 
 [lint.pylint]
 max-args = 8
@@ -24,8 +25,9 @@ max-statements = 60
 ban-relative-imports = "parents"
 
 [lint.per-file-ignores]
-"tests/**" = ["S101", "ARG", "PLR0913", "PLR2004", "T20"]
+"tests/**" = ["S101", "ARG", "PLR0913", "T20"]
 "tools/**" = ["T20"]
+"scripts/**" = ["T20"]
 
 [format]
 quote-style = "double"

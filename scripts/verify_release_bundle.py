@@ -76,6 +76,11 @@ _ELF_MAGIC: Final[bytes] = b"\x7fELF"
 _ELF_CLASS_64: Final[int] = 2
 _ELF_MACHINE_X86_64: Final[int] = 62
 _READ_CHUNK_BYTES: Final[int] = 65_536
+_MAX_ARCHIVE_ENTRIES: Final[int] = 4096
+_MAX_ARCHIVE_UNCOMPRESSED_BYTES: Final[int] = 256 * 1024 * 1024
+_SUBPROCESS_TIMEOUT_SECONDS: Final[float] = 120.0
+_MODULE_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_ORCH_BINARY_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^orch(?:-[A-Za-z0-9._-]+)?$")
 _RUST_TOOL_NAMES: Final[frozenset[str]] = frozenset({"rustc", "cargo", "rustup", "maturin"})
 
 type ArtifactKind = Literal["wheel", "binary", "skill_bundle_archive", "skill_bundle_manifest"]
@@ -318,7 +323,10 @@ def parse_sha256sums(text: str) -> dict[str, str]:
         digest = parts[0].lower()
         if _SHA256_HEX_RE.fullmatch(digest) is None:
             raise Sha256VerificationError(f"invalid SHA-256 hex digest on line {line_no}")
-        filename = validate_safe_filename(parts[1].lstrip("* ").strip())
+        raw_name = parts[1].strip()
+        if raw_name.startswith("*"):
+            raw_name = raw_name[1:]
+        filename = validate_safe_filename(raw_name)
         if filename in entries:
             raise Sha256VerificationError(f"duplicate SHA256SUMS entry for {filename!r}")
         entries[filename] = digest
@@ -477,12 +485,23 @@ def _parse_wheel_record_paths(record_text: str) -> frozenset[str]:
     return frozenset(paths)
 
 
-def _read_wheel_metadata_files(wheel_path: Path) -> tuple[str, str]:
+def _read_wheel_metadata_files(wheel_path: Path) -> tuple[str, str]:  # noqa: PLR0912 -- archive safety checks
     metadata_text: str | None = None
     wheel_text: str | None = None
     try:
         with zipfile.ZipFile(wheel_path, "r") as archive:
-            for info in archive.infolist():
+            infos = archive.infolist()
+            if len(infos) > _MAX_ARCHIVE_ENTRIES:
+                raise ArtifactMetadataError(
+                    f"wheel {wheel_path.name!r} exceeds maximum entry count ({len(infos)})"
+                )
+            total_uncompressed = 0
+            for info in infos:
+                total_uncompressed += max(0, info.file_size)
+                if total_uncompressed > _MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                    raise ArtifactMetadataError(
+                        f"wheel {wheel_path.name!r} exceeds maximum uncompressed size"
+                    )
                 mode = info.external_attr >> 16
                 if stat.S_ISLNK(mode):
                     raise ArtifactMetadataError(
@@ -651,6 +670,7 @@ def inspect_orch_binary(
             capture_output=True,
             text=True,
             timeout=5.0,
+            env={},
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -670,12 +690,16 @@ def inspect_orch_binary(
     )
 
 
-def _extract_skill_bundle_files(raw: bytes) -> dict[str, bytes]:
+def _extract_skill_bundle_files(raw: bytes) -> dict[str, bytes]:  # noqa: PLR0912 -- zip/tar safety checks
     files: dict[str, bytes] = {}
+    total_bytes = 0
     try:
         if raw[:4].startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
             with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
-                for info in zf.infolist():
+                infos = zf.infolist()
+                if len(infos) > _MAX_ARCHIVE_ENTRIES:
+                    raise SkillBundleVerificationError("skill bundle exceeds maximum entry count")
+                for info in infos:
                     if stat.S_ISLNK(info.external_attr >> 16):
                         raise SkillBundleVerificationError(f"symlink forbidden in bundle: {info.filename!r}")
                     if info.is_dir() or info.filename.endswith("/"):
@@ -683,10 +707,18 @@ def _extract_skill_bundle_files(raw: bytes) -> dict[str, bytes]:
                     rel = _validate_safe_rel_path(info.filename)
                     if rel in files:
                         raise SkillBundleVerificationError(f"duplicate file in bundle: {rel!r}")
-                    files[rel] = zf.read(info)
+                    data = zf.read(info)
+                    total_bytes += len(data)
+                    if total_bytes > _MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                        raise SkillBundleVerificationError("skill bundle exceeds maximum uncompressed size")
+                    files[rel] = data
         else:
             with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
+                entries = 0
                 for member in tf:
+                    entries += 1
+                    if entries > _MAX_ARCHIVE_ENTRIES:
+                        raise SkillBundleVerificationError("skill bundle exceeds maximum entry count")
                     if member.issym() or member.islnk():
                         raise SkillBundleVerificationError(
                             f"symlink/hardlink forbidden in bundle: {member.name!r}"
@@ -704,7 +736,11 @@ def _extract_skill_bundle_files(raw: bytes) -> dict[str, bytes]:
                     if stream is None:
                         raise SkillBundleVerificationError(f"unreadable tar member: {rel!r}")
                     with stream:
-                        files[rel] = stream.read()
+                        data = stream.read(_MAX_ARCHIVE_UNCOMPRESSED_BYTES - total_bytes + 1)
+                    total_bytes += len(data)
+                    if total_bytes > _MAX_ARCHIVE_UNCOMPRESSED_BYTES:
+                        raise SkillBundleVerificationError("skill bundle exceeds maximum uncompressed size")
+                    files[rel] = data
     except SkillBundleVerificationError:
         raise
     except (zipfile.BadZipFile, tarfile.TarError, EOFError, OSError) as exc:
@@ -833,14 +869,12 @@ def verify_skill_bundle_files(
 def _classify_artifact(filename: str) -> ArtifactKind:
     if filename.endswith(".whl"):
         return "wheel"
-    if filename == "orch" or (
-        filename.startswith("orch-") and not filename.endswith(".json") and ".tar" not in filename
-    ):
-        return "binary"
     if _SKILL_BUNDLE_ARCHIVE_RE.fullmatch(filename):
         return "skill_bundle_archive"
     if _SKILL_BUNDLE_MANIFEST_RE.fullmatch(filename):
         return "skill_bundle_manifest"
+    if _ORCH_BINARY_NAME_RE.fullmatch(filename) and not filename.endswith(".json") and ".tar" not in filename:
+        return "binary"
     raise DependencyConfusionError(f"unrecognized or disallowed release artifact filename {filename!r}")
 
 
@@ -1026,6 +1060,7 @@ def _verify_installed_internal_distributions(
         env=env,
         capture_output=True,
         text=True,
+        timeout=_SUBPROCESS_TIMEOUT_SECONDS,
         check=False,
     )
     if proc.returncode != 0:
@@ -1095,7 +1130,7 @@ def _verify_installed_internal_distributions(
                 )
 
 
-def verify_offline_wheel_install(  # noqa: PLR0913 -- explicit offline install verification args
+def verify_offline_wheel_install(  # noqa: PLR0912, PLR0913 -- explicit offline install verification args
     release_dir: Path,
     *,
     distributions: Sequence[str],
@@ -1117,6 +1152,8 @@ def verify_offline_wheel_install(  # noqa: PLR0913 -- explicit offline install v
         raise Sha256VerificationError(f"release directory does not exist or is a symlink: {release_dir}")
     if target_venv.is_symlink():
         raise OfflineInstallError(f"target venv path must not be a symlink: {target_venv}")
+    if uv_cache_dir is not None and uv_cache_dir.is_symlink():
+        raise OfflineInstallError(f"uv_cache_dir path must not be a symlink: {uv_cache_dir}")
 
     abs_release_dir = _abs_preserving_leaf_symlink(release_dir)
     abs_target_venv = _abs_preserving_leaf_symlink(target_venv)
@@ -1168,6 +1205,7 @@ def verify_offline_wheel_install(  # noqa: PLR0913 -- explicit offline install v
             env=env,
             capture_output=True,
             text=True,
+            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
             check=False,
         )
         if venv_proc.returncode != 0:
@@ -1195,6 +1233,7 @@ def verify_offline_wheel_install(  # noqa: PLR0913 -- explicit offline install v
             env=env,
             capture_output=True,
             text=True,
+            timeout=_SUBPROCESS_TIMEOUT_SECONDS,
             check=False,
         )
         if install_proc.returncode != 0:
@@ -1210,12 +1249,21 @@ def verify_offline_wheel_install(  # noqa: PLR0913 -- explicit offline install v
 
         verified: list[str] = []
         for module_name in expected_imports:
+            if _MODULE_NAME_RE.fullmatch(module_name) is None:
+                raise OfflineInstallError(f"invalid expected import module name: {module_name!r}")
             probe = subprocess.run(
-                [str(venv_py), "-I", "-c", f"import {module_name}"],
+                [
+                    str(venv_py),
+                    "-I",
+                    "-c",
+                    "import importlib, sys; importlib.import_module(sys.argv[1])",
+                    module_name,
+                ],
                 cwd=tmp_home,
                 env=env,
                 capture_output=True,
                 text=True,
+                timeout=_SUBPROCESS_TIMEOUT_SECONDS,
                 check=False,
             )
             if probe.returncode != 0:

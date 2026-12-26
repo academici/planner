@@ -1,4 +1,4 @@
-const unsafeCharacters = /[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069\\]/u;
+const unsafeCharacters = /[\p{Cc}\p{Bidi_Control}\\]/u;
 
 export interface SafeDestination {
   href: string;

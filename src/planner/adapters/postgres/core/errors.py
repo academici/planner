@@ -5,9 +5,10 @@ the driver message, which may carry connection details or row values; only the n
 copied from ``exc.diag``.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 import psycopg
 import psycopg_pool
@@ -16,7 +17,7 @@ from planner.kernel.errors import PlannerError, error_for
 from planner.kernel.generated.error_codes import ErrorCode
 from planner.kernel.json_types import JsonValue
 
-__all__ = ["translate_pg_error"]
+__all__ = ["execute_translated", "translate_pg_error", "translated_cursor"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,3 +112,27 @@ def translate_pg_error(exc: psycopg.Error | psycopg_pool.PoolTimeout) -> Planner
         sqlstate = _FOREIGN_KEY
     rule = _BY_SQLSTATE.get(sqlstate) or _BY_CLASS.get(sqlstate[:2]) or _DEFAULT
     return _build(rule, exc, sqlstate=sqlstate, diag=exc.diag)
+
+
+def execute_translated(
+    conn: psycopg.Connection[Any],
+    query: Any,
+    params: Any = None,
+) -> psycopg.Cursor[Any]:
+    """Execute a SQL statement, translating any ``psycopg.Error`` into a canonical ``PlannerError``."""
+    try:
+        if params is None:
+            return conn.execute(query)
+        return conn.execute(query, params)
+    except psycopg.Error as exc:
+        raise translate_pg_error(exc) from exc
+
+
+@contextmanager
+def translated_cursor(conn: psycopg.Connection[Any]) -> Generator[psycopg.Cursor[Any]]:
+    """Open a cursor whose ``psycopg.Error`` failures are translated to canonical ``PlannerError``."""
+    try:
+        with conn.cursor() as cur:
+            yield cur
+    except psycopg.Error as exc:
+        raise translate_pg_error(exc) from exc

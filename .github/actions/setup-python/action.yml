@@ -1,0 +1,59 @@
+name: Setup Python and sibling workspaces
+description: Install uv, Rust toolchain, sibling repositories (ai-core, orch), and frozen Python environment.
+
+inputs:
+  python-version:
+    description: Python version to install via uv.
+    required: false
+    default: "3.12"
+  rust-version:
+    description: Rust toolchain version required to build orch-py.
+    required: false
+    default: "1.99.1"
+
+runs:
+  using: composite
+  steps:
+    - name: Checkout sibling ai-core
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: academici/ai-core
+        path: _sibling_deps/ai-core
+        persist-credentials: false
+
+    - name: Checkout sibling orch
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: academici/orch
+        path: _sibling_deps/orch
+        persist-credentials: false
+
+    - name: Place sibling repositories adjacent to workspace
+      shell: bash
+      run: |
+        set -euo pipefail
+        rm -rf "${GITHUB_WORKSPACE}/../ai-core" "${GITHUB_WORKSPACE}/../orch"
+        mv "${GITHUB_WORKSPACE}/_sibling_deps/ai-core" "${GITHUB_WORKSPACE}/../ai-core"
+        mv "${GITHUB_WORKSPACE}/_sibling_deps/orch" "${GITHUB_WORKSPACE}/../orch"
+        rmdir "${GITHUB_WORKSPACE}/_sibling_deps"
+
+    - name: Setup Rust toolchain
+      uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      with:
+        toolchain: ${{ inputs.rust-version }}
+
+    - name: Cache Rust build artifacts
+      uses: Swatinem/rust-cache@98c8021b550208e191a6a3145459bfc9fb29c4c0 # v2.8.0
+      with:
+        workspaces: ../orch
+
+    - name: Setup uv
+      uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        enable-cache: true
+        prune-cache: false
+        python-version: ${{ inputs.python-version }}
+
+    - name: Sync frozen Python environment
+      shell: bash
+      run: uv sync --frozen

@@ -21,6 +21,7 @@ services:
   postgres:
     image: postgres:16.4@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
     user: "999:999"
+    security_opt: [no-new-privileges:true]
     environment:
       POSTGRES_DB: planner_projects
       POSTGRES_PASSWORD: ${PLANNER_PG_ADMIN_PASSWORD:-}
@@ -70,6 +71,7 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
+        umask 077
         planner init --state-dir /var/lib/planner --blobs-root /var/lib/planner/blobs --host-name planner-hub
         python - <<'PY'
         import os
@@ -89,6 +91,8 @@ services:
         )
         if "[web_auth]" not in text:
             mode = os.environ.get("PLANNER_HUB_WEB_AUTH_MODE", "admin_login")
+            if mode not in {"admin_login", "none"}:
+                raise SystemExit(f"Unsupported PLANNER_HUB_WEB_AUTH_MODE: {mode!r}")
             ttl = int(os.environ.get("PLANNER_HUB_SESSION_TTL_SECONDS", "28800"))
             text = (
                 text.rstrip()
@@ -180,5 +184,6 @@ configs:
       GRANT USAGE ON SCHEMA public TO planner_migrator, planner_app;
       GRANT CONNECT, CREATE ON DATABASE planner_projects TO planner_migrator;
       GRANT CONNECT ON DATABASE planner_projects TO planner_app;
+      CREATE EXTENSION IF NOT EXISTS pgcrypto;
       COMMIT;
       SQL

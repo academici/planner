@@ -223,7 +223,7 @@ def test_schema_snapshot_diff_and_reference_db_cleanup(monkeypatch: pytest.Monke
 def test_pg_migrations_apply_idempotency_and_schema_drift_gate() -> None:
     """When ``PLANNER_REQUIRE_PG=1``, verify PG 16+ migration apply, idempotency, and drift detection."""
     if os.environ.get("PLANNER_REQUIRE_PG") != "1":
-        return
+        pytest.skip("Set PLANNER_REQUIRE_PG=1 to run PostgreSQL migration tests")
 
     dsn = vpm.resolve_dsn()
     chain = vpm.validate_packaged_migrations()

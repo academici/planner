@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Literal
 
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import CapabilityUnavailable, ValidationFailed
+from planner.kernel.errors import BackendUnavailable, CapabilityUnavailable, ValidationFailed
 from planner.platform.fs.atomic_write import atomic_write
 from planner.platform.fs.safe_paths import safe_join
 
@@ -80,6 +80,11 @@ type EffectiveMode = Literal["external", "isolated", "cli_only", "unavailable"]
 
 _SEMVER_RE = re.compile(r"(?:^|\b)(?:orch\s+)?v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\b")
 _DIST_NAME_PREFIXES = ("academici_orch-", "academici-orch-")
+_WHEEL_MAX_ENTRIES = 4096
+_WHEEL_MAX_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+_SECRET_ENV_RE = re.compile(
+    r"(?i)(?:^PLANNER_(?:DATABASE|TOKEN|PEPPER|FIRST_ADMIN|PG_)|SECRET|PASSWORD|PASSWD|PEPPER|CREDENTIAL|_TOKEN$)"
+)
 
 
 def default_state_dir(environ: Mapping[str, str] | None = None, home: Path | None = None) -> Path:
@@ -668,12 +673,39 @@ def _install_wheel(source: Path, site_dir: Path) -> Path:
     if source.is_file() and source.suffix == ".whl":
         _clean_existing_wheel(site_dir)
         with zipfile.ZipFile(source) as archive:
-            for member in archive.infolist():
+            infos = archive.infolist()
+            if len(infos) > _WHEEL_MAX_ENTRIES:
+                raise ValidationFailed(
+                    ErrorCode.CONFIG_INVALID,
+                    "Wheel archive exceeds maximum entry count",
+                    details={"entries": len(infos)},
+                )
+            total_bytes = 0
+            for member in infos:
+                if stat.S_ISLNK(member.external_attr >> 16):
+                    raise ValidationFailed(
+                        ErrorCode.CONFIG_INVALID,
+                        f"Wheel archive contains forbidden symlink {member.filename!r}",
+                    )
                 if member.is_dir():
                     continue
+                total_bytes += max(0, member.file_size)
+                if total_bytes > _WHEEL_MAX_UNCOMPRESSED_BYTES:
+                    raise ValidationFailed(
+                        ErrorCode.CONFIG_INVALID,
+                        "Wheel archive exceeds maximum uncompressed size",
+                    )
                 dest = safe_join(site_dir, member.filename)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                atomic_write(dest, archive.read(member.filename))
+                data = archive.read(member.filename)
+                if len(data) != member.file_size:
+                    total_bytes += max(0, len(data) - member.file_size)
+                    if total_bytes > _WHEEL_MAX_UNCOMPRESSED_BYTES:
+                        raise ValidationFailed(
+                            ErrorCode.CONFIG_INVALID,
+                            "Wheel archive exceeds maximum uncompressed size",
+                        )
+                atomic_write(dest, data)
         return site_dir
     if source.is_dir() and (source / "orch_native").is_dir():
         _clean_existing_wheel(site_dir)
@@ -765,7 +797,7 @@ def _validate_staged_bundle(
                 )
 
 
-def ensure_orch(  # noqa: PLR0913 -- explicit matrix installer without implicit globals
+def ensure_orch(  # noqa: PLR0912, PLR0913 -- explicit matrix installer without implicit globals
     *,
     state_dir: Path | None = None,
     path_env: str | None = None,
@@ -836,7 +868,8 @@ def ensure_orch(  # noqa: PLR0913 -- explicit matrix installer without implicit 
     updated_path_env = path_env
 
     if before.matrix_case == "cli_only":
-        assert artifact.wheel_source is not None  # noqa: S101 -- validated in _validate_staged_bundle
+        if artifact.wheel_source is None:
+            raise ValidationFailed(ErrorCode.CONFIG_INVALID, "Wheel artifact is required for cli_only case")
         target_site = python_site_dir if python_site_dir is not None else _isolated_site_dir(resolved_state)
         installed_wheel = _install_wheel(artifact.wheel_source, target_site)
         if updated_python_path is not None and target_site not in updated_python_path:
@@ -845,15 +878,19 @@ def ensure_orch(  # noqa: PLR0913 -- explicit matrix installer without implicit 
             _write_isolated_manifest(resolved_state, before, artifact)
         action: Literal["reused", "installed", "installed_wheel_only", "isolated"] = "installed_wheel_only"
     elif before.matrix_case == "incompatible":
-        assert artifact.cli_binary is not None  # noqa: S101
-        assert artifact.wheel_source is not None  # noqa: S101
+        if artifact.cli_binary is None or artifact.wheel_source is None:
+            raise ValidationFailed(
+                ErrorCode.CONFIG_INVALID, "Both CLI binary and wheel are required for isolated mode"
+            )
         installed_cli = _install_cli_binary(artifact.cli_binary, _isolated_bin_dir(resolved_state) / "orch")
         installed_wheel = _install_wheel(artifact.wheel_source, _isolated_site_dir(resolved_state))
         _write_isolated_manifest(resolved_state, before, artifact)
         action = "isolated"
     else:  # missing
-        assert artifact.cli_binary is not None  # noqa: S101
-        assert artifact.wheel_source is not None  # noqa: S101
+        if artifact.cli_binary is None or artifact.wheel_source is None:
+            raise ValidationFailed(
+                ErrorCode.CONFIG_INVALID, "Both CLI binary and wheel are required when orch is missing"
+            )
         target_bin = (bin_dir if bin_dir is not None else _isolated_bin_dir(resolved_state)) / "orch"
         target_site = python_site_dir if python_site_dir is not None else _isolated_site_dir(resolved_state)
         installed_cli = _install_cli_binary(artifact.cli_binary, target_bin)
@@ -972,18 +1009,27 @@ def run_orch_direct(
     if not args:
         raise ValidationFailed(ErrorCode.SCHEMA_INVALID, "orch invocation requires subcommand arguments")
     resolved = resolve_orch_cli(state_dir=state_dir, path_env=path_env, python_path=python_path, env=env)
-    proc_env = dict(os.environ if env is None else env)
+    raw_env = os.environ if env is None else env
+    proc_env = {k: v for k, v in raw_env.items() if _SECRET_ENV_RE.search(k) is None}
     if path_env is not None:
         proc_env["PATH"] = path_env
-    proc = subprocess.run(
-        [str(resolved.path), *args],
-        cwd=str(cwd) if cwd is not None else None,
-        env=proc_env,
-        capture_output=True,
-        text=True,
-        timeout=timeout_seconds,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            [str(resolved.path), *args],
+            cwd=str(cwd) if cwd is not None else None,
+            env=proc_env,
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise BackendUnavailable(
+            ErrorCode.BACKEND_UNAVAILABLE,
+            f"orch invocation timed out after {timeout_seconds}s",
+            details={"reason": "orch_timeout"},
+            retryable=True,
+        ) from exc
     return OrchExecResult(
         exit_code=proc.returncode,
         stdout=proc.stdout,

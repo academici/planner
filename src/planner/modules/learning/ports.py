@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Protocol
 
 from planner.kernel.ids import ProjectId, ScopeId, WorkspaceId
@@ -30,6 +31,18 @@ class ActivityRecordRepository(Protocol):
 
     def pathology_stats(self, project_id: ProjectId, *, window: int) -> Mapping[PathologyCode, int]: ...
 
+    def lock_project(self, project_id: ProjectId) -> None: ...
+
+    def get(self, activity_id: ActivityRecordId) -> ActivityRecord: ...
+
+    def by_source(self, workspace_id: WorkspaceId, source_key: str) -> ActivityRecordId | None: ...
+
+    def history_entries(
+        self, scope_id: ScopeId, *, window: int, observed_at: datetime, activity_id: ActivityRecordId
+    ) -> tuple[ActivityRecord, ...]: ...
+
+    def recent_for_project(self, project_id: ProjectId, *, window: int) -> tuple[ActivityRecord, ...]: ...
+
 
 @repository_port
 class CandidateRepository(Protocol):
@@ -55,6 +68,10 @@ class CandidateRepository(Protocol):
     def ids_for_recompute(
         self, workspace_id: WorkspaceId, *, after: CandidateId | None, limit: int
     ) -> tuple[CandidateId, ...]: ...
+
+    def next_display_key(self, project_id: ProjectId) -> str: ...
+
+    def updated_at(self, candidate_id: CandidateId) -> datetime: ...
 
 
 @repository_port

@@ -12,10 +12,12 @@ import os
 from collections.abc import Generator, Mapping
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from planner.application_bus.client import EmbeddedClient, PlannerClient, QueryMeta, StagedBlobRef
-from planner.bootstrap.composition import App, build_memory_app
+
+if TYPE_CHECKING:
+    from planner.bootstrap.composition import App
 from planner.entrypoints.cli._http_client import (
     HttpPlannerClient,
     HttpTransport,
@@ -188,6 +190,8 @@ def connect_embedded(
 ) -> Generator[PlannerClient]:
     """Open an explicit in-process embedded ``PlannerClient`` (never used as HTTP fallback)."""
     owns_app = app is None
+    from planner.bootstrap.composition import build_memory_app
+
     composed = build_memory_app() if app is None else app
     effective_actor = actor or Actor(
         principal_id=cast("Any", SYSTEM_PRINCIPAL_ID),

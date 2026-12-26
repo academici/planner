@@ -8,8 +8,10 @@ from .dispatch import (
     claim_assignment,
     finalize_stage_context,
     heartbeat_assignment,
+    manual_check_execution_id,
     record_stage_result,
     schedule_ready_tasks,
+    stale_check_ids_for_task,
 )
 from .governance import (
     answer_decision_request,
@@ -54,6 +56,7 @@ __all__ = [
     "finalize_stage_context",
     "heartbeat_assignment",
     "load_execution_schemas",
+    "manual_check_execution_id",
     "open_decision_request",
     "pause_run",
     "record_review_verdict",
@@ -65,5 +68,6 @@ __all__ = [
     "run_adhoc",
     "run_plan_acceptance",
     "schedule_ready_tasks",
+    "stale_check_ids_for_task",
     "start_planned_run",
 ]

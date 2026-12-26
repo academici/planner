@@ -9,6 +9,7 @@ from uuid import UUID
 
 import psycopg
 
+from planner.adapters.postgres.core.errors import translated_cursor
 from planner.adapters.postgres.core.jsonb import require_aware, to_jsonb
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import Conflict, NotFound
@@ -143,7 +144,7 @@ class PostgresRunRepository:
         self._conn = conn
 
     def get(self, run_id: RunId) -> Run:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_RUN_COLS + " WHERE id = %s", (run_id,))
             row = cur.fetchone()
             if row is None:
@@ -160,7 +161,7 @@ class PostgresRunRepository:
              max_units, deadline_at, idempotency_key, request_digest, row_version)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -193,7 +194,7 @@ class PostgresRunRepository:
          WHERE id = %s AND row_version = %s
          RETURNING id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -214,7 +215,7 @@ class PostgresRunRepository:
 
     def lock_dispatch(self, project_id: ProjectId) -> None:
         """Serialize short claim transactions across workers for one project."""
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"planner-dispatch:{project_id}",)
             )
@@ -225,8 +226,14 @@ class PostgresRunRepository:
             + " WHERE project_id = %s AND status IN ('created', 'ready', 'running', 'paused', 'waiting') "
             "ORDER BY created_at, id"
         )
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (project_id,))
+            return tuple(_row_to_run(row) for row in cur.fetchall())
+
+    def list_for_project(self, project_id: ProjectId, *, limit: int = 100) -> tuple[Run, ...]:
+        sql = _RUN_COLS + " WHERE project_id = %s ORDER BY created_at DESC, id DESC LIMIT %s"
+        with translated_cursor(self._conn) as cur:
+            cur.execute(sql, (project_id, limit))
             return tuple(_row_to_run(row) for row in cur.fetchall())
 
     def list_active(self, *, limit: int = 100) -> tuple[Run, ...]:
@@ -234,7 +241,7 @@ class PostgresRunRepository:
             _RUN_COLS + " WHERE status IN ('created', 'ready', 'running', 'paused', 'waiting') "
             "ORDER BY created_at, id LIMIT %s"
         )
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (limit,))
             return tuple(_row_to_run(row) for row in cur.fetchall())
 
@@ -244,13 +251,13 @@ class PostgresRunRepository:
             "AND deadline_at IS NOT NULL AND deadline_at <= %s "
             "ORDER BY deadline_at, id LIMIT %s"
         )
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (require_aware(now), limit))
             return tuple(_row_to_run(row) for row in cur.fetchall())
 
     def find_by_idempotency(self, project_id: ProjectId, idempotency_key: str) -> Run | None:
         sql = _RUN_COLS + " WHERE project_id = %s AND idempotency_key = %s"
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (project_id, idempotency_key))
             row = cur.fetchone()
             return None if row is None else _row_to_run(row)
@@ -267,7 +274,7 @@ class PostgresExecutionBundleRepository:
           FROM planner_execution.execution_bundles
          WHERE run_id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (run_id,))
             row = cur.fetchone()
             if row is None:
@@ -313,7 +320,7 @@ class PostgresExecutionBundleRepository:
             }
             for p in bundle.resource_pins
         ]
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -336,7 +343,7 @@ class PostgresRunTaskRepository:
         self._conn = conn
 
     def get(self, task_id: TaskId) -> RunTask:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_TASK_COLS + " WHERE id = %s", (task_id,))
             row = cur.fetchone()
             if row is None:
@@ -359,7 +366,7 @@ class PostgresRunTaskRepository:
             (run_id, dependent_task_id, prerequisite_task_id, kind)
         VALUES (%s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             for t in tasks:
                 cur.execute(
                     task_sql,
@@ -410,7 +417,7 @@ class PostgresRunTaskRepository:
          WHERE id = %s AND row_version = %s
          RETURNING id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -437,7 +444,7 @@ class PostgresRunTaskRepository:
                 )
 
     def list_for_run(self, run_id: RunId) -> tuple[RunTask, ...]:
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(_TASK_COLS + " WHERE run_id = %s ORDER BY position, id", (run_id,))
             return tuple(_row_to_task(row) for row in cur.fetchall())
 
@@ -447,7 +454,7 @@ class PostgresRunTaskRepository:
           FROM planner_execution.run_task_edges
          WHERE run_id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (run_id,))
             return tuple(
                 RunTaskEdge(
@@ -465,8 +472,14 @@ class PostgresRunTaskRepository:
             "AND last_activity_at IS NOT NULL AND last_activity_at <= %s "
             "ORDER BY last_activity_at, id LIMIT %s"
         )
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (require_aware(cutoff), limit))
+            return tuple(_row_to_task(row) for row in cur.fetchall())
+
+    def list_by_status(self, status: TaskStatus, *, limit: int = 500) -> tuple[RunTask, ...]:
+        sql = _TASK_COLS + " WHERE status = %s ORDER BY last_activity_at DESC NULLS LAST, id LIMIT %s"
+        with translated_cursor(self._conn) as cur:
+            cur.execute(sql, (status.value, limit))
             return tuple(_row_to_task(row) for row in cur.fetchall())
 
 
@@ -480,7 +493,7 @@ class PostgresAttemptRepository:
           FROM planner_execution.attempts
          WHERE id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (attempt_id,))
             row = cur.fetchone()
             if row is None:
@@ -505,7 +518,7 @@ class PostgresAttemptRepository:
             (id, run_id, task_id, attempt_no, state, started_at, finished_at, output_digest, output_payload)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -527,7 +540,7 @@ class PostgresAttemptRepository:
            SET state = %s, finished_at = %s, output_digest = %s, output_payload = %s
          WHERE id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -568,7 +581,7 @@ class PostgresAttemptRepository:
           FROM planner_execution.attempt_stages
          WHERE id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (stage_id,))
             row = cur.fetchone()
             if row is None:
@@ -585,7 +598,7 @@ class PostgresAttemptRepository:
              seq, mode, outcome_kind, decision_id)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -616,7 +629,7 @@ class PostgresAttemptRepository:
                outcome_kind = %s
          WHERE id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -638,7 +651,7 @@ class PostgresAttemptRepository:
          WHERE attempt_id = %s
          ORDER BY seq, started_at, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (attempt_id,))
             return tuple(self._row_to_stage(row) for row in cur.fetchall())
 
@@ -651,7 +664,7 @@ class PostgresAttemptRepository:
          WHERE task_id = %s
          ORDER BY started_at, seq, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (task_id,))
             return tuple(self._row_to_stage(row) for row in cur.fetchall())
 
@@ -683,7 +696,7 @@ class PostgresAssignmentRepository:
           FROM planner_execution.assignments
          WHERE id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (assignment_id,))
             row = cur.fetchone()
             if row is None:
@@ -698,7 +711,7 @@ class PostgresAssignmentRepository:
           FROM planner_execution.assignment_leases
          WHERE assignment_id = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (assignment_id,))
             row = cur.fetchone()
             if row is None:
@@ -722,7 +735,7 @@ class PostgresAssignmentRepository:
          WHERE task_id = %s AND state = 'active'
          LIMIT 1
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (task_id,))
             row = cur.fetchone()
             return None if row is None else self._row_to_assignment(row)
@@ -739,7 +752,7 @@ class PostgresAssignmentRepository:
             (assignment_id, fencing_token, heartbeat_at, expires_at)
         VALUES (%s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 a_sql,
                 (
@@ -774,7 +787,7 @@ class PostgresAssignmentRepository:
          WHERE id = %s AND row_version = %s
          RETURNING id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -798,7 +811,7 @@ class PostgresAssignmentRepository:
            SET heartbeat_at = %s, expires_at = %s
          WHERE assignment_id = %s AND fencing_token = %s
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -823,7 +836,7 @@ class PostgresAssignmentRepository:
          LIMIT %s
          FOR UPDATE OF a SKIP LOCKED
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (require_aware(now), limit))
             out: list[tuple[Assignment, AssignmentLease]] = []
             for row in cur.fetchall():
@@ -850,7 +863,7 @@ class PostgresDecisionRecordRepository:
              attempt_id, resulting_state_version)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(
                 sql,
                 (
@@ -880,7 +893,7 @@ class PostgresDecisionRecordRepository:
          WHERE task_id = %s
          ORDER BY COALESCE(resulting_state_version, expected_state_version), decided_at, id
         """
-        with self._conn.cursor() as cur:
+        with translated_cursor(self._conn) as cur:
             cur.execute(sql, (task_id,))
             return tuple(
                 DecisionRecord(

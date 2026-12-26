@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ApiError } from "../../api/errors";
 import type { AttemptView } from "../../api/types";
 import type { SessionEvent } from "../../api/types";
@@ -9,7 +9,7 @@ import { useStep } from "../../api/hooks/execution";
 import { api, withParams } from "../../api/hooks/workspace";
 import { attemptLiveSetting, invalidateEvent } from "../../api/invalidation";
 import { keys } from "../../api/keys";
-import { subscribeAttempt, type LiveGap } from "../../api/live";
+import type { LiveGap } from "../../api/live";
 import { useAuth } from "../../app/providers/AuthProvider";
 import { useScope } from "../../app/providers/ScopeProvider";
 import { useStream } from "../../app/providers/StreamProvider";
@@ -18,6 +18,8 @@ import { ErrorPanel } from "../../components/feedback/ErrorPanel";
 import { Button } from "../../components/primitives/Button";
 import { Skeleton } from "../../components/primitives/Skeleton";
 import { escapeText } from "../../lib/safeText";
+
+const maxPreviewBytes = 1024 * 1024;
 
 function TranscriptContent({ versionId, stepId }: { versionId: string; stepId: string }) {
   const files = useBlobTransport();
@@ -31,8 +33,11 @@ function TranscriptContent({ versionId, stepId }: { versionId: string; stepId: s
     setError(undefined);
     try {
       const blob = await files.content(versionId);
-      setText(await blob.text());
+      const slice = blob.size > maxPreviewBytes ? blob.slice(0, maxPreviewBytes) : blob;
+      const content = await slice.text();
+      setText(blob.size > maxPreviewBytes ? `${content}\n… (показан первый 1 МиБ)` : content);
     } catch (failure) {
+      if (failure instanceof DOMException && failure.name === "AbortError") return;
       setError(failure);
     } finally {
       setLoading(false);
@@ -77,7 +82,7 @@ type LiveProps = {
 const maxVisibleEvents = 2000;
 
 function AttemptStream({ attempt }: Pick<LiveProps, "attempt">) {
-  const { token, mode, status, signOut, sessionGeneration } = useAuth();
+  const { token, mode, status, transport } = useAuth();
   const { scope } = useScope();
   const client = useQueryClient();
   const id = attempt.attempt_id;
@@ -86,7 +91,8 @@ function AttemptStream({ attempt }: Pick<LiveProps, "attempt">) {
   const [connection, setConnection] = useState("Подключение…");
   const [gap, setGap] = useState<LiveGap>();
   const [error, setError] = useState<Error>();
-  const [events, setEvents] = useState<readonly SessionEvent[]>([]);
+  const nextEventKey = useRef(0);
+  const [events, setEvents] = useState<readonly { key: number; event: SessionEvent }[]>([]);
   const finish = useEffectEvent(() => {
     setEnded(true);
     void client.invalidateQueries({ queryKey: keys.forScope(scope).attempt(id) });
@@ -94,16 +100,18 @@ function AttemptStream({ attempt }: Pick<LiveProps, "attempt">) {
   const cookieSession = status === "authenticated" && (mode === "admin_login" || mode === "none");
   useEffect(() => {
     if ((!token && !cookieSession) || !active || ended) return;
-    const feed = subscribeAttempt(id, token ? token : { token: null, credentials: "include" }, {
+    const feed = transport.live(id, {
       onConnection: connected => setConnection(connected ? "В эфире" : "Связь прервана. Переподключение…"),
-      onEvent: event => setEvents(previous => [...previous.slice(1 - maxVisibleEvents), event]),
+      onEvent: event => {
+        const key = nextEventKey.current++;
+        setEvents(previous => [...previous.slice(1 - maxVisibleEvents), { key, event }]);
+      },
       onGap: setGap,
       onEnd: finish,
       onError: setError,
-      onUnauthorized: () => { void signOut(sessionGeneration); },
     });
     return () => feed.close();
-  }, [active, cookieSession, ended, id, sessionGeneration, signOut, token]);
+  }, [active, cookieSession, ended, id, token, transport]);
 
   if ((!token && !cookieSession) || (error instanceof ApiError && [403, 404].includes(error.status))) return null;
   return <section aria-label="Прямой эфир попытки">
@@ -112,8 +120,8 @@ function AttemptStream({ attempt }: Pick<LiveProps, "attempt">) {
     {gap && <p role="alert">Пропуск событий · {escapeText(gap.reason)} · после {gap.after}
       {gap.oldest !== null && <> · доступны с {gap.oldest}</>}
     </p>}
-    {events.length > 0 && <ol aria-label="События попытки">{events.map((event, index) =>
-      <li key={index}><strong>{escapeText(event.type)}</strong> {escapeText(describe(event))}</li>)}</ol>}
+    {events.length > 0 && <ol aria-label="События попытки">{events.map(({ key, event }) =>
+      <li key={key}><strong>{escapeText(event.type)}</strong> {escapeText(describe(event))}</li>)}</ol>}
     {(gap || ended || !active || error) && <section aria-label="Сохранённые транскрипты">
       <h3>Сохранённые транскрипты</h3>
       {!attempt.steps.length && <p>Пока нет шагов с транскриптом.</p>}

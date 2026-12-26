@@ -41,7 +41,9 @@ from .request_context import RequestContext, request_meta
 from .routes import (
     BLOB_BODY_POLICIES,
     CORE_ROUTES,
+    PROJECT_HOOK_BODY_POLICIES,
     WEB_BODY_POLICIES,
+    WORKER_BODY_POLICIES,
     build_blob_routes,
     build_project_hook_routes,
     build_web_routes,
@@ -49,7 +51,7 @@ from .routes import (
 )
 from .routing import HostMetadataFactory, Route, RouteTable, build_route_table
 from .sse import EventWakeups, WorkspaceEvents
-from .stage_mcp import build_stage_mcp_routes
+from .stage_mcp import STAGE_MCP_BODY_POLICIES, build_stage_mcp_routes
 
 __all__ = [
     "build_routes",
@@ -218,9 +220,11 @@ async def _event_wakeups(listener: EventWakeups | None, events: WorkspaceEvents)
     if callable(set_access):
         set_access(wake_access)
     listener.start(wake)
+    events.set_listener_attached(True)
     try:
         yield
     finally:
+        events.set_listener_attached(False)
         await run_in_threadpool(listener.stop)
         if callable(set_access):
             set_access(None)
@@ -234,6 +238,7 @@ def create_app(  # noqa: PLR0913 -- explicit composition root inputs
     body_policies: Sequence[BodyPolicy] = (),
     route_table: RouteTable | None = None,
     schema_check: Callable[[], ErrorCode | None] | None = None,
+    background_enabled: bool = True,
     redactor: Redactor | None = None,
     event_listener: EventWakeups | None = None,
     web_auth: WebAuthConfig | None = None,
@@ -242,7 +247,8 @@ def create_app(  # noqa: PLR0913 -- explicit composition root inputs
     """Create the ASGI HTTP API application around a composed planner ``App``."""
     effective_web_auth = web_auth if web_auth is not None else app.web_auth
     values: dict[str, JsonValue] = dict(settings or {})
-    health = Health(schema_check)
+    effective_schema_check = schema_check if schema_check is not None else app.schema_check
+    health = Health(effective_schema_check, background_enabled=background_enabled)
     effective_redactor = redactor or app.redactor or Redactor()
     events = WorkspaceEvents(app, values, RbacAuthorizer(app.clock))
     listener = event_listener if event_listener is not None else app.event_wakeups
@@ -263,7 +269,15 @@ def create_app(  # noqa: PLR0913 -- explicit composition root inputs
         )
         for r in table.describe()
     )
-    all_policies = (*body_policies, *BLOB_BODY_POLICIES, *WEB_BODY_POLICIES, *table_policies)
+    all_policies = (
+        *body_policies,
+        *BLOB_BODY_POLICIES,
+        *STAGE_MCP_BODY_POLICIES,
+        *WORKER_BODY_POLICIES,
+        *PROJECT_HOOK_BODY_POLICIES,
+        *WEB_BODY_POLICIES,
+        *table_policies,
+    )
 
     mounted: list[AsgiRoute] = [
         AsgiRoute("/health/live", health.live, methods=("GET",), name="health_live"),
@@ -325,6 +339,7 @@ def serve_asgi(
     bind: str = "127.0.0.1:8765",
     settings: Mapping[str, JsonValue] | None = None,
     web_auth: WebAuthConfig | None = None,
+    background_enabled: bool = True,
 ) -> None:
     """Validate bind security constraints and serve the planner HTTP API via Uvicorn."""
     effective_web_auth = web_auth if web_auth is not None else app.web_auth
@@ -332,7 +347,12 @@ def serve_asgi(
     host, port = parse_bind(bind)
     proxy_headers, forwarded_allow_ips = uvicorn_proxy_config(effective_web_auth, settings)
     merged: dict[str, JsonValue] = {"api.bind": bind, **(dict(settings) if settings else {})}
-    asgi_app = create_app(app, settings=merged, web_auth=effective_web_auth)
+    asgi_app = create_app(
+        app,
+        settings=merged,
+        web_auth=effective_web_auth,
+        background_enabled=background_enabled,
+    )
     with suppress(KeyboardInterrupt):
         serve_uvicorn(
             asgi_app,

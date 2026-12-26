@@ -9,7 +9,6 @@ from planner.application_bus.registry import QuerySpec
 from planner.kernel.ids import WorkspaceId
 from planner.kernel.pagination import Cursor
 from planner.kernel.ports_uow import UnitOfWork
-from planner.modules.learning.application.commands.extract_candidates import ActivityStorage
 from planner.modules.learning.application.commands.review_candidate import require_candidate, workspace_ref
 from planner.modules.learning.domain.activity import ActivityRecord, canonical_json, detector_evidence_json
 from planner.modules.learning.domain.candidate import CandidateId
@@ -51,7 +50,7 @@ def handle(cmd: dict[str, Any], _ctx: QueryContext, uow: UnitOfWork) -> SignalsV
         CandidateId(UUID(cmd["candidate_id"])),
         WorkspaceId(UUID(cmd["workspace_id"])),
     )
-    records = cast("ActivityStorage", uow.repo(ActivityRecordRepository))
+    records = uow.repo(ActivityRecordRepository)
     after = cmd.get("after")
     page = uow.repo(SignalRepository).list(
         candidate.id, after=Cursor(after) if after else None, limit=cmd.get("limit", 100)

@@ -13,7 +13,7 @@ from planner.entrypoints.cli._output import kv_lines, render, render_table
 from planner.kernel.actor import SYSTEM_PRINCIPAL_ID
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import CapabilityUnavailable, PreconditionFailed, ValidationFailed
-from planner.kernel.ids import PrincipalId, ProjectId, ScopeId, WorkspaceId
+from planner.kernel.ids import PrincipalId, ProjectId, RunId, ScopeId, WorkspaceId
 from planner.kernel.ports_uow import RequestMeta, Surface
 from planner.modules.execution import public as execution
 from planner.modules.planning import public as planning
@@ -284,16 +284,19 @@ def _budget_status(args: argparse.Namespace, ctx: CliContext) -> int:
     scope = ctx.resolve_scope(args.scope)
     meta = RequestMeta(ctx.request_id, Surface.CLI, None, app.clock.now())
     with app.uow_factory(meta, readonly=True) as uow:
-        account = uow.repo(execution.BudgetRepository).get_for_scope(scope.id)
+        account = uow.repo(execution.BudgetRepository).get_for_run(RunId(scope.id))
     payload = (
         {"scope_id": str(scope.id), "present": False}
         if account is None
         else {
             "scope_id": str(scope.id),
             "present": True,
-            "limit_cents": account.limit_cents,
-            "spent_cents": account.spent_cents,
-            "reserved_cents": account.reserved_cents,
+            "max_tokens": account.max_tokens,
+            "used_tokens": account.used_tokens,
+            "reserved_tokens": account.reserved_tokens,
+            "max_cost_microusd": account.max_cost_microusd,
+            "used_cost_microusd": account.used_cost_microusd,
+            "reserved_cost_microusd": account.reserved_cost_microusd,
         }
     )
     return render(ctx, payload, command=args.command_name)

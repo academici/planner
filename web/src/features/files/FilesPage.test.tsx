@@ -86,8 +86,8 @@ describe("Files", () => {
     const digest = createHash("sha256").update(Buffer.from([0, 255, 31, 10, 150])).digest("hex");
     const receive = vi.fn<(blob: Blob) => string>(() => "blob:download");
     vi.stubGlobal("URL", class extends URL {
-      static createObjectURL = receive;
-      static revokeObjectURL = vi.fn();
+      static override createObjectURL = receive;
+      static override revokeObjectURL = vi.fn();
     });
     const clicks: { href: string; name: string }[] = [];
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {

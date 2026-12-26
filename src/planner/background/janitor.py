@@ -25,6 +25,7 @@ __all__ = [
 ]
 
 _DEFAULT_BATCH_SIZE: Final = 100
+_MAX_BATCHES_PER_TICK: Final = 10
 _SERVICE_ACTOR: Final = Actor(
     principal_id=SYSTEM_PRINCIPAL_ID,
     kind=PrincipalKind.SERVICE,
@@ -67,7 +68,7 @@ def _drain_expired(
     batch_size: int,
 ) -> int:
     total = 0
-    while True:
+    for _ in range(_MAX_BATCHES_PER_TICK):
         result = dispatcher.dispatch(
             command_factory(batch_size),
             actor=actor,
@@ -78,6 +79,7 @@ def _drain_expired(
         total += expired
         if expired < batch_size:
             return total
+    return total
 
 
 class _BatchedExpiryTask:

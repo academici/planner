@@ -3,6 +3,7 @@ import { exportSettings, type SettingsScope } from "../../api/hooks/settings";
 import { useAuth } from "../../app/providers/AuthProvider";
 import { ErrorPanel } from "../../components/feedback/ErrorPanel";
 import { Button } from "../../components/primitives/Button";
+import { downloadBlob } from "../../lib/download";
 
 export function ExportButton({ scope }: { scope: SettingsScope }) {
   const { transport } = useAuth();
@@ -17,14 +18,7 @@ export function ExportButton({ scope }: { scope: SettingsScope }) {
       const { document } = await exportSettings(transport, scope, format);
       const text = typeof document === "string" ? document : JSON.stringify(document, null, 2);
       const blob = new Blob([text], { type: format === "json" ? "application/json" : "application/toml" });
-      const url = URL.createObjectURL(blob);
-      const link = documentAnchor(url, format);
-      try {
-        link.click();
-      } finally {
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 0);
-      }
+      downloadBlob(blob, `settings.${format}`);
     } catch (error) {
       setError(error);
     } finally {
@@ -43,12 +37,4 @@ export function ExportButton({ scope }: { scope: SettingsScope }) {
       {error != null && <ErrorPanel error={error} onRetry={() => void download()} />}
     </div>
   );
-}
-
-function documentAnchor(url: string, format: "toml" | "json") {
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `settings.${format}`;
-  document.body.append(link);
-  return link;
 }

@@ -9,6 +9,7 @@ import type {
   ImportConfigResult, ListEntriesView, LockValue, LockValueResult, RemoveValue, RemoveValueResult,
   SetValue, SetValueResult, UnlockValue, UnlockValueResult, UnsetValue, UnsetValueResult,
 } from "../types";
+import { shortName } from "../invalidation";
 import { keys, type QueryScope } from "../keys";
 import { readWithEvents } from "../stream";
 import type { RequestOptions, Response, Subscription, Transport } from "../transport";
@@ -104,7 +105,8 @@ export function useSettingsStream(scope: QueryScope): SettingsRead {
         onCursor: (next) => { active.cursor = next; },
         onStopped: () => { active.stopped = true; },
         onEvent: ({ type }) => {
-          if (/(^|:)Config(Changed|Locked|Unlocked)(:v\d+)?$/u.test(type)) invalidate();
+          const name = shortName(type);
+          if (name === "ConfigChanged" || name === "ConfigLocked" || name === "ConfigUnlocked") invalidate();
         },
         onSnapshotRequired: invalidate,
       });
@@ -156,7 +158,11 @@ async function readEntries(
   // Export supplies the server's digest. List also includes rows for keys absent from the registry.
   const entries: EntryView[] = [];
   let after: string | null = null;
+  let pages = 0;
+  const maxPages = 100;
   do {
+    if (pages >= maxPages) throw new Error("Settings pagination limit exceeded");
+    pages += 1;
     const params = after === null ? undefined : { after };
     const response: ListEntriesView = (await read<ListEntriesView>(
       query("entries", target, params), { signal },

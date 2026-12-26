@@ -10,6 +10,7 @@ from typing import cast
 from uuid import UUID
 
 from planner.bootstrap.composition import App
+from planner.bootstrap.lifecycle import parse_bind
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import error_for
 from planner.kernel.json_types import JsonValue
@@ -58,10 +59,14 @@ class BodyPolicy:
 _DEFAULT_BODY_POLICY = BodyPolicy("", "")
 
 
+_CTRL_PATH = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def _allowed_hosts(settings: Mapping[str, JsonValue], web_auth: WebAuthConfig) -> frozenset[str]:
     bind = str(settings.get("api.bind", "127.0.0.1:8765"))
-    host, port = bind.rsplit(":", 1)
-    loopback_defaults = [f"{name}:{port}" for name in ("127.0.0.1", "localhost", "[::1]")]
+    host, port = parse_bind(bind)
+    port_str = str(port)
+    loopback_defaults = [f"{name}:{port_str}" for name in ("127.0.0.1", "localhost", "[::1]")]
     loopback_defaults.extend(("127.0.0.1", "localhost", "[::1]", "testserver"))
     allowed = cast("list[str]", settings.get("api.allowed_hosts") or [])
     if web_auth.mode == "none":
@@ -70,14 +75,14 @@ def _allowed_hosts(settings: Mapping[str, JsonValue], web_auth: WebAuthConfig) -
         return frozenset(
             item.lower()
             for item in (
-                *(f"{name}:{port}" for name in ("127.0.0.1", "localhost", "[::1]")),
+                *(f"{name}:{port_str}" for name in ("127.0.0.1", "localhost", "[::1]")),
                 "127.0.0.1",
                 "localhost",
                 "[::1]",
             )
         )
     if not allowed:
-        if host.lower() in {"127.0.0.1", "localhost", "[::1]"}:
+        if host.lower() in {"127.0.0.1", "localhost", "[::1]", "::1"}:
             return frozenset(item.lower() for item in loopback_defaults)
         return frozenset({bind.lower(), host.lower()})
     return frozenset(str(item).lower() for item in allowed)
@@ -109,6 +114,9 @@ class HTTPBoundary:
             await self.app(scope, receive, send)
             return
         request = Request(scope)
+        raw_path = str(request.scope["path"])
+        if _CTRL_PATH.search(raw_path) is not None:
+            raise error_for(ErrorCode.SCHEMA_INVALID, "Invalid control character in request path")
         self._peer(request)
         self._host(request)
         self._origin(request)
@@ -123,16 +131,14 @@ class HTTPBoundary:
             await Response(status_code=204, headers=headers)(scope, receive, send)
             return
         policy = next(
-            (
-                p
-                for p, pattern in self.policies
-                if p.method == request.method and pattern.fullmatch(str(request.scope["path"]))
-            ),
+            (p for p, pattern in self.policies if p.method == request.method and pattern.fullmatch(raw_path)),
             _DEFAULT_BODY_POLICY,
         )
         check_version(request, self._min_client_version)
-        path = str(request.scope["path"])
-        if path != "/health/live":
+        path = raw_path
+        if path == "/health/ready":
+            await self.health.refresh(force=True)
+        elif path != "/health/live":
             await self.health.refresh()
         if self.health.schema_error is not None and not (
             path in {"/health/live", "/health/ready"}

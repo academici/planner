@@ -61,6 +61,8 @@ def _build_orch_args(args: argparse.Namespace, subcmd: str) -> list[str]:
             orch_args.append("--allow-fresh-retry")
         if getattr(args, "worktree", False):
             orch_args.append("--worktree")
+    if str(args.prompt).startswith("-"):
+        orch_args.append("--")
     orch_args.append(args.prompt)
     return orch_args
 

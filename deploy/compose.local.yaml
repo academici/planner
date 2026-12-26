@@ -2,7 +2,7 @@
 name: planner-local
 services:
   postgres:
-    image: postgres:16.4
+    image: postgres:16.4@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
     environment:
       POSTGRES_DB: postgres
       POSTGRES_PASSWORD: ${PLANNER_LOCAL_PG_ADMIN_PASSWORD:?}

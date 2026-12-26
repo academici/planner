@@ -12,6 +12,19 @@ import { clearSavedScope } from "./ScopeProvider";
 
 const logoutFailureMessage = "Не удалось завершить сеанс. Повторите выход — серверная сессия ещё активна.";
 
+function clearInboxPendingStorage(): void {
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i += 1) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith("planner.inbox.pending:")) keysToRemove.push(key);
+    }
+    for (const key of keysToRemove) sessionStorage.removeItem(key);
+  } catch {
+    // Ignore restricted storage environments.
+  }
+}
+
 // One retry, then surface the failure. A 401 means the cookie session is already gone.
 async function revokeAdminSession(csrfToken: string | null): Promise<void> {
   const logout = new HttpTransport({
@@ -135,6 +148,7 @@ export function AuthProvider({ initialToken, children }: PropsWithChildren<{ ini
       currentSignIn.current = null;
       closeAllStreams();
       tokenStore.clear();
+      clearInboxPendingStorage();
       clearSavedScope();
       queryClient.clear();
       setLogoutError(null);
@@ -237,7 +251,7 @@ export function AuthProvider({ initialToken, children }: PropsWithChildren<{ ini
       getAuth: () => ({ mode: "token", token, csrfToken: null }),
       onUnauthorized: () => {
         if (sessionGenerationRef.current !== generation) return;
-        if (currentSignIn.current === attempt) void signOut(generation);
+        if (currentSignIn.current === attempt && isActive(currentState.current.phase)) void signOut(generation);
       },
     });
     try {
@@ -245,6 +259,8 @@ export function AuthProvider({ initialToken, children }: PropsWithChildren<{ ini
       const me = await readWhoAmI(candidate, attempt.signal);
       attempt.signal.throwIfAborted();
       if (seen !== epoch.current) return;
+      closeAllStreams();
+      clearInboxPendingStorage();
       tokenStore.set(token);
       queryClient.clear();
       queryClient.setQueryData(whoAmIKey, me);
@@ -260,8 +276,7 @@ export function AuthProvider({ initialToken, children }: PropsWithChildren<{ ini
   }
 
   async function signInWithPassword(password: string) {
-    const secret = password.trim();
-    if (!secret) throw new TypeError("Введите пароль");
+    if (!password) throw new TypeError("Введите пароль");
     advanceSession();
     epoch.current += 1;
     const seen = epoch.current;
@@ -279,7 +294,7 @@ export function AuthProvider({ initialToken, children }: PropsWithChildren<{ ini
         getAuth: () => ({ mode: "admin_login", token: null, csrfToken: csrf }),
       });
       const logged = await loginTransport.request<{ csrf_token?: string; display_name?: string }>(
-        "POST", "/api/v1/auth/login", { body: { password: secret }, signal: attempt.signal },
+        "POST", "/api/v1/auth/login", { body: { password }, signal: attempt.signal },
       );
       const nextCsrf = typeof logged.data?.csrf_token === "string" ? logged.data.csrf_token : csrf;
       const meTransport = new HttpTransport({
@@ -288,6 +303,8 @@ export function AuthProvider({ initialToken, children }: PropsWithChildren<{ ini
       const me = await readWhoAmI(meTransport, attempt.signal);
       attempt.signal.throwIfAborted();
       if (seen !== epoch.current) return;
+      closeAllStreams();
+      clearInboxPendingStorage();
       tokenStore.clear();
       queryClient.clear();
       queryClient.setQueryData(whoAmIKey, me);

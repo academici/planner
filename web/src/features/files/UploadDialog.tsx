@@ -83,11 +83,18 @@ function UploadForm({ workspaceId, projectId, existing, close }: UploadProps & {
       return commit<AddFileResult>({ path: resource + "/files", body });
     },
     onError: error => {
-      if (!(error instanceof ApiError) || error.code !== "CONTENT_UNSAFE") return;
-      const blocked = blockedRules(error);
-      setUnsafe(error);
-      setConfirmed(false);
-      if (!existing && blocked.length && classification !== "restricted") setClassification("confidential");
+      if (!(error instanceof ApiError)) return;
+      if (error.code === "CONTENT_UNSAFE") {
+        const blocked = blockedRules(error);
+        setUnsafe(error);
+        setConfirmed(false);
+        if (!existing && blocked.length && classification !== "restricted") setClassification("confidential");
+        return;
+      }
+      if (error.status === 404 || error.status === 409 || error.status === 410 || error.code.startsWith("BLOB_")) {
+        setStaged(null);
+        setStageKey(newKey());
+      }
     },
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: keys.workspace(workspaceId) });

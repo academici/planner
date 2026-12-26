@@ -46,6 +46,7 @@ export interface StreamHandlers<T = EventEnvelope> {
 export interface LiveHandlers extends StreamHandlers<SessionEvent> {
   onGap?(gap: LiveGap): void;
   onEnd?(): void;
+  onConnection?(connected: boolean): void;
 }
 
 export interface Subscription {
@@ -162,13 +163,14 @@ export class HttpTransport implements Transport {
     const requestId = response.headers.get("X-Request-Id") ?? outgoingId;
     const notModified = response.status === 304 && method === "GET" && options.ifNoneMatch !== undefined;
     if (!response.ok && !notModified) {
-      if (response.status === 401) this.options.onUnauthorized?.();
-      if (response.status === 403) this.options.onForbidden?.();
       const type = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
       const problem: unknown = type === "application/problem+json"
         ? await readJson(response, requestId, path, options.signal)
         : null;
-      throw ApiError.fromResponse(response.status, problem, requestId, path);
+      const apiError = ApiError.fromResponse(response.status, problem, requestId, path);
+      if (response.status === 401) this.options.onUnauthorized?.();
+      if (response.status === 403) this.options.onForbidden?.();
+      throw apiError;
     }
 
     let data: unknown;
@@ -200,10 +202,8 @@ export class HttpTransport implements Transport {
 
   live(attemptId: string, handlers: LiveHandlers): Subscription {
     if (this.options.streams) return trackSubscription(this.options.streams.live(attemptId, handlers));
-    const material = this.material();
     return subscribeAttempt(attemptId, {
-      token: material.mode === "token" ? material.token : null,
-      credentials: material.mode === "token" ? "omit" : "include",
+      getAuth: () => this.material(),
       ...(this.options.fetch ? { fetch: this.options.fetch } : {}),
       ...(this.options.clientVersion ? { clientVersion: this.options.clientVersion } : {}),
     }, {
@@ -214,7 +214,7 @@ export class HttpTransport implements Transport {
         if (error instanceof ApiError) handlers.onError?.(error);
       },
       onUnauthorized: () => this.options.onUnauthorized?.(),
-      onConnection: () => undefined,
+      onConnection: (connected) => handlers.onConnection?.(connected),
     });
   }
 }

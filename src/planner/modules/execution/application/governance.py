@@ -223,24 +223,14 @@ def _owner_matches_task(owner: str, task: RunTask) -> bool:
     )
 
 
-def _collect_manual_check_satisfied_criteria(
-    uow: UnitOfWork,
-    *,
+def _index_latest_check_proofs(
     run: Run,
     tasks: Sequence[RunTask],
     checks_by_task: Mapping[TaskId, Sequence[CheckExecution]],
-) -> set[str]:
-    """Satisfy manual criteria strictly from fresh passed manual check proofs bound to the revision."""
-    if run.revision_id is None:
-        return set()
-    try:
-        spec = get_revision_specification(uow, run.revision_id)
-    except NotFound:
-        return set()
-
-    spec_checks_by_id = {chk.id: chk for chk in spec.checks}
-    spec_checks_by_full_key = {f"{chk.owner}:{chk.key}": chk for chk in spec.checks}
-    latest_by_check_id: dict[UUID, tuple[CheckExecution, RunTask]] = {}
+    spec_checks_by_id: Mapping[Any, Any],
+    spec_checks_by_full_key: Mapping[str, Any],
+) -> dict[Any, tuple[CheckExecution, RunTask]]:
+    latest_by_check_id: dict[Any, tuple[CheckExecution, RunTask]] = {}
     for task in tasks:
         if task.status is not TaskStatus.ACCEPTED:
             continue
@@ -267,38 +257,64 @@ def _collect_manual_check_satisfied_criteria(
             prev = latest_by_check_id.get(spec_chk.id)
             if prev is None or (chk.recorded_at, str(chk.id)) >= (prev[0].recorded_at, str(prev[0].id)):
                 latest_by_check_id[spec_chk.id] = (chk, task)
+    return latest_by_check_id
 
-    verified: set[str] = set()
-    for crit in spec.criteria:
-        if crit.verification_mode.value != "manual" or not crit.checks:
-            continue
-        has_manual_check = False
-        all_passed = True
-        for raw_ref in crit.checks:
-            matched_spec = next(
-                (
-                    spec_checks_by_full_key[cand]
-                    for cand in _normalize_criterion_check_ref(raw_ref, crit.owner)
-                    if cand in spec_checks_by_full_key
-                ),
-                None,
-            )
-            if matched_spec is None:
-                all_passed = False
-                break
-            if matched_spec.kind.value == "manual":
-                has_manual_check = True
-            entry = latest_by_check_id.get(matched_spec.id)
-            if entry is None:
-                all_passed = False
-                break
-            proof, owner_task = entry
-            if proof.outcome != "passed" or not _owner_matches_task(crit.owner, owner_task):
-                all_passed = False
-                break
-        if has_manual_check and all_passed:
-            verified.add(crit.key)
-    return verified
+
+def _is_manual_criterion_satisfied(
+    crit: Any,
+    spec_checks_by_full_key: Mapping[str, Any],
+    latest_by_check_id: Mapping[Any, tuple[CheckExecution, RunTask]],
+) -> bool:
+    has_manual_check = False
+    for raw_ref in crit.checks:
+        matched_spec = next(
+            (
+                spec_checks_by_full_key[cand]
+                for cand in _normalize_criterion_check_ref(raw_ref, crit.owner)
+                if cand in spec_checks_by_full_key
+            ),
+            None,
+        )
+        if matched_spec is None:
+            return False
+        if matched_spec.kind.value == "manual":
+            has_manual_check = True
+        entry = latest_by_check_id.get(matched_spec.id)
+        if entry is None:
+            return False
+        proof, owner_task = entry
+        if proof.outcome != "passed" or not _owner_matches_task(crit.owner, owner_task):
+            return False
+    return has_manual_check
+
+
+def _collect_manual_check_satisfied_criteria(
+    uow: UnitOfWork,
+    *,
+    run: Run,
+    tasks: Sequence[RunTask],
+    checks_by_task: Mapping[TaskId, Sequence[CheckExecution]],
+) -> set[str]:
+    """Satisfy manual criteria strictly from fresh passed manual check proofs bound to the revision."""
+    if run.revision_id is None:
+        return set()
+    try:
+        spec = get_revision_specification(uow, run.revision_id)
+    except NotFound:
+        return set()
+
+    spec_checks_by_id = {chk.id: chk for chk in spec.checks}
+    spec_checks_by_full_key = {f"{chk.owner}:{chk.key}": chk for chk in spec.checks}
+    latest_by_check_id = _index_latest_check_proofs(
+        run, tasks, checks_by_task, spec_checks_by_id, spec_checks_by_full_key
+    )
+    return {
+        crit.key
+        for crit in spec.criteria
+        if crit.verification_mode.value == "manual"
+        and crit.checks
+        and _is_manual_criterion_satisfied(crit, spec_checks_by_full_key, latest_by_check_id)
+    }
 
 
 def record_review_verdict(  # noqa: PLR0913 - explicit review verdict fields

@@ -39,7 +39,7 @@ from tests.integration.test_plan_worker import (
 from planner.entrypoints.api._asgi import JSONResponse
 from planner.entrypoints.api.etag import encode_etag
 from planner.entrypoints.api.routes import worker as worker_routes
-from planner.kernel.ids import HostId, RunId, ScopeId
+from planner.kernel.ids import HostId, RunId, ScopeId, TaskId
 from planner.kernel.ports_uow import RequestMeta, Surface
 from planner.modules.access.domain.roles import Role
 from planner.modules.execution.ports import CheckExecutionRepository, PlanAcceptanceRepository
@@ -136,9 +136,7 @@ def _three_item_conflict_spec() -> dict[str, Any]:
     # Items without units derive their write footprint from change_hints, not scope.include.
     # An omitted footprint is unknown and conflicts with every other item.
     for item in doc["items"]:
-        item["change_hints"] = [
-            {"mount": "main", "pattern": item["deliverables"][0], "change": "modify"}
-        ]
+        item["change_hints"] = [{"mount": "main", "pattern": item["deliverables"][0], "change": "modify"}]
     doc["checks"] = [
         {
             "key": "V1",
@@ -202,6 +200,39 @@ def _claim_via_api(
     )
 
 
+def _assert_killed(killed: list[bool], proc: subprocess.CompletedProcess[str]) -> None:
+    assert killed, (proc.stdout, proc.stderr)
+    assert proc.returncode == -signal.SIGKILL, (proc.stdout, proc.stderr)
+
+
+def _assert_r1_unsealed_blocked(h: Any, run_id: RunId, host_id: Any) -> None:
+    with h.app.uow_factory(
+        RequestMeta("verify-r1-unsealed", Surface.TEST, None, h.clock.now()), readonly=True
+    ) as u:
+        unit = next(t for t in u.repo(RunTaskRepository).list_for_run(run_id) if t.display_key == "P1.1/U1")
+        assert unit.status is TaskStatus.BLOCKED
+        assert unit.required_host_id == host_id
+        assert unit.output_digest is None
+        assert unit.current_attempt_id is not None
+        attempt = u.repo(AttemptRepository).get(unit.current_attempt_id)
+        assert attempt.state is AttemptState.TIMED_OUT
+        agent_stage = next(
+            s for s in u.repo(AttemptRepository).list_stages(attempt.id) if s.stage_type == "agent_step"
+        )
+        assert agent_stage.state is StageState.TIMED_OUT
+        assert agent_stage.error_code == "LEASE_LOST"
+        assert u.repo(PlanAcceptanceRepository).latest_for_run(run_id) is None
+
+    reason = _read_tasks_by_key(h, run_id)["P1.1/U1"]["blocking_reason"]
+    assert reason is not None
+    assert reason["code"] == "RECOVERY_REQUIRED"
+    assert reason["resolver_role"] == "owner"
+    assert reason["action"] == "inspect_and_recover"
+    assert reason["stage_id"] == "implement"
+    assert reason["stage_type"] == "agent_step"
+    assert reason["error_code"] == "LEASE_LOST"
+
+
 def test_r1_sigkill_before_seal_holds_and_confirmed_resumes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -221,41 +252,10 @@ def test_r1_sigkill_before_seal_holds_and_confirmed_resumes(
         with _live_planner_server(h1.app) as (base1, _):
             cmd1 = _worker_cli_command(base1, h1, host1, worker1, script1)
             first = _run_worker_with_kill_hook(cmd1, unsealed, env1, proc_ref1)
-            assert killed and first.returncode == -signal.SIGKILL, (first.stdout, first.stderr)
+            _assert_killed(killed, first)
             assert (unsealed / "trace").read_text().splitlines() == ["prepare_environment", "agent_step"]
             _expire_now(h1)
-
-            with h1.app.uow_factory(
-                RequestMeta("verify-r1-unsealed", Surface.TEST, None, h1.clock.now()), readonly=True
-            ) as u:
-                unit = next(
-                    t for t in u.repo(RunTaskRepository).list_for_run(run1) if t.display_key == "P1.1/U1"
-                )
-                assert unit.status is TaskStatus.BLOCKED
-                assert unit.required_host_id == host1.host_id
-                assert unit.output_digest is None
-                assert unit.current_attempt_id is not None
-                attempt = u.repo(AttemptRepository).get(unit.current_attempt_id)
-                assert attempt.state is AttemptState.TIMED_OUT
-                agent_stage = next(
-                    s
-                    for s in u.repo(AttemptRepository).list_stages(attempt.id)
-                    if s.stage_type == "agent_step"
-                )
-                assert agent_stage.state is StageState.TIMED_OUT
-                assert agent_stage.error_code == "LEASE_LOST"
-                assert u.repo(PlanAcceptanceRepository).latest_for_run(run1) is None
-
-            tasks_view = _read_tasks_by_key(h1, run1)
-            reason = tasks_view["P1.1/U1"]["blocking_reason"]
-            assert reason is not None
-            assert reason["code"] == "RECOVERY_REQUIRED"
-            assert reason["resolver_role"] == "owner"
-            assert reason["action"] == "inspect_and_recover"
-            assert reason["stage_id"] == "implement"
-            assert reason["stage_type"] == "agent_step"
-            assert reason["error_code"] == "LEASE_LOST"
-
+            _assert_r1_unsealed_blocked(h1, run1, host1.host_id)
             retry = subprocess.run(
                 cmd1, cwd=unsealed, env=env1, capture_output=True, text=True, timeout=15, check=False
             )
@@ -278,7 +278,7 @@ def test_r1_sigkill_before_seal_holds_and_confirmed_resumes(
         with _live_planner_server(h2.app) as (base2, _):
             cmd2 = _worker_cli_command(base2, h2, host2, worker2, script2)
             crashed = _run_worker_with_kill_hook(cmd2, confirmed, env2, proc_ref2)
-            assert killed2 and crashed.returncode == -signal.SIGKILL, (crashed.stdout, crashed.stderr)
+            _assert_killed(killed2, crashed)
             _recover_confirmed_agent_step(h2, run2, confirmed)
             for _ in range(3):
                 resumed = subprocess.run(
@@ -289,7 +289,8 @@ def test_r1_sigkill_before_seal_holds_and_confirmed_resumes(
     status, _, record = _read_run_state(h2, run2)
     assert status == "completed"
     assert _read_run_scope(h2, run2) == "revision"
-    assert record is not None and record.accepted
+    assert record is not None
+    assert record.accepted
     trace = (confirmed / "trace").read_text().splitlines()
     assert trace.count("agent_step") == 1
     assert trace == [
@@ -304,41 +305,9 @@ def test_r1_sigkill_before_seal_holds_and_confirmed_resumes(
     ]
 
 
-def test_r2_fencing_host_rbac_version_and_idempotency() -> None:
-    """R2: Verify host pinning, stale fencing_token, lost-response replay, RBAC, and row_version checks.
-
-    Note: commit 22836476 has no dedicated operator recovery/reconciliation API endpoint yet
-    (attempt.recoveries is always []), so live-descendant and missing-worktree reconciliation
-    cannot be exercised over HTTP in this revision.
-    """
-    h = _build_harness()
-    host1, worker1 = register(h)
-    host2, worker2 = _register_second_worker(h)
-    _viewer_id, viewer_token = _add_user(
-        h, name="Viewer R2", role=Role.VIEWER, scope_id=ScopeId(h.project_id)
-    )
-    _maintainer_id, maintainer_token = _add_user(
-        h, name="Maintainer R2", role=Role.MAINTAINER, scope_id=ScopeId(h.project_id)
-    )
-    run_id = start(h, example())
-
-    # Lost response replay on claim creates only one assignment/attempt/event.
-    first_claim = _claim_via_api(
-        h, run_id=run_id, host=host1, worker=worker1, idempotency_key="r2-claim-1"
-    )
-    replay_claim = _claim_via_api(
-        h, run_id=run_id, host=host1, worker=worker1, idempotency_key="r2-claim-1"
-    )
-    assert first_claim.status == 200, first_claim.json()
-    assert replay_claim.status == 200, replay_claim.json()
-    assert replay_claim.headers.get("idempotency-replayed") == "true"
-    assert replay_claim.json() == first_claim.json()
-    claimed = first_claim.json()
-    assignment_id = claimed["assignment_id"]
-    attempt_id = claimed["attempt_id"]
-    old_token = int(claimed["fencing_token"])
-
-    # Advance through prepare and start agent_step without sealing output, then lose lease.
+def _advance_to_unsealed_agent_step(
+    h: Any, run_id: RunId, assignment_id: str, old_token: int
+) -> tuple[TaskId, UUID]:
     now = h.clock.now()
     with h.app.uow_factory(RequestMeta("r2-stage", Surface.TEST, None, now), readonly=False) as u:
         task_id = u.repo(AssignmentRepository).get(UUID(assignment_id)).task_id
@@ -377,14 +346,114 @@ def test_r2_fencing_host_rbac_version_and_idempotency() -> None:
             now=now,
             decision_id=rec.id,
         )
-        implement_id = implement.id
         u.commit()
+        return task_id, implement.id
 
+
+def _assert_pause_race_and_replay(h: Any, run_id: RunId, viewer_token: str, maintainer_token: str) -> None:
+    viewer_resp = _asgi_request(
+        h.asgi,
+        "POST",
+        f"/api/v1/runs/{run_id}/pause",
+        headers={"Authorization": f"Bearer {viewer_token}"},
+        body={"reason": "unauthorized"},
+    )
+    assert viewer_resp.status == 403, viewer_resp.json()
+    assert viewer_resp.json()["code"] == "FORBIDDEN"
+
+    run_get = _asgi_request(
+        h.asgi,
+        "GET",
+        f"/api/v1/runs/{run_id}",
+        headers={"Authorization": f"Bearer {h.owner_token}"},
+    )
+    assert run_get.status == 200, run_get.json()
+    initial_version = int(run_get.json()["row_version"])
+    etag = run_get.headers["etag"]
+    assert etag == encode_etag(initial_version)
+
+    both_ready = Barrier(2, timeout=10)
+    operators = [
+        ("owner", h.owner_token, "r2-pause-owner"),
+        ("maintainer", maintainer_token, "r2-pause-maintainer"),
+    ]
+
+    def pause_as(entry: tuple[str, str, str]) -> tuple[str, str, int, dict[str, Any]]:
+        name, token, idem = entry
+        both_ready.wait()
+        resp = _asgi_request(
+            h.asgi,
+            "POST",
+            f"/api/v1/runs/{run_id}/pause",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "If-Match": etag,
+                "Idempotency-Key": idem,
+            },
+            body={"reason": f"pause by {name}"},
+        )
+        return name, token, resp.status, resp.json()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(pause_as, operators))
+
+    assert sorted(status for _, _, status, _ in outcomes) == [200, 409], outcomes
+    winner_name, winner_token, _, winner_body = next(o for o in outcomes if o[2] == 200)
+    loser_body = next(o[3] for o in outcomes if o[2] == 409)
+    assert loser_body["code"] == "VERSION_CONFLICT"
+    assert winner_body["status"] == "paused"
+    assert winner_body["row_version"] == initial_version + 1
+
+    replay_pause = _asgi_request(
+        h.asgi,
+        "POST",
+        f"/api/v1/runs/{run_id}/pause",
+        headers={
+            "Authorization": f"Bearer {winner_token}",
+            "If-Match": etag,
+            "Idempotency-Key": f"r2-pause-{winner_name}",
+        },
+        body={"reason": f"pause by {winner_name}"},
+    )
+    assert replay_pause.status == 200, replay_pause.json()
+    assert replay_pause.headers.get("idempotency-replayed") == "true"
+    assert replay_pause.json() == winner_body
+
+
+def test_r2_fencing_host_rbac_version_and_idempotency() -> None:
+    """R2: Verify host pinning, stale fencing_token, lost-response replay, RBAC, and row_version checks.
+
+    Note: commit 22836476 has no dedicated operator recovery/reconciliation API endpoint yet
+    (attempt.recoveries is always []), so live-descendant and missing-worktree reconciliation
+    cannot be exercised over HTTP in this revision.
+    """
+    h = _build_harness()
+    host1, worker1 = register(h)
+    host2, worker2 = _register_second_worker(h)
+    _viewer_id, viewer_token = _add_user(
+        h, name="Viewer R2", role=Role.VIEWER, scope_id=ScopeId(h.project_id)
+    )
+    _maintainer_id, maintainer_token = _add_user(
+        h, name="Maintainer R2", role=Role.MAINTAINER, scope_id=ScopeId(h.project_id)
+    )
+    run_id = start(h, example())
+
+    # Lost response replay on claim creates only one assignment/attempt/event.
+    first_claim = _claim_via_api(h, run_id=run_id, host=host1, worker=worker1, idempotency_key="r2-claim-1")
+    replay_claim = _claim_via_api(h, run_id=run_id, host=host1, worker=worker1, idempotency_key="r2-claim-1")
+    assert first_claim.status == 200, first_claim.json()
+    assert replay_claim.status == 200, replay_claim.json()
+    assert replay_claim.headers.get("idempotency-replayed") == "true"
+    assert replay_claim.json() == first_claim.json()
+    claimed = first_claim.json()
+    assignment_id = claimed["assignment_id"]
+    attempt_id = claimed["attempt_id"]
+    old_token = int(claimed["fencing_token"])
+
+    task_id, implement_id = _advance_to_unsealed_agent_step(h, run_id, assignment_id, old_token)
     _expire_now(h)
 
-    with h.app.uow_factory(
-        RequestMeta("r2-snapshot", Surface.TEST, None, h.clock.now()), readonly=True
-    ) as u:
+    with h.app.uow_factory(RequestMeta("r2-snapshot", Surface.TEST, None, h.clock.now()), readonly=True) as u:
         before_task = u.repo(RunTaskRepository).get(task_id)
         assert before_task.status is TaskStatus.BLOCKED
         assert before_task.required_host_id == host1.host_id
@@ -464,7 +533,6 @@ def test_r2_fencing_host_rbac_version_and_idempotency() -> None:
     assert counts["urn:planner:execution:event:task-assigned:v1"] == 1
     assert counts["urn:planner:execution:event:lease-expired:v1"] == 1
 
-    # Attempt detail exposes recoveries list (currently empty without dedicated recover API).
     attempt_resp = _asgi_request(
         h.asgi,
         "GET",
@@ -474,75 +542,48 @@ def test_r2_fencing_host_rbac_version_and_idempotency() -> None:
     assert attempt_resp.status == 200, attempt_resp.json()
     assert attempt_resp.json()["recoveries"] == []
 
-    # Operator API RBAC + If-Match row_version race + Idempotency-Key replay.
-    viewer_resp = _asgi_request(
-        h.asgi,
-        "POST",
-        f"/api/v1/runs/{run_id}/pause",
-        headers={"Authorization": f"Bearer {viewer_token}"},
-        body={"reason": "unauthorized"},
-    )
-    assert viewer_resp.status == 403, viewer_resp.json()
-    assert viewer_resp.json()["code"] == "FORBIDDEN"
+    _assert_pause_race_and_replay(h, run_id, viewer_token, maintainer_token)
 
-    run_get = _asgi_request(
-        h.asgi,
-        "GET",
-        f"/api/v1/runs/{run_id}",
-        headers={"Authorization": f"Bearer {h.owner_token}"},
-    )
-    assert run_get.status == 200, run_get.json()
-    initial_version = int(run_get.json()["row_version"])
-    etag = run_get.headers["etag"]
-    assert etag == encode_etag(initial_version)
 
-    both_ready = Barrier(2, timeout=10)
-    operators = [
-        ("owner", h.owner_token, "r2-pause-owner"),
-        ("maintainer", maintainer_token, "r2-pause-maintainer"),
-    ]
+def _assert_r3_state_and_counts(h: Any, run_id: RunId, host_id: Any, now: Any) -> None:
+    tasks = _read_tasks_by_key(h, run_id)
+    assert tasks["P1.1"]["status"] == "blocked"
+    assert tasks["P1.1"]["required_host_id"] == str(host_id)
+    assert len(tasks["P1.1"]["attempts"]) == 1
+    assert tasks["P1.1"]["attempts"][0]["state"] == "timed_out"
+    reason = tasks["P1.1"]["blocking_reason"]
+    assert reason["code"] == "RECOVERY_REQUIRED"
+    assert reason["resolver_role"] == "owner"
+    assert reason["action"] == "inspect_and_recover"
+    assert reason["stage_id"] == "implement"
+    assert reason["stage_type"] == "agent_step"
+    assert reason["error_code"] == "LEASE_LOST"
 
-    def pause_as(entry: tuple[str, str, str]) -> tuple[str, str, int, dict[str, Any]]:
-        name, token, idem = entry
-        both_ready.wait()
-        resp = _asgi_request(
-            h.asgi,
-            "POST",
-            f"/api/v1/runs/{run_id}/pause",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "If-Match": etag,
-                "Idempotency-Key": idem,
-            },
-            body={"reason": f"pause by {name}"},
-        )
-        return name, token, resp.status, resp.json()
+    assert tasks["P1.2"]["status"] == "ready"
+    assert tasks["P1.2"]["attempts"] == []
+    assert tasks["P1.2"]["blocking_reason"] is None
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(pool.map(pause_as, operators))
+    assert tasks["P1.3"]["status"] == "accepted"
+    assert len(tasks["P1.3"]["attempts"]) == 1
+    assert tasks["P1.3"]["attempts"][0]["state"] == "succeeded"
+    assert tasks["P1.3"]["blocking_reason"] is None
 
-    assert sorted(status for _, _, status, _ in outcomes) == [200, 409], outcomes
-    winner_name, winner_token, _, winner_body = next(o for o in outcomes if o[2] == 200)
-    loser_body = next(o[3] for o in outcomes if o[2] == 409)
-    assert loser_body["code"] == "VERSION_CONFLICT"
-    assert winner_body["status"] == "paused"
-    assert winner_body["row_version"] == initial_version + 1
+    with h.app.uow_factory(RequestMeta("r3-verify-records", Surface.TEST, None, now), readonly=True) as u:
+        assert u.repo(RunRepository).get(run_id).status is RunStatus.RUNNING
+        assert u.repo(PlanAcceptanceRepository).latest_for_run(run_id) is None
+        checks = u.repo(CheckExecutionRepository).list_for_run(run_id)
+        assert len(checks) == 1
+        assert checks[0].check_key == "P1.3:V1"
+        assert checks[0].outcome == "passed"
 
-    # Replaying winner with same Idempotency-Key returns cached result with no version bump.
-    replay_pause = _asgi_request(
-        h.asgi,
-        "POST",
-        f"/api/v1/runs/{run_id}/pause",
-        headers={
-            "Authorization": f"Bearer {winner_token}",
-            "If-Match": etag,
-            "Idempotency-Key": f"r2-pause-{winner_name}",
-        },
-        body={"reason": f"pause by {winner_name}"},
-    )
-    assert replay_pause.status == 200, replay_pause.json()
-    assert replay_pause.headers.get("idempotency-replayed") == "true"
-    assert replay_pause.json() == winner_body
+    counts = _read_timeline_counts(h, run_id)
+    assert counts["urn:planner:execution:event:run-started:v1"] == 1
+    assert counts["urn:planner:execution:event:task-assigned:v1"] == 2
+    assert counts["urn:planner:execution:event:stage-started:v1"] == 5
+    assert counts["urn:planner:execution:event:stage-result-recorded:v1"] == 4
+    assert counts["urn:planner:execution:event:task-advanced:v1"] == 6
+    assert counts["urn:planner:execution:event:lease-expired:v1"] == 1
+    assert counts["urn:planner:execution:event:plan-accepted:v1"] == 0
 
 
 def test_r3_independent_item_completes_while_conflicting_path_held() -> None:
@@ -666,43 +707,4 @@ def test_r3_independent_item_completes_while_conflicting_path_held() -> None:
         assert schedule_ready_tasks(u, run_id=run_id, host_id=host.host_id, now=now) == ()
         u.commit()
 
-    # Check task views, blocking reason, owner action, and record counts.
-    tasks = _read_tasks_by_key(h, run_id)
-    assert tasks["P1.1"]["status"] == "blocked"
-    assert tasks["P1.1"]["required_host_id"] == str(host.host_id)
-    assert len(tasks["P1.1"]["attempts"]) == 1
-    assert tasks["P1.1"]["attempts"][0]["state"] == "timed_out"
-    reason = tasks["P1.1"]["blocking_reason"]
-    assert reason["code"] == "RECOVERY_REQUIRED"
-    assert reason["resolver_role"] == "owner"
-    assert reason["action"] == "inspect_and_recover"
-    assert reason["stage_id"] == "implement"
-    assert reason["stage_type"] == "agent_step"
-    assert reason["error_code"] == "LEASE_LOST"
-
-    assert tasks["P1.2"]["status"] == "ready"
-    assert tasks["P1.2"]["attempts"] == []
-    assert tasks["P1.2"]["blocking_reason"] is None
-
-    assert tasks["P1.3"]["status"] == "accepted"
-    assert len(tasks["P1.3"]["attempts"]) == 1
-    assert tasks["P1.3"]["attempts"][0]["state"] == "succeeded"
-    assert tasks["P1.3"]["blocking_reason"] is None
-
-    with h.app.uow_factory(RequestMeta("r3-verify-records", Surface.TEST, None, now), readonly=True) as u:
-        assert u.repo(RunRepository).get(run_id).status is RunStatus.RUNNING
-        assert u.repo(PlanAcceptanceRepository).latest_for_run(run_id) is None
-        checks = u.repo(CheckExecutionRepository).list_for_run(run_id)
-        assert len(checks) == 1
-        assert checks[0].check_key == "P1.3:V1"
-        assert checks[0].outcome == "passed"
-
-    # Verify exact run timeline event counts.
-    counts = _read_timeline_counts(h, run_id)
-    assert counts["urn:planner:execution:event:run-started:v1"] == 1
-    assert counts["urn:planner:execution:event:task-assigned:v1"] == 2
-    assert counts["urn:planner:execution:event:stage-started:v1"] == 5
-    assert counts["urn:planner:execution:event:stage-result-recorded:v1"] == 4
-    assert counts["urn:planner:execution:event:task-advanced:v1"] == 6
-    assert counts["urn:planner:execution:event:lease-expired:v1"] == 1
-    assert counts["urn:planner:execution:event:plan-accepted:v1"] == 0
+    _assert_r3_state_and_counts(h, run_id, host.host_id, now)

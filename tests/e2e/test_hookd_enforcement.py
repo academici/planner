@@ -502,8 +502,9 @@ def _active_pepper(app: App) -> bytes:
 def _open_e2e_app(clock: _FixedClock, entropy: _StaticEntropy) -> App:
     """Open PostgreSQL-backed ``App`` when ``PLANNER_REQUIRE_PG=1`` (FC-08), else fast memory ``App``."""
     if os.environ.get("PLANNER_REQUIRE_PG") == "1":
-        dsn = os.environ.get("PLANNER_TEST_DATABASE_URL") or os.environ.get("PLANNER_DATABASE_URL")
-        assert dsn, "PLANNER_REQUIRE_PG=1 requires PLANNER_TEST_DATABASE_URL or PLANNER_DATABASE_URL"
+        from tools.verify_pg_migrations import resolve_dsn
+
+        dsn = resolve_dsn()
         import psycopg
 
         with psycopg.connect(dsn, connect_timeout=5) as conn, conn.cursor() as cur:

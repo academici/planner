@@ -2,22 +2,9 @@
 
 from __future__ import annotations
 
-import argparse
-from collections.abc import Callable
-from dataclasses import dataclass
+from ._types import CommandGroup, SubParsers
 
 __all__ = ["GROUPS", "CommandGroup", "SubParsers", "register_all"]
-
-type SubParsers = argparse._SubParsersAction[argparse.ArgumentParser]  # pyright: ignore[reportPrivateUsage]
-
-
-@dataclass(frozen=True, slots=True)
-class CommandGroup:
-    name: str
-    help: str
-    register: Callable[[SubParsers], None]
-    requires_backend: bool = True
-    order: int = 50
 
 
 def _collect_groups() -> tuple[CommandGroup, ...]:

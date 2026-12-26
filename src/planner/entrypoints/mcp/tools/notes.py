@@ -2,33 +2,26 @@
 
 from __future__ import annotations
 
-import re
 from datetime import timedelta
 
 from planner.entrypoints.mcp.registry import ToolSpec
 from planner.entrypoints.mcp.session import McpSession
+from planner.entrypoints.mcp.tools._shared import writer_slug
 from planner.kernel.error_codes import ErrorCode
 from planner.kernel.errors import CapabilityUnavailable, ValidationFailed
 from planner.kernel.ids import ScopeId
 from planner.kernel.json_types import JsonObject, JsonValue
 from planner.kernel.ports_uow import RequestMeta, Surface
-from planner.modules.knowledge.domain.memory_entry import MemoryEntryId, new_entry
-from planner.modules.knowledge.domain.memory_kind import MemoryKind
-from planner.modules.knowledge.domain.memory_scope import MemoryScope, MemoryScopeKind
-from planner.modules.knowledge.ports import MemoryRepository
+from planner.modules.knowledge.public import (
+    MemoryEntryId,
+    MemoryKind,
+    MemoryRepository,
+    MemoryScope,
+    MemoryScopeKind,
+    new_entry,
+)
 
 __all__ = ["TOOLS"]
-
-
-_WRITER_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
-
-
-def _writer_slug(raw: str) -> str:
-    slug = re.sub(r"[^a-z0-9_]+", "_", raw.lower()).strip("_")
-    if slug and not slug[0].isalpha():
-        slug = f"w_{slug}"
-    slug = slug[:32]
-    return slug if _WRITER_RE.fullmatch(slug) else "stage_mcp"
 
 
 def _record_note(session: McpSession, arguments: JsonObject) -> JsonValue:
@@ -52,7 +45,7 @@ def _record_note(session: McpSession, arguments: JsonObject) -> JsonValue:
         created_at=now,
         expires_at=now + timedelta(hours=24),
         created_by=session.actor.principal_id,
-        writer=_writer_slug(session.actor.display_name),
+        writer=writer_slug(session.actor.display_name),
         source="mcp",
     )
     meta = RequestMeta("mcp-record-note", Surface.MCP, None, now)

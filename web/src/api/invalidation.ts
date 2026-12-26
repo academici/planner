@@ -10,7 +10,7 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function shortName(type: string): string {
+export function shortName(type: string): string {
   const name = /^urn:planner:[a-z][a-z0-9-]*:event:([a-z][a-z0-9-]*):v[1-9][0-9]*$/u.exec(type)?.[1];
   return name?.replace(/(?:^|-)([a-z0-9])/gu, (_, first: string) => first.toUpperCase()) ?? type;
 }

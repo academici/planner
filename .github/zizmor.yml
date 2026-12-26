@@ -1,0 +1,11 @@
+rules:
+  artipacked:
+    ignore: []
+  excessive-permissions:
+    ignore: []
+  self-repository:
+    disable: true
+  unpinned-uses:
+    config:
+      policies:
+        "*": hash-pin

@@ -383,7 +383,7 @@ function SettingsEditor({ target, known, schema, explain, visibleReport, snapsho
     {importOpen && <ImportDialog scope={target} snapshot={snapshot} generation={explain.generation}
       blocked={blocked || !scopedWriter} policy={previewPolicy}
       onClose={() => setImportOpen(false)} onApplied={() => applied(false)} reload={reload} />}
-    {scopeHistoryOpen && <HistoryDrawer scope={target} registry={registry} onClose={() => setScopeHistoryOpen(false)} />}
+    {scopeHistoryOpen && <HistoryDrawer scope={target} specs={specs} registry={registry} onClose={() => setScopeHistoryOpen(false)} />}
     {row && rowSpec && !showConflict && !conflictLoading && <RowWriteDialog intent={row} spec={rowSpec} scope={target}
       stale={stale || lockStale || row.generation !== explain.generation}
       blocked={blocked || (loneLock ? !canLock(rowSpec) : !writable(rowSpec))}

@@ -388,7 +388,13 @@ def _publish_manifest(root_fd: int, entries: Iterable[MaterialEntry]) -> None:
     )
     try:
         try:
-            os.write(m_fd, payload)
+            view = memoryview(payload)
+            offset = 0
+            while offset < len(view):
+                written = os.write(m_fd, view[offset:])
+                if written <= 0:
+                    raise OSError(errno.EIO, "short write publishing materialization manifest")
+                offset += written
             os.fchmod(m_fd, 0o444)
             os.fsync(m_fd)
         finally:
@@ -570,6 +576,9 @@ class LocalMaterialWriter(MaterialWriter):
             os.fchmod(root_fd, 0o555)
         except BaseException:
             session.failed = True
+            self._sessions.pop(str(anchored), None)
             raise
+        else:
+            self._sessions.pop(str(anchored), None)
         finally:
             os.close(root_fd)

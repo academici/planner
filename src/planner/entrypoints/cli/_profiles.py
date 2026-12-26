@@ -115,7 +115,7 @@ class FileMachineStore(MachineStore):
         return cast("dict[str, Any]", raw)
 
     def _write(self, doc: Mapping[str, Any]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         encoded = (json.dumps(doc, sort_keys=True, indent=2) + "\n").encode("utf-8")
         atomic_write(self._path, encoded, mode=0o600)
 

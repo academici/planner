@@ -17,6 +17,7 @@ import { ConfirmDialog } from "../../components/primitives/ConfirmDialog";
 import { Skeleton } from "../../components/primitives/Skeleton";
 import { StatusBadge } from "../../components/primitives/StatusBadge";
 import { Tabs } from "../../components/primitives/Tabs";
+import { downloadBlob } from "../../lib/download";
 import { escapeText } from "../../lib/safeText";
 import StartRunDialog from "../runs/StartRunDialog";
 import { PlanTree } from "./PlanTree";
@@ -47,16 +48,7 @@ function RevisionExport({ planId, revisionId, revisionNo }: {
   const [mdError, setMdError] = useState<unknown>();
 
   function saveFile(content: string, mime: string, filename: string) {
-    const blob = new Blob([content], { type: mime });
-    const link = document.createElement("a");
-    const url = URL.createObjectURL(blob);
-    try {
-      link.href = url;
-      link.download = filename;
-      link.click();
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 0);
-    }
+    downloadBlob(new Blob([content], { type: mime }), filename);
   }
 
   async function download() {

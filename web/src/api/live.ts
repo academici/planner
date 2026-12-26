@@ -1,4 +1,5 @@
 import { version as packageVersion } from "../../package.json";
+import { applyAuthHeaders, type AuthMaterial } from "./authMaterial";
 import { ApiError } from "./errors";
 import type { SessionEvent } from "./types";
 import { trackSubscription } from "./streamRegistry";
@@ -37,8 +38,8 @@ function decode(frame: string): LiveFrame | null {
       case "data": data.push(value); break;
     }
   }
-  if (!data.length) return null; // includes heartbeat comments
   if (name === "end") return { type: "end" };
+  if (!data.length) return null; // includes heartbeat comments
   if (id === undefined || !Number.isSafeInteger(id)) throw new SyntaxError("Некорректный курсор потока");
   const payload = JSON.parse(data.join("\n"));
   if (name === "gap" && (payload?.reason === "buffer_missing" || payload?.reason === "buffer_evicted") &&
@@ -59,7 +60,7 @@ async function* frames(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
     while (!signal.aborted) {
       const { done, value } = await reader.read();
       if (done) return; // A partial frame will be replayed from the last complete ID.
-      const parts = (pending + decoder.decode(value, { stream: true })).split(/\r?\n\r?\n/u);
+      const parts = (pending + decoder.decode(value, { stream: true })).split(/(?:\r\n\r\n|\n\n|\r\r)/u);
       pending = parts.pop() ?? "";
       for (const part of parts) {
         const frame = decode(part);
@@ -74,8 +75,9 @@ async function* frames(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
 }
 
 export interface LiveAuth {
-  token: string | null;
+  token?: string | null;
   credentials?: RequestCredentials;
+  getAuth?: () => AuthMaterial;
   fetch?: typeof fetch;
   clientVersion?: string;
 }
@@ -84,7 +86,6 @@ export function subscribeAttempt(attemptId: string, tokenOrAuth: string | LiveAu
   const auth: LiveAuth = typeof tokenOrAuth === "string"
     ? { token: tokenOrAuth, credentials: "omit" }
     : tokenOrAuth;
-  const credentials = auth.credentials ?? (auth.token ? "omit" : "include");
   const path = "/api/v1/attempts/" + encodeURIComponent(attemptId) + "/live";
   const controller = new AbortController();
   const { signal } = controller;
@@ -100,12 +101,19 @@ export function subscribeAttempt(attemptId: string, tokenOrAuth: string | LiveAu
         "X-Request-Id": requestId,
         "Planner-Client-Version": auth.clientVersion ?? packageVersion,
       });
-      if (auth.token) headers.set("Authorization", "Bearer " + auth.token);
+      let credentials: RequestCredentials;
+      if (auth.getAuth) {
+        credentials = applyAuthHeaders(headers, "GET", auth.getAuth());
+      } else {
+        credentials = auth.credentials ?? (auth.token ? "omit" : "include");
+        if (auth.token) headers.set("Authorization", "Bearer " + auth.token);
+      }
       if (cursor !== null) headers.set("Last-Event-ID", String(cursor));
       const response = await (auth.fetch ?? fetch)(path, { headers, signal, credentials, redirect: "error" });
       signal.throwIfAborted();
       if (!response.ok) {
         if (response.status === 401) {
+          void response.body?.cancel().catch(() => undefined);
           controller.abort();
           feed.onUnauthorized();
           return;
@@ -113,7 +121,9 @@ export function subscribeAttempt(attemptId: string, tokenOrAuth: string | LiveAu
         const problem = await response.json().catch(() => null);
         throw ApiError.fromResponse(response.status, problem, response.headers.get("X-Request-Id") ?? requestId, path);
       }
-      if (!response.body || response.headers.get("Content-Type")?.split(";")[0] !== "text/event-stream") {
+      const media = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim().toLowerCase();
+      if (!response.body || media !== "text/event-stream") {
+        void response.body?.cancel().catch(() => undefined);
         throw new SyntaxError("Ожидался поток событий попытки");
       }
       feed.onConnection(true);

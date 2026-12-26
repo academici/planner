@@ -5,6 +5,7 @@ import { useAuth } from "../../app/providers/AuthProvider";
 import { useScope } from "../../app/providers/ScopeProvider";
 import { ErrorPanel } from "../../components/feedback/ErrorPanel";
 import { Button } from "../../components/primitives/Button";
+import { Spinner } from "../../components/primitives/Spinner";
 import { escapeText } from "../../lib/safeText";
 
 function conflicts(lesson: LessonView): string {
@@ -21,7 +22,8 @@ function Lessons({ workspace, project }: { workspace: string; project: string | 
   const curate = identity?.principal.kind === "human" && identity.modules.knowledge &&
     identity.effective_permissions.includes("lesson.curate");
   return <>
-    {lessons.error && <ErrorPanel error={lessons.error} />}
+    {lessons.error && <ErrorPanel error={lessons.error} onRetry={() => { void lessons.refetch(); }} />}
+    {lessons.isPending && <Spinner label="Загрузка уроков…" />}
     {lessons.data?.items.map(lesson => <article key={lesson.id}>
       <h2>{escapeText(lesson.trigger)}</h2><p>{escapeText(lesson.action)}</p>
       <dl>

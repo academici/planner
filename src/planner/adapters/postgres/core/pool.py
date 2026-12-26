@@ -124,6 +124,8 @@ def create_pool(settings: PgSettings) -> PoolHandle:
         max_size=settings.pool_max_size,
         timeout=settings.pool_timeout_seconds,
         max_idle=300,
+        max_lifetime=1800,
+        check=psycopg_pool.ConnectionPool.check_connection,
         kwargs={"autocommit": False, "row_factory": tuple_row},
         configure=configure,
         open=True,

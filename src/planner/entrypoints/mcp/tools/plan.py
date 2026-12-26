@@ -8,7 +8,7 @@ from uuid import UUID
 from planner.entrypoints.mcp.registry import ToolSpec
 from planner.entrypoints.mcp.session import McpSession
 from planner.kernel.error_codes import ErrorCode
-from planner.kernel.errors import ValidationFailed
+from planner.kernel.errors import Forbidden, ValidationFailed
 from planner.kernel.json_types import JsonObject, JsonValue
 from planner.modules.planning import public as planning
 
@@ -37,10 +37,24 @@ def _plan_list(session: McpSession, arguments: JsonObject) -> JsonValue:
 def _plan_get(session: McpSession, arguments: JsonObject) -> JsonValue:
     plan_id = _uuid(arguments.get("plan_id"), "plan_id")
     view = cast("Any", session.client.ask(planning.GetPlan(plan_id=plan_id)))
+    if view.project_id != session.project_id:
+        raise Forbidden(
+            ErrorCode.FORBIDDEN,
+            "Plan does not belong to the active MCP project",
+            details={"plan_id": str(plan_id)},
+        )
     return cast("JsonValue", view.to_json())
 
 
 def _draft_save(session: McpSession, arguments: JsonObject) -> JsonValue:
+    plan_id = _uuid(arguments.get("plan_id"), "plan_id")
+    view = cast("Any", session.client.ask(planning.GetPlan(plan_id=plan_id)))
+    if view.project_id != session.project_id:
+        raise Forbidden(
+            ErrorCode.FORBIDDEN,
+            "Plan does not belong to the active MCP project",
+            details={"plan_id": str(plan_id)},
+        )
     cmd = planning.SaveDraft.from_json(arguments)
     res = cast("Any", session.client.dispatch(cmd))
     return cast("JsonValue", res.to_json())

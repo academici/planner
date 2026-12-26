@@ -211,11 +211,15 @@ class Request:
         if self._cookies is None:
             parsed: dict[str, str] = {}
             for header in self.headers.getlist("cookie"):
-                jar = SimpleCookie()
-                with suppress(Exception):
-                    jar.load(header)
-                for name, morsel in jar.items():
-                    parsed[name] = morsel.value
+                for part in header.split(";"):
+                    segment = part.strip()
+                    if not segment or "=" not in segment:
+                        continue
+                    jar = SimpleCookie()
+                    with suppress(Exception):
+                        jar.load(segment)
+                    for name, morsel in jar.items():
+                        parsed[name] = morsel.value
             self._cookies = parsed
         return self._cookies
 
@@ -411,7 +415,7 @@ def compile_path(path: str) -> tuple[re.Pattern[str], str, dict[str, str]]:
         regex_parts.append(f"(?P<{name}>{pattern})")
         pos = match.end()
     regex_parts.append(re.escape(path[pos:]))
-    regex_parts.append("$")
+    regex_parts.append(r"\Z")
     return re.compile("".join(regex_parts)), path, converters
 
 

@@ -39,10 +39,18 @@ from planner.modules.access.application.sessions import (
 )
 from planner.modules.access.domain.authorization import Allowed, AuthzDecision, Denied
 from planner.modules.access.domain.pairing import PairingResult, PairingToken
-from planner.modules.access.domain.roles import Role
+from planner.modules.access.domain.roles import ROLE_RANK, Role
 from planner.modules.access.domain.roles import role_permissions as _role_permissions
 from planner.modules.access.domain.session import WebSession
-from planner.modules.access.domain.token import TokenGrant, TokenId, TokenKind, TokenSecret, token_is_usable
+from planner.modules.access.domain.token import (
+    TokenGrant,
+    TokenId,
+    TokenKind,
+    TokenSecret,
+    normalize_worker_secret,
+    parse_runtime_token_secret,
+    token_is_usable,
+)
 from planner.modules.access.domain.token import generate_secret as _generate_secret
 from planner.modules.access.domain.token import parse_secret as parse_secret
 from planner.modules.access.generated.commands import (
@@ -83,10 +91,11 @@ from planner.modules.access.generated.views import (
     WhoAmIView,
 )
 from planner.modules.access.permissions import PERMISSIONS
-from planner.modules.access.ports import TokenPepperSource, TokenRepository
+from planner.modules.access.ports import MembershipRepository, TokenPepperSource, TokenRepository
 
 __all__ = [
     "PERMISSIONS",
+    "ROLE_RANK",
     "SESSION_SECRET_PREFIX",
     "SYSTEM_ACTOR",
     "SYSTEM_PRINCIPAL_ID",
@@ -110,6 +119,7 @@ __all__ = [
     "ListPrincipalsView",
     "ListTokens",
     "ListTokensView",
+    "MembershipRepository",
     "MembershipView",
     "PairingResult",
     "PairingToken",
@@ -147,6 +157,8 @@ __all__ = [
     "issue_paired_personal_token",
     "issue_pairing_token",
     "lock_pairing_token",
+    "normalize_worker_secret",
+    "parse_runtime_token_secret",
     "parse_secret",
     "prepare_worker_replacement",
     "resolve_local_owner",
